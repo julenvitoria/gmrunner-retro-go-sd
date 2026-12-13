@@ -1,5 +1,5 @@
-# gmrunner, PC prototype. Independent of the DosAT core build.
-#   make -C gmrunner          -> gmrunner/build/gmrunner
+# gmrunner, PC prototype.
+#   make          -> build/gmrunner
 CC ?= cc
 CFLAGS ?= -O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu99
 SRC := src/data.c src/vm.c src/inst.c src/builtins.c src/draw.c src/main.c

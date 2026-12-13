@@ -1,6 +1,6 @@
 """Reader for GameMaker Studio 1.x `data.win` files (bytecode version 14).
 
-The prototype runner (gmrunner/) is validated against this module: it is the
+The prototype runner (this repository) is validated against this module: it is the
 reference for what each chunk holds. Layouts follow the public reverse-
 engineering of the format (UndertaleModTool's "GMS1 / bytecode 14" paths) and
 were checked against a real file: every CODE word decodes to a known opcode and

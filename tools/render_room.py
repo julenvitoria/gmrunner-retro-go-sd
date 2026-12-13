@@ -6,8 +6,8 @@ instance's sprite (frame 0, at its origin) are drawn in depth order. It is the
 visual check that gmwin.py reads sprites, texture pages, tiles and rooms
 correctly, and the oracle the C runner's first frame is compared with.
 
-    python3 gmrunner/tools/render_room.py DATA.WIN level_1_1 out.png
-    python3 gmrunner/tools/render_room.py DATA.WIN 6 out.png --view
+    python3 tools/render_room.py DATA.WIN level_1_1 out.png
+    python3 tools/render_room.py DATA.WIN 6 out.png --view
 """
 
 import argparse

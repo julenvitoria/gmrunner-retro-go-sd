@@ -1,6 +1,6 @@
 /* Values and the bytecode-14 interpreter.
  *
- * Encoding (checked on a real data.win with gmrunner/tools/disasm.py): one
+ * Encoding (checked on a real data.win with tools/disasm.py): one
  * 32-bit word per instruction, opcode in bits 31-24, operand types in bits
  * 19-16 (type1) and 23-20 (type2), a 16-bit value in bits 15-0. Push of a
  * double/int32/string/variable and every Pop and Call carry one more word

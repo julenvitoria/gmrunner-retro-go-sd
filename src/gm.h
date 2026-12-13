@@ -2,7 +2,7 @@
  *
  * Plays a game from its own data.win. Nothing of the game is in this tree:
  * the user brings the file. The reference for every layout read here is
- * gmrunner/tools/gmwin.py, which was checked against a real file first.
+ * tools/gmwin.py, which was checked against a real file first.
  *
  * Written for a later port to the Game & Watch (STM32H7B0, Cortex-M7, ~1 MB
  * of RAM): plain C99, no threads, no OS beyond stdio. The PC build keeps the

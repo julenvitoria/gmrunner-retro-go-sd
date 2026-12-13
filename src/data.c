@@ -1,4 +1,4 @@
-/* data.win loader (bytecode 14). Layouts: gmrunner/tools/gmwin.py. */
+/* data.win loader (bytecode 14). Layouts: tools/gmwin.py. */
 #include "gm.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,9 +1,9 @@
 # gmrunner — a GameMaker Studio 1.x runner (PC prototype)
 
 Plays a GameMaker Studio 1.x game from **its own `data.win`** (bytecode
-version 14). The goal is a Retro-Go core for the Game & Watch; this folder is
-the PC prototype that proves the engine first. It is separate from the DosAT
-core and its build.
+version 14). The goal is a Retro-Go core for the Game & Watch; this repository
+is the PC prototype that proves the engine first. It started as a folder of
+DosAT-retro-go-sd and moved here with its history.
 
 **No game data is in this repository.** The user brings their own copy of the
 game's `data.win`; nothing here ships or embeds any part of a game.
@@ -28,8 +28,8 @@ claim applies to the Game & Watch until the port exists.
 ## Build and run
 
 ```bash
-make -C gmrunner
-gmrunner/build/gmrunner /path/to/data.win --frames 3600 --every 300 \
+make
+build/gmrunner /path/to/data.win --frames 3600 --every 300 \
     --out /tmp/frames --press 3100:z --press 5200:right:900 -v
 ```
 
@@ -42,7 +42,7 @@ gmrunner/build/gmrunner /path/to/data.win --frames 3600 --every 300 \
 | script | what it does |
 |---|---|
 | `gmwin.py` | reader for `data.win` (bytecode 14): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
-| `disasm.py` | disassembles a code entry: `disasm.py DATA.WIN gml_Object_obj_player_Step_0`, or `--grep NAME` |
+| `disasm.py` | disassembles a code entry: `tools/disasm.py DATA.WIN gml_Object_obj_player_Step_0`, or `--grep NAME` |
 | `render_room.py` | draws a room's INITIAL state (no code runs) to PNG: the check that sprites, tiles and rooms are read right (needs Pillow) |
 
 ## Layout facts worth knowing (bytecode 14)
