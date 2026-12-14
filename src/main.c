@@ -5,6 +5,8 @@
  *                     [--watch OBJECT] [--wav FILE]
  *
  * --wav writes everything the mixer produced, 44.1 kHz stereo 16-bit.
+ * --stats prints, per room, the mean and worst per-frame work: bytecode
+ * instructions, engine calls, instances alive, pixels blended.
  *
  * KEY is left/right/up/down/enter/esc/space, a letter, or a decimal vk code.
  * A press holds the key for LEN frames (default 6).
@@ -34,6 +36,7 @@ int main(int argc, char **argv)
 {
     const char *path = NULL, *out = "gmrunner-out", *start_room = NULL;
     const char *watch = NULL, *wav = NULL;
+    int stats = 0;
     long frames = 600, every = 60;
     int verbose = 0;
     Press press[256];
@@ -55,12 +58,13 @@ int main(int argc, char **argv)
             press[npress].len = c ? atoi(c) : 6;
             npress++;
         } else if (!strcmp(argv[i], "-v")) verbose = 1;
+        else if (!strcmp(argv[i], "--stats")) stats = 1;
         else if (argv[i][0] != '-' && !path) path = argv[i];
         else { fprintf(stderr, "unknown argument %s\n", argv[i]); return 2; }
     }
     if (!path) {
         fprintf(stderr, "usage: gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]"
-                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [-v]\n");
+                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--stats] [-v]\n");
         return 2;
     }
     Game g;
@@ -91,7 +95,28 @@ int main(int argc, char **argv)
                 R->keyboard_lastkey = press[k].key;
             }
         int room_before = R->room;
+        R->st_ops = R->st_pixels = R->st_calls = 0;
         runtime_frame();
+        if (stats) {
+            static int sroom = -1;
+            static long sn;
+            static double s_ops, s_pix, s_calls, s_inst, m_ops, m_pix, m_inst;
+            if (sroom != room_before && sroom >= 0 && sn > 0)
+                printf("stats %-24s %5ld frames: ops %7.0f (max %7.0f)  calls %6.0f  "
+                       "instances %4.0f (max %4.0f)  pixels %6.0f (max %6.0f)\n",
+                       g.rooms[sroom].name, sn, s_ops / sn, m_ops, s_calls / sn,
+                       s_inst / sn, m_inst, s_pix / sn, m_pix);
+            if (sroom != room_before) {
+                sroom = room_before; sn = 0;
+                s_ops = s_pix = s_calls = s_inst = m_ops = m_pix = m_inst = 0;
+            }
+            sn++;
+            s_ops += R->st_ops; s_pix += R->st_pixels; s_calls += R->st_calls;
+            s_inst += R->ninst;
+            if (R->st_ops > m_ops) m_ops = R->st_ops;
+            if (R->st_pixels > m_pix) m_pix = R->st_pixels;
+            if (R->ninst > m_inst) m_inst = R->ninst;
+        }
         {
             /* one video frame of sound at the room's speed (60 here) */
             int spd = g.rooms[R->room].speed > 0 ? g.rooms[R->room].speed : 60;

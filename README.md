@@ -43,7 +43,15 @@ build/gmrunner /path/to/data.win --frames 3600 --every 300 \
 `--every` frames the framebuffer is written as `frameNNNNN.png`, and with
 `--watch OBJECT` the position, speed and sprite of that object's instances are
 printed: how a runaway value is found without a debugger. `--wav FILE`
-records the mixed sound (44.1 kHz stereo).
+records the mixed sound (44.1 kHz stereo). `--stats` prints, per room, the
+mean and worst per-frame work: bytecode instructions, engine calls, instances
+alive, pixels written -- the numbers the Game & Watch budget is made of.
+
+Measured on Maldita Castilla's level 1-1 (PC, headless, scripted run): 1,321
+bytecode instructions a frame (worst 1,785), 117 engine calls, 74 instances
+(83), 217,000 pixels written (275,000): 3.5x the 288x216 screen. The
+interpreter's share is negligible; the pixel fill is the budget the port has
+to plan for.
 
 ## Tools (`tools/`, Python)
 

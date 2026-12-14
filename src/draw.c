@@ -55,6 +55,7 @@ static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
         g = g * ((tint >> 8) & 0xFF) / 255;
         b = b * ((tint >> 16) & 0xFF) / 255;
     }
+    R->st_pixels++;
     uint32_t *d = &R->fb[y * R->fb_w + x];
     if (a >= 255) { *d = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u; return; }
     int dr = *d & 0xFF, dg = (*d >> 8) & 0xFF, db = (*d >> 16) & 0xFF;

@@ -284,6 +284,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     while (pc < n) {
         uint32_t w;
         memcpy(&w, &ins[pc], 4);
+        R->st_ops++;
         int op = (int)(w >> 24);
         int t1 = (int)((w >> 16) & 0xF);
         int16_t low = (int16_t)(w & 0xFFFF);
@@ -491,6 +492,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             }
             if (argn > 16) argn = 16;
             Value r = v_real(0);
+            R->st_calls++;
             if (ref >= 0) {
                 const char *fn = g->func_names[ref & 0x3FFFFFFF];
                 BuiltinFn b = builtin_fn(fn);

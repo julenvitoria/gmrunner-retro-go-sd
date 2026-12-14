@@ -248,6 +248,8 @@ typedef struct Runtime {
     uint32_t **pages; int *page_w, *page_h;
     uint64_t rng;
     int verbose;
+    /* work counters, reset by the caller each frame (--stats) */
+    uint64_t st_ops, st_pixels, st_calls;
 } Runtime;
 
 extern Runtime *R;
