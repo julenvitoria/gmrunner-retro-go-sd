@@ -21,10 +21,16 @@
 
 enum { V_REAL = 0, V_STR, V_ARR, V_UNDEF };
 
+/* Strings are immutable once made. A string constant of the game (push.s)
+   is not copied: its text stays in the file (flash on the console) and one
+   GmStr is shared by every use while any lives -- Spelunky's 598 bricks
+   each held their own copy of "type". key is the constant's index then,
+   -1 for a string made at run time, whose text follows the header. */
 typedef struct GmStr {
     int rc;
     int len;
-    char s[];
+    int key;
+    char *s;
 } GmStr;
 
 struct GmArr;
@@ -55,6 +61,7 @@ Value v_real(double r);
 Value v_undef(void);
 Value v_str(const char *s);
 Value v_strn(const char *s, int n);
+Value v_strconst(uint32_t k);                 /* the game's string constant k, shared */
 void v_inc(Value v);
 void v_dec(Value v);
 double v_num(Value v);

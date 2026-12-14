@@ -26,14 +26,86 @@
 Value v_real(double r) { Value v; v.t = V_REAL; v.r = r; return v; }
 Value v_undef(void) { Value v; v.t = V_UNDEF; v.r = 0; return v; }
 
-Value v_strn(const char *s, int n)
+/* a run-time string of n bytes, its text after the header, unfilled */
+static GmStr *str_new(int n)
 {
-    GmStr *g = malloc(sizeof(GmStr) + n + 1);
+    GmStr *g = malloc(sizeof(GmStr) + (size_t)n + 1);
     g->rc = 1;
     g->len = n;
-    memcpy(g->s, s, n);
+    g->key = -1;
+    g->s = (char *)(g + 1);
     g->s[n] = 0;
+    return g;
+}
+
+Value v_strn(const char *s, int n)
+{
+    GmStr *g = str_new(n);
+    memcpy(g->s, s, n);
     Value v; v.t = V_STR; v.s = g;
+    return v;
+}
+
+/* The live string constants, by index: open addressing, linear probing,
+   at most half full; an entry leaves when its string is freed. */
+static GmStr **itab;
+static uint32_t icap, icount;
+
+static uint32_t ihash(uint32_t k) { return (k * 2654435761u) & (icap - 1); }
+
+static void intern_drop(const GmStr *g)
+{
+    uint32_t h = ihash((uint32_t)g->key);
+    while (itab[h] != g) h = (h + 1) & (icap - 1);
+    itab[h] = NULL;
+    icount--;
+    /* re-place the run after the hole, so lookups do not stop at it */
+    for (uint32_t j = (h + 1) & (icap - 1); itab[j]; j = (j + 1) & (icap - 1)) {
+        GmStr *e = itab[j];
+        itab[j] = NULL;
+        uint32_t q = ihash((uint32_t)e->key);
+        while (itab[q]) q = (q + 1) & (icap - 1);
+        itab[q] = e;
+    }
+}
+
+Value v_strconst(uint32_t k)
+{
+    Game *g = R->g;
+    if (k >= (uint32_t)g->nstrings) return v_str("");
+    Value v; v.t = V_STR;
+    if (icap) {
+        for (uint32_t h = ihash(k); itab[h]; h = (h + 1) & (icap - 1))
+            if (itab[h]->key == (int)k) { itab[h]->rc++; v.s = itab[h]; return v; }
+    }
+    if (2 * (icount + 1) > icap) {              /* grow: re-place every entry */
+        uint32_t ncap = icap ? icap * 2 : 256;
+        GmStr **nt = calloc(ncap, sizeof(GmStr *));
+        if (!nt) return v_str(game_string(g, k));
+        GmStr **old = itab;
+        uint32_t ocap = icap;
+        itab = nt;
+        icap = ncap;
+        for (uint32_t j = 0; j < ocap; j++)
+            if (old[j]) {
+                uint32_t q = ihash((uint32_t)old[j]->key);
+                while (itab[q]) q = (q + 1) & (icap - 1);
+                itab[q] = old[j];
+            }
+        free(old);
+    }
+    GmStr *s = malloc(sizeof(GmStr));
+    if (!s) return v_str("");
+    const char *t = game_string(g, k);
+    s->rc = 1;
+    s->len = (int)strlen(t);
+    s->key = (int)k;
+    s->s = (char *)t;                            /* never written: strings are immutable */
+    uint32_t q = ihash(k);
+    while (itab[q]) q = (q + 1) & (icap - 1);
+    itab[q] = s;
+    icount++;
+    v.s = s;
     return v;
 }
 
@@ -48,7 +120,10 @@ void v_inc(Value v)
 void v_dec(Value v)
 {
     if (v.t == V_STR) {
-        if (--v.s->rc == 0) free(v.s);
+        if (--v.s->rc == 0) {
+            if (v.s->key >= 0) intern_drop(v.s);
+            free(v.s);
+        }
     } else if (v.t == V_ARR) {
         if (--v.a->rc == 0) {
             for (int r = 0; r < v.a->nrows; r++) {
@@ -371,10 +446,10 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             Value b = POP(), a = POP(), r;
             if (op == 0x08 && a.t == V_STR && b.t == V_STR) {
                 int la = a.s->len, lb = b.s->len;
-                r = v_strn(a.s->s, la);
-                GmStr *s = realloc(r.s, sizeof(GmStr) + la + lb + 1);
-                memcpy(s->s + la, b.s->s, lb + 1);
-                s->len = la + lb;
+                GmStr *s = str_new(la + lb);
+                memcpy(s->s, a.s->s, la);
+                memcpy(s->s + la, b.s->s, lb);
+                r.t = V_STR;
                 r.s = s;
             } else {
                 double x = v_num(a), y = v_num(b);
@@ -525,7 +600,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             case 3: { int64_t v; memcpy(&v, &ins[pc + 1], 8); PUSH(v_real((double)v)); pc += 3; break; }
             case 6: {
                 uint32_t si; memcpy(&si, &ins[pc + 1], 4);
-                PUSH(v_str(game_string(g, si)));
+                PUSH(v_strconst(si));
                 pc += 2;
                 break;
             }
