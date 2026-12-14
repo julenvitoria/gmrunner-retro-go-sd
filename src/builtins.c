@@ -219,8 +219,11 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_FRICTION: if (inst_mvw(i)) i->mv->friction = x; return true;
     case B_GRAVITY: if (inst_mvw(i)) i->mv->gravity = x; return true;
     case B_GRAVITY_DIR: if (inst_mvw(i)) i->mv->gravity_dir = x; return true;
+    /* image_index stays: GameMaker does not restart the animation on a new
+       sprite. Maldita Castilla's player sets spr_player and then, moving,
+       spr_player_run every step -- reset on each change, the run never got
+       past its first frame and he slid along standing. */
     case B_SPRITE:
-        if ((int)x != i->sprite) i->image_index = 0;
         i->sprite = (int)x;
         inst_moved(i);
         return true;
@@ -390,18 +393,21 @@ static int find_first(Inst *self, Inst *other, int obj, Inst *skip, bool solid_o
 
 static bool hit_collide(Inst *self, Inst *i, const double *a) { return inst_collide(self, a[0], a[1], i); }
 
-/* self at x, y meets an instance of obj (not itself) */
-static int place_find(Inst *self, double x, double y, int obj, bool solid_only)
+/* self at x, y meets an instance of obj (not itself). obj may be other
+   (-2), the instance of the event that is running: Maldita Castilla's
+   player is hurt by an enemy only if place_meeting(x, y - 6, other) -- with
+   no other passed down, that was never true, and no enemy hurt him. */
+static int place_find(Inst *self, Inst *other, double x, double y, int obj, bool solid_only)
 {
     if (!self || !inst_mask_sprite(self)) return -4;   /* inst_collide: no mask, no hit */
     double a[2] = { x, y }, box[4];
     inst_bbox(self, x, y, &box[0], &box[1], &box[2], &box[3]);
-    return find_first(self, NULL, obj, self, solid_only, hit_collide, a, box);
+    return find_first(self, other, obj, self, solid_only, hit_collide, a, box);
 }
 
 static bool meeting(Inst *self, double x, double y, int obj, bool solid_only)
 {
-    return place_find(self, x, y, obj, solid_only) != -4;
+    return place_find(self, NULL, x, y, obj, solid_only) != -4;
 }
 
 static bool hit_point(Inst *self, Inst *i, const double *a) { return inst_point(i, a[0], a[1]); }
@@ -413,7 +419,7 @@ FN(instance_position)
     return v_real(find_first(self, other, (int)N(2), NULL, false, hit_point, a, a));
 }
 
-FN(place_meeting) { UNUSED; return v_real(meeting(self, N(0), N(1), (int)N(2), false)); }
+FN(place_meeting) { UNUSED; return v_real(place_find(self, other, N(0), N(1), (int)N(2), false) != -4); }
 FN(place_free) { UNUSED; return v_real(!meeting(self, N(0), N(1), -3, true)); }
 
 /* move up to max pixels in a direction, stopping before a collision with
@@ -1268,7 +1274,7 @@ FN(instance_find)
 FN(instance_place)
 {
     UNUSED;
-    return v_real(place_find(self, N(0), N(1), (int)N(2), false));
+    return v_real(place_find(self, other, N(0), N(1), (int)N(2), false));
 }
 /* a: left, top, right, bottom, already ordered */
 static bool hit_rect(Inst *self, Inst *i, const double *a)
