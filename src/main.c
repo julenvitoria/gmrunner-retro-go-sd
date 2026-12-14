@@ -167,6 +167,8 @@ int main(int argc, char **argv)
     printf("ran %llu frames, ended in room %s with %d instances\n",
            (unsigned long long)R->frame, g.rooms[R->room].name, R->ninst);
     if (verbose) {                               /* what the instances are */
+        extern int vm_stack_peak;
+        printf("  value stack peak: %d values\n", vm_stack_peak);
         int *cnt = calloc(g.nobjects ? g.nobjects : 1, sizeof(int));
         for (int k = 0; k < R->ninst; k++)
             if (R->inst[k]->obj >= 0 && R->inst[k]->obj < g.nobjects) cnt[R->inst[k]->obj]++;

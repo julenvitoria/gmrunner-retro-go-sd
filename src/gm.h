@@ -202,7 +202,8 @@ typedef struct Game {
     bool refs_inline;
 } Game;
 
-int  game_load(Game *g, const char *path);   /* 0 ok, prints the reason */
+int  game_load(Game *g, const char *path);   /* 0 ok, prints the reason (PC) */
+int  game_load_mem(Game *g, const uint8_t *data, size_t size);  /* in place */
 int  game_ref(const Game *g, const uint32_t *ins); /* -1 if none */
 int  game_find_room(const Game *g, const char *name);
 void room_inst(const Game *g, const Room *rm, int k, RoomInst *out);

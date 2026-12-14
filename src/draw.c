@@ -12,12 +12,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef GMR_CONSOLE                  /* the console reads packs only */
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #include "../third_party/stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../third_party/stb_image_write.h"
+#endif
 
 double draw_ox, draw_oy;
 
@@ -29,6 +31,7 @@ void draw_init(void)
     R->pages = calloc(g->ntex ? g->ntex : 1, sizeof(uint32_t *));
     R->page_w = calloc(g->ntex ? g->ntex : 1, sizeof(int));
     R->page_h = calloc(g->ntex ? g->ntex : 1, sizeof(int));
+#ifndef GMR_CONSOLE
     for (int i = 0; i < g->ntex; i++) {
         int w, h, n;
         R->pages[i] = (uint32_t *)stbi_load_from_memory(g->tex_png[i],
@@ -37,6 +40,7 @@ void draw_init(void)
         R->page_h[i] = h;
         if (!R->pages[i]) fprintf(stderr, "texture %d: %s\n", i, stbi_failure_reason());
     }
+#endif
 }
 
 int dyn_new(int w, int h, bool surface)
@@ -402,7 +406,9 @@ void draw_text(double x, double y, const char *str)
     }
 }
 
+#ifndef GMR_CONSOLE
 int fb_write_png(const char *path)
 {
     return stbi_write_png(path, R->fb_w, R->fb_h, 4, R->fb, R->fb_w * 4) ? 0 : -1;
 }
+#endif

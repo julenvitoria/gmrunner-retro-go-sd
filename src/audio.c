@@ -33,12 +33,14 @@ typedef struct Voice {
     const int16_t *pcm;
     int frames, channels, rate;
     double pos;
-    /* IMA ADPCM (a pack's effects): blocks of 1024 mono samples */
+    /* IMA ADPCM (a pack's effects): blocks of 1024 mono samples, decoded
+       one sample at a time as the voice advances -- no buffer */
     const uint8_t *adp;
-    int adp_block;
-    /* OGG */
+    int adp_block, adp_k, adp_n, adp_pred, adp_index;
+    short adp_cur;
+    /* OGG: a buffer of its own, allocated when the voice opens */
     stb_vorbis *vb;
-    short buf[CHUNK * 2];
+    short *buf;
     int buf_n, buf_pos;
     double frac;
 } Voice;
@@ -76,6 +78,7 @@ static bool wav_parse(const uint8_t *a, uint32_t n, const int16_t **pcm, int *fr
 static void voice_free(Voice *v)
 {
     if (v->vb) stb_vorbis_close(v->vb);
+    free(v->buf);
     memset(v, 0, sizeof *v);
 }
 
@@ -103,6 +106,8 @@ int audio_play(int sound, bool loop)
         int err = 0;
         v->vb = stb_vorbis_open_memory(a, (int)n, &err, NULL);
         if (!v->vb) return -1;
+        v->buf = malloc(sizeof(short) * CHUNK * 2);
+        if (!v->buf) { voice_free(v); return -1; }
         stb_vorbis_info info = stb_vorbis_get_info(v->vb);
         v->channels = info.channels;
         v->rate = (int)info.sample_rate;
@@ -127,32 +132,39 @@ static const int16_t ima_step[89] = {
     32767 };
 static const int8_t ima_index[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
 
-/* decode ADPCM block b into v->buf as interleaved stereo; frames decoded */
-static int adpcm_block(Voice *v, int b)
+/* decode sample k of the current block into adp_cur */
+static void adpcm_step(Voice *v, int k)
+{
+    const uint8_t *p = v->adp + (size_t)v->adp_block * (4 + CHUNK / 2) + 4;
+    int code = (k & 1) ? p[k >> 1] >> 4 : p[k >> 1] & 15;
+    int step = ima_step[v->adp_index];
+    int delta = step >> 3;
+    if (code & 4) delta += step;
+    if (code & 2) delta += step >> 1;
+    if (code & 1) delta += step >> 2;
+    int pred = v->adp_pred + ((code & 8) ? -delta : delta);
+    if (pred > 32767) pred = 32767;
+    if (pred < -32768) pred = -32768;
+    v->adp_pred = pred;
+    int index = v->adp_index + ima_index[code & 7];
+    v->adp_index = index < 0 ? 0 : index > 88 ? 88 : index;
+    v->adp_cur = (short)pred;
+}
+
+/* open block b at its first sample; false past the end */
+static bool adpcm_block(Voice *v, int b)
 {
     int start = b * CHUNK;
-    if (start >= v->frames) return 0;
-    int n = v->frames - start < CHUNK ? v->frames - start : CHUNK;
+    if (start >= v->frames) return false;
+    v->adp_block = b;
+    v->adp_n = v->frames - start < CHUNK ? v->frames - start : CHUNK;
     const uint8_t *p = v->adp + (size_t)b * (4 + CHUNK / 2);
     int16_t pred16; memcpy(&pred16, p, 2);
-    int pred = pred16, index = p[2];
-    p += 4;
-    for (int k = 0; k < n; k++) {
-        int code = (k & 1) ? p[k >> 1] >> 4 : p[k >> 1] & 15;
-        int step = ima_step[index];
-        int delta = step >> 3;
-        if (code & 4) delta += step;
-        if (code & 2) delta += step >> 1;
-        if (code & 1) delta += step >> 2;
-        pred += (code & 8) ? -delta : delta;
-        if (pred > 32767) pred = 32767;
-        if (pred < -32768) pred = -32768;
-        index += ima_index[code & 7];
-        if (index < 0) index = 0;
-        if (index > 88) index = 88;
-        v->buf[2 * k] = v->buf[2 * k + 1] = (short)pred;
-    }
-    return n;
+    v->adp_pred = pred16;
+    v->adp_index = p[2] > 88 ? 88 : p[2];
+    v->adp_k = 0;
+    adpcm_step(v, 0);
+    return true;
 }
 
 /* the voice's next frame at the output rate, as a stereo pair; false at end */
@@ -176,20 +188,20 @@ static bool voice_next(Voice *v, int out_rate, int *l, int *r)
         return true;
     }
     if (v->adp) {
-        while (v->buf_pos >= v->buf_n) {
-            v->buf_n = adpcm_block(v, v->adp_block++);
-            v->buf_pos = 0;
-            if (v->buf_n == 0) {
-                if (!v->loop) return false;
-                v->adp_block = 0;
-                v->buf_n = adpcm_block(v, v->adp_block++);
-                if (v->buf_n == 0) return false;
+        /* a step that runs off the end of a block is dropped, not carried
+           into the next one (as when blocks were decoded whole) */
+        if (v->adp_k >= v->adp_n) {
+            int next = v->adp_n ? v->adp_block + 1 : 0;
+            if (!adpcm_block(v, next)) {
+                if (!v->loop || !adpcm_block(v, 0)) return false;
             }
         }
-        *l = v->buf[v->buf_pos * 2];
-        *r = v->buf[v->buf_pos * 2 + 1];
+        *l = *r = v->adp_cur;
         v->frac += step;
-        while (v->frac >= 1) { v->frac -= 1; v->buf_pos++; }
+        while (v->frac >= 1) {
+            v->frac -= 1;
+            if (++v->adp_k < v->adp_n) adpcm_step(v, v->adp_k);
+        }
         return true;
     }
     if (v->vb) {

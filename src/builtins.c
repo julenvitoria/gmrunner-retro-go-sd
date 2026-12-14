@@ -743,16 +743,20 @@ FN(audio_is_playing) { UNUSED; return v_real(audio_playing((int)N(0))); }
 FN(audio_pause_all) { UNUSED; audio_pause_all(true); return v_real(0); }
 FN(audio_resume_all) { UNUSED; audio_pause_all(false); return v_real(0); }
 
-/* ini: in memory, one file at a time */
-static struct { char key[96]; double v; } ini[256];
-static int nini;
+/* ini: in memory, one file at a time; entries made as they are written */
+static struct IniEntry { char *key; double v; } *ini;
+static int nini, cap_ini;
 static double *ini_slot(const char *sec, const char *key, bool make)
 {
     char k[96];
     snprintf(k, sizeof k, "%s/%s", sec, key);
     for (int i = 0; i < nini; i++) if (!strcmp(ini[i].key, k)) return &ini[i].v;
-    if (!make || nini >= 256) return NULL;
-    snprintf(ini[nini].key, sizeof ini[nini].key, "%s", k);
+    if (!make) return NULL;
+    if (nini == cap_ini) {
+        cap_ini = cap_ini ? cap_ini * 2 : 16;
+        ini = realloc(ini, sizeof *ini * (size_t)cap_ini);
+    }
+    ini[nini].key = strdup(k);
     ini[nini].v = 0;
     return &ini[nini++].v;
 }

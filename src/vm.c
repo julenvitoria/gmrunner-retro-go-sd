@@ -118,13 +118,14 @@ static Value *arr_slot(Value *var, int index, bool grow)
 
 /* -------------------------------------------------------------- warnings */
 
+/* what is a name from the game file or a literal: kept as a pointer */
 void unimplemented(const char *what)
 {
-    static char seen[512][48];
+    static const char *seen[128];
     static int nseen;
     for (int i = 0; i < nseen; i++)
         if (!strcmp(seen[i], what)) return;
-    if (nseen < 512) snprintf(seen[nseen++], 48, "%s", what);
+    if (nseen < 128) seen[nseen++] = what;
     fprintf(stderr, "gmrunner: not implemented: %s\n", what);
 }
 
@@ -141,12 +142,31 @@ static void vars_init(void)
         var_builtin[i] = builtin_var_id(g->var_names[i]);
 }
 
+/* a code entry's local variables (`var`), by VARI index: a small map made
+   on the first write -- most entries have none */
+typedef struct Local { int var; Value v; } Local;
+
 typedef struct Frame {
     Inst *self, *other;
     int argc;
     Value *argv;
-    Value *locals;
+    Local *loc;
+    int nloc, cap;
 } Frame;
+
+static Value *local_slot(Frame *f, int var, bool create)
+{
+    for (int k = 0; k < f->nloc; k++)
+        if (f->loc[k].var == var) return &f->loc[k].v;
+    if (!create) return NULL;
+    if (f->nloc == f->cap) {
+        f->cap = f->cap ? f->cap * 2 : 4;
+        f->loc = realloc(f->loc, sizeof(Local) * (size_t)f->cap);
+    }
+    f->loc[f->nloc].var = var;
+    f->loc[f->nloc].v = v_real(0);
+    return &f->loc[f->nloc++].v;
+}
 
 /* the instance a variable reference names: self, other, an object's first
    instance, or an instance id taken from the stack */
@@ -169,7 +189,8 @@ static Value get_var(Frame *f, int var, int it, bool arr, int index)
     Game *g = R->g;
     const char *nm = g->var_names[var];
     if (it == -7) {                              /* local */
-        Value *v = &f->locals[var];
+        Value *v = local_slot(f, var, false);
+        if (!v) return v_real(0);
         if (arr) { v = arr_slot(v, index, false); if (!v) return v_real(0); }
         v_inc(*v);
         return *v;
@@ -212,7 +233,7 @@ static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
 {
     Value *slot;
     if (it == -7) {
-        slot = &f->locals[var];
+        slot = local_slot(f, var, true);
     } else if (it == -5 && var_builtin[var] < 0) {
         slot = &R->globals[var];
     } else {
@@ -238,7 +259,13 @@ static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
 
 /* ----------------------------------------------------------- interpreter */
 
-#define STACK 2048
+/* One value stack for all nested calls (a script calling a script, a
+   builtin running an event): each vm_run takes the part above its caller's
+   live values. Not on the C stack, which on the console is a few KB. */
+#define VSTACK 256                   /* measured peak: 10 (both games) */
+static Value vstack[VSTACK];
+static int vtop;
+int vm_stack_peak;                   /* high-water mark, in values */
 
 typedef struct Env {
     Inst *self, *other;
@@ -270,15 +297,16 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     const uint32_t *ins = c->ins;
     int n = c->nwords;
 
-    Frame f = { self, other, argc, argv, NULL };
-    f.locals = calloc(g->nvars, sizeof(Value));
-    Value st[STACK];
-    int sp = 0;
+    Frame f = { self, other, argc, argv, NULL, 0, 0 };
+    const int base = vtop, limit = VSTACK - vtop;
+    Value *st = &vstack[base];
+    int sp = 0, hw = 0;
     Env env[32];
     int nenv = 0;
     Value ret = v_real(0);
 
-#define PUSH(v) do { if (sp >= STACK) goto overflow; st[sp++] = (v); } while (0)
+#define PUSH(v) do { if (sp >= limit) goto overflow; st[sp++] = (v); \
+                     if (sp > hw) hw = sp; } while (0)
 #define POP() (sp > 0 ? st[--sp] : v_real(0))
 
     int pc = 0;
@@ -497,6 +525,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             if (argn > 16) argn = 16;
             Value r = v_real(0);
             R->st_calls++;
+            vtop = base + sp;                     /* a nested vm_run starts above */
             if (ref >= 0) {
                 int fi = ref & 0x3FFFFFFF;
                 const char *fn = g->func_names[fi];
@@ -524,7 +553,9 @@ overflow:
 done:
     while (sp > 0) v_dec(st[--sp]);
     while (nenv > 0) free(env[--nenv].list);
-    for (int k = 0; k < g->nvars; k++) v_dec(f.locals[k]);
-    free(f.locals);
+    for (int k = 0; k < f.nloc; k++) v_dec(f.loc[k].v);
+    free(f.loc);
+    if (base + hw > vm_stack_peak) vm_stack_peak = base + hw;
+    vtop = base;
     return ret;
 }

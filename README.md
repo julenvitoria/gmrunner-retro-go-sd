@@ -109,10 +109,22 @@ sorted reference map is gone (120 KB in Maldita Castilla). On the console the
 RGBA framebuffer goes too -- drawing goes straight to the LCD's RGB565 buffer
 -- and pointers are 4 bytes, which roughly halves the tables.
 
+`make arm` compiles the core (everything but `main.c`) for the Cortex-M7
+with the console's options (`-DGMR_CONSOLE`: packs only, no PNG decoding, no
+file mapping -- `game_load_mem` takes the pack where it lies) and prints the
+sizes: **73 KB of code, 14 KB of static RAM**, no warnings (`-Werror`). The
+static RAM was 212 KB before it was looked at: every audio voice carried a
+4 KB buffer (ADPCM is now decoded a sample at a time as the voice advances;
+only an Ogg voice allocates one), every nested `vm_run` put a 2,048-value
+stack -- 32 KB -- on the C stack (now one shared value stack of 256 values;
+the measured peak is 10, `-v` prints it) and allocated room for every
+variable of the game as its locals (now a small map, made on the first
+write), and the ini and the "not implemented" list were fixed arrays.
+
 ## Build and run
 
 ```bash
-make
+make                # make arm: the console build's sizes
 build/gmrunner /path/to/data.win --frames 3600 --every 300 \
     --out /tmp/frames --press 3100:z --press 5200:right:900 -v
 ```

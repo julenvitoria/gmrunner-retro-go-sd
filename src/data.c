@@ -1,9 +1,11 @@
 /* data.win loader (bytecode 14). Layouts: tools/gmwin.py. */
 #include "gm.h"
+#ifndef GMR_CONSOLE
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -180,21 +182,29 @@ static int load_refs(const Game *g, const char *tag, const char ***names,
     return nref;
 }
 
+#ifndef GMR_CONSOLE
+/* the PC: map the file read-only, as the console reads it in place from
+   flash -- a write into the game data faults instead of passing unnoticed */
 int game_load(Game *g, const char *path)
 {
-    memset(g, 0, sizeof *g);
-    G = (Game *)g;
-    /* mapped read-only, as the console reads it in place from flash: a
-       write into the game data faults here instead of passing unnoticed */
     int fd = open(path, O_RDONLY);
     if (fd < 0) { perror(path); return -1; }
     struct stat st;
     if (fstat(fd, &st) < 0 || st.st_size < 16) { close(fd); fprintf(stderr, "%s: too small\n", path); return -1; }
-    g->size = (size_t)st.st_size;
-    void *m = mmap(NULL, g->size, PROT_READ, MAP_PRIVATE, fd, 0);
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (m == MAP_FAILED) { perror("mmap"); return -1; }
-    g->d = m;
+    return game_load_mem(g, m, (size_t)st.st_size);
+}
+#endif
+
+int game_load_mem(Game *g, const uint8_t *data, size_t size)
+{
+    memset(g, 0, sizeof *g);
+    G = (Game *)g;
+    nchunk = 0;
+    g->d = data;
+    g->size = size;
     if (memcmp(g->d, "FORM", 4)) { fprintf(stderr, "not a data.win\n"); return -1; }
     for (size_t o = 8; o + 8 <= g->size && nchunk < 32; ) {
         memcpy(chunk_tag[nchunk], g->d + o, 4);
