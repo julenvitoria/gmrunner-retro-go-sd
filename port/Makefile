@@ -55,7 +55,9 @@ include $(GNW_CORE_SDK)/Makefile
 PACKED_BIN := gmr.bin
 PAD_LOGO := assets/pad.png
 HEADER_LOGO := assets/header.png
-CORE_VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || echo NOTAG)
+# the version the pause menu's Info shows: a git tag when there is one,
+# else VERSION (X.Y.Z, raised with each core handed out)
+CORE_VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || cat VERSION 2>/dev/null || echo NOTAG)
 
 .PHONY: pack
 pack: $(TARGET_BIN) $(PAD_LOGO) $(HEADER_LOGO)
