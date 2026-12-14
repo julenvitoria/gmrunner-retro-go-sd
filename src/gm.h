@@ -246,13 +246,17 @@ typedef struct InstExt {
     int path_end;
 } InstExt;
 
+/* Motion, apart for the same reason: a block never moves (56 bytes) */
+typedef struct InstMove {
+    double hspeed, vspeed, friction, gravity, gravity_dir;
+    double speed, dir;               /* kept with hspeed/vspeed: GML keeps a
+                                        direction even while speed is 0 */
+} InstMove;
+
 typedef struct Inst {
     int id, obj;
     bool active, dead, created;
     double x, y, xprev, yprev, xstart, ystart;
-    double hspeed, vspeed, friction, gravity, gravity_dir;
-    double speed, dir;               /* kept with hspeed/vspeed: GML keeps a
-                                        direction even while speed is 0 */
     int sprite, mask;
     double image_index, image_speed, xscale, yscale, angle, alpha;
     int blend;
@@ -260,6 +264,7 @@ typedef struct Inst {
     bool visible, solid, persistent;
     int path;                        /* -1: none */
     InstExt *ext;                    /* NULL until an alarm or path is written */
+    InstMove *mv;                    /* NULL until a speed, gravity or friction is */
     /* the instance's own variables, as a small map: an object uses 2.2 of
        Maldita Castilla's 239 variable names on average (13 at most), so a
        slot per name was 3.8 KB an instance for ~40 B of data */
@@ -279,6 +284,9 @@ typedef struct VarSlot {
 
 Value *inst_var(Inst *i, int var, bool create);   /* NULL if absent */
 InstExt *inst_ext(Inst *i);                       /* made on demand; NULL if out of memory */
+InstMove *inst_mvw(Inst *i);                      /* to write: made on demand; NULL if out of memory */
+extern const InstMove inst_mv0;                   /* what an instance with none reads */
+static inline const InstMove *inst_mv(const Inst *i) { return i->mv ? i->mv : &inst_mv0; }
 
 /* ------------------------------------------------------------ runtime */
 

@@ -103,13 +103,13 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_YPREV: return v_real(i->yprev);
     case B_XSTART: return v_real(i->xstart);
     case B_YSTART: return v_real(i->ystart);
-    case B_HSPEED: return v_real(i->hspeed);
-    case B_VSPEED: return v_real(i->vspeed);
-    case B_SPEED: return v_real(i->speed);
-    case B_DIRECTION: return v_real(i->dir);
-    case B_FRICTION: return v_real(i->friction);
-    case B_GRAVITY: return v_real(i->gravity);
-    case B_GRAVITY_DIR: return v_real(i->gravity_dir);
+    case B_HSPEED: return v_real(inst_mv(i)->hspeed);
+    case B_VSPEED: return v_real(inst_mv(i)->vspeed);
+    case B_SPEED: return v_real(inst_mv(i)->speed);
+    case B_DIRECTION: return v_real(inst_mv(i)->dir);
+    case B_FRICTION: return v_real(inst_mv(i)->friction);
+    case B_GRAVITY: return v_real(inst_mv(i)->gravity);
+    case B_GRAVITY_DIR: return v_real(inst_mv(i)->gravity_dir);
     case B_SPRITE: return v_real(i->sprite);
     case B_IMAGE_INDEX: return v_real(i->image_index);
     case B_IMAGE_SPEED: return v_real(i->image_speed);
@@ -152,13 +152,15 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
 
 static void set_speed_dir(Inst *i, double sp, double dir)
 {
+    InstMove *m = inst_mvw(i);
+    if (!m) return;
     double rad = dir * M_PI / 180;
-    i->speed = sp;
-    i->dir = dir;
-    i->hspeed = sp * cos(rad);
-    i->vspeed = -sp * sin(rad);
-    if (fabs(i->hspeed) < 1e-9) i->hspeed = 0;
-    if (fabs(i->vspeed) < 1e-9) i->vspeed = 0;
+    m->speed = sp;
+    m->dir = dir;
+    m->hspeed = sp * cos(rad);
+    m->vspeed = -sp * sin(rad);
+    if (fabs(m->hspeed) < 1e-9) m->hspeed = 0;
+    if (fabs(m->vspeed) < 1e-9) m->vspeed = 0;
 }
 
 bool builtin_set(Inst *i, int b, int ix, Value val)
@@ -210,13 +212,13 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_YPREV: i->yprev = x; return true;
     case B_XSTART: i->xstart = x; return true;
     case B_YSTART: i->ystart = x; return true;
-    case B_HSPEED: i->hspeed = x; inst_sync_polar(i); return true;
-    case B_VSPEED: i->vspeed = x; inst_sync_polar(i); return true;
-    case B_SPEED: set_speed_dir(i, x, i->dir); return true;
-    case B_DIRECTION: set_speed_dir(i, i->speed, x); return true;
-    case B_FRICTION: i->friction = x; return true;
-    case B_GRAVITY: i->gravity = x; return true;
-    case B_GRAVITY_DIR: i->gravity_dir = x; return true;
+    case B_HSPEED: if (inst_mvw(i)) { i->mv->hspeed = x; inst_sync_polar(i); } return true;
+    case B_VSPEED: if (inst_mvw(i)) { i->mv->vspeed = x; inst_sync_polar(i); } return true;
+    case B_SPEED: set_speed_dir(i, x, inst_mv(i)->dir); return true;
+    case B_DIRECTION: set_speed_dir(i, inst_mv(i)->speed, x); return true;
+    case B_FRICTION: if (inst_mvw(i)) i->mv->friction = x; return true;
+    case B_GRAVITY: if (inst_mvw(i)) i->mv->gravity = x; return true;
+    case B_GRAVITY_DIR: if (inst_mvw(i)) i->mv->gravity_dir = x; return true;
     case B_SPRITE:
         if ((int)x != i->sprite) i->image_index = 0;
         i->sprite = (int)x;
@@ -418,14 +420,15 @@ FN(move_contact_solid) { UNUSED; move_contact(self, N(0), N(1), true); return v_
 FN(move_bounce_solid)
 {
     UNUSED;
-    if (!self) return v_real(0);
-    double x = self->x, y = self->y, hs = self->hspeed, vs = self->vspeed;
+    InstMove *m = self ? inst_mvw(self) : NULL;
+    if (!m) return v_real(0);
+    double x = self->x, y = self->y, hs = m->hspeed, vs = m->vspeed;
     bool hx = meeting(self, x + hs, y, -3, true), hy = meeting(self, x, y + vs, -3, true);
-    if (hx) self->hspeed = -hs;
-    if (hy) self->vspeed = -vs;
+    if (hx) m->hspeed = -hs;
+    if (hy) m->vspeed = -vs;
     if (!hx && !hy && meeting(self, x + hs, y + vs, -3, true)) {
-        self->hspeed = -hs;
-        self->vspeed = -vs;
+        m->hspeed = -hs;
+        m->vspeed = -vs;
     }
     inst_sync_polar(self);
     return v_real(0);
@@ -450,25 +453,27 @@ FN(move_outside_solid)
 FN(move_towards_point)
 {
     UNUSED;
-    if (!self) return v_real(0);
+    InstMove *m = self ? inst_mvw(self) : NULL;
+    if (!m) return v_real(0);
     double d = atan2(-(N(1) - self->y), N(0) - self->x);
-    self->hspeed = N(2) * cos(d);
-    self->vspeed = -N(2) * sin(d);
+    m->hspeed = N(2) * cos(d);
+    m->vspeed = -N(2) * sin(d);
     inst_sync_polar(self);
     return v_real(0);
 }
 
-FN(action_reverse_xdir) { UNUSED; if (self) { self->hspeed = -self->hspeed; inst_sync_polar(self); } return v_real(0); }
+FN(action_reverse_xdir) { UNUSED; if (self && inst_mvw(self)) { self->mv->hspeed = -self->mv->hspeed; inst_sync_polar(self); } return v_real(0); }
 
 FN(action_bounce)
 {
     UNUSED;
-    if (!self) return v_real(0);
+    InstMove *m = self ? inst_mvw(self) : NULL;
+    if (!m) return v_real(0);
     /* bounce against solids: reverse the component that collides */
-    if (meeting(self, self->xprev + self->hspeed, self->yprev, -3, true))
-        self->hspeed = -self->hspeed;
-    if (meeting(self, self->xprev, self->yprev + self->vspeed, -3, true))
-        self->vspeed = -self->vspeed;
+    if (meeting(self, self->xprev + m->hspeed, self->yprev, -3, true))
+        m->hspeed = -m->hspeed;
+    if (meeting(self, self->xprev, self->yprev + m->vspeed, -3, true))
+        m->vspeed = -m->vspeed;
     inst_sync_polar(self);
     return v_real(0);
 }
@@ -666,10 +671,11 @@ FN(room_restart) { UNUSED; room_goto(R->room); return v_real(0); }
 FN(motion_add)
 {
     UNUSED;
-    if (!self) return v_real(0);
+    InstMove *m = self ? inst_mvw(self) : NULL;
+    if (!m) return v_real(0);
     double d = N(0) * M_PI / 180;
-    self->hspeed += N(1) * cos(d);
-    self->vspeed -= N(1) * sin(d);
+    m->hspeed += N(1) * cos(d);
+    m->vspeed -= N(1) * sin(d);
     inst_sync_polar(self);
     return v_real(0);
 }

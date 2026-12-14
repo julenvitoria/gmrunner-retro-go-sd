@@ -144,7 +144,6 @@ static Inst *inst_new(int obj, double x, double y, int id)
     i->active = true;
     i->x = i->xprev = i->xstart = x;
     i->y = i->yprev = i->ystart = y;
-    i->gravity_dir = 270;
     Object *o = &g->objects[obj];
     i->sprite = o->sprite;
     i->mask = o->mask;
@@ -190,6 +189,17 @@ Value *inst_var(Inst *i, int var, bool create)
     return &i->vs[i->nvs++].v;
 }
 
+const InstMove inst_mv0 = { .gravity_dir = 270 };
+
+InstMove *inst_mvw(Inst *i)
+{
+    if (i->mv) return i->mv;
+    InstMove *m = malloc(sizeof *m);
+    if (!m) return NULL;
+    *m = inst_mv0;
+    return i->mv = m;
+}
+
 InstExt *inst_ext(Inst *i)
 {
     if (i->ext) return i->ext;
@@ -203,6 +213,7 @@ InstExt *inst_ext(Inst *i)
 static void inst_free(Inst *i)
 {
     free(i->ext);
+    free(i->mv);
     for (int k = 0; k < i->nvs; k++) v_dec(i->vs[k].v);
     free(i->vs);
     free(i);
@@ -617,10 +628,12 @@ static void change_room(void)
 
 void inst_sync_polar(Inst *i)
 {
-    i->speed = hypot(i->hspeed, i->vspeed);
-    if (i->speed > 0) {
-        double d = atan2(-i->vspeed, i->hspeed) * 180 / M_PI;
-        i->dir = d < 0 ? d + 360 : d;
+    InstMove *m = i->mv;
+    if (!m) return;                              /* no speed: nothing to keep */
+    m->speed = hypot(m->hspeed, m->vspeed);
+    if (m->speed > 0) {
+        double d = atan2(-m->vspeed, m->hspeed) * 180 / M_PI;
+        m->dir = d < 0 ? d + 360 : d;
     }
 }
 
@@ -628,19 +641,20 @@ static void motion(Inst *i)
 {
     i->xprev = i->x;
     i->yprev = i->y;
-    if (i->friction != 0) {
-        double sp = hypot(i->hspeed, i->vspeed);
+    InstMove *m = i->mv;
+    if (m && m->friction != 0) {
+        double sp = hypot(m->hspeed, m->vspeed);
         if (sp > 0) {
-            double ns = sp - i->friction;
+            double ns = sp - m->friction;
             if (ns < 0) ns = 0;
-            i->hspeed *= ns / sp;
-            i->vspeed *= ns / sp;
+            m->hspeed *= ns / sp;
+            m->vspeed *= ns / sp;
         }
     }
-    if (i->gravity != 0) {
-        double rad = i->gravity_dir * M_PI / 180;
-        i->hspeed += i->gravity * cos(rad);
-        i->vspeed -= i->gravity * sin(rad);
+    if (m && m->gravity != 0) {
+        double rad = m->gravity_dir * M_PI / 180;
+        m->hspeed += m->gravity * cos(rad);
+        m->vspeed -= m->gravity * sin(rad);
     }
     if (i->path >= 0 && i->path < R->g->npaths && i->ext) {
         Path *p = &R->g->paths[i->path];
@@ -685,10 +699,11 @@ static void motion(Inst *i)
             if (ended) i->path = -1;
         }
     }
-    if (i->friction != 0 || i->gravity != 0) inst_sync_polar(i);
-    if (i->hspeed != 0 || i->vspeed != 0) inst_moved(i);
-    i->x += i->hspeed;
-    i->y += i->vspeed;
+    if (!m) return;                              /* never had a speed */
+    if (m->friction != 0 || m->gravity != 0) inst_sync_polar(i);
+    if (m->hspeed != 0 || m->vspeed != 0) inst_moved(i);
+    i->x += m->hspeed;
+    i->y += m->vspeed;
 }
 
 static void bounds_events(Inst *i)

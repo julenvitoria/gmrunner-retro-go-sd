@@ -75,6 +75,7 @@ RGB565 framebuffer, which the console takes from the LCD instead.
 | `Inst` 384 -> 224 bytes, `Value` 16 -> 12 | 1,107 KB | 1,095 KB |
 | texture entries and strings read in the file, globals only as written | 1,021 KB | 1,009 KB |
 | objects' events in one block, `Object` 128 -> 56 bytes | 915 KB | 894 KB |
+| string constants shared from the file; motion apart, `Inst` 224 -> 168 | 872 KB | 856 KB |
 
 Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
 Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,
