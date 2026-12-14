@@ -23,7 +23,8 @@ gmr_libc.c \
 ../src/draw.c \
 ../src/audio.c \
 ../src/vorbis.c \
-../src/ds.c
+../src/ds.c \
+../src/fmt.c
 
 CORE_C_INCLUDES := -I../src -I../third_party/tlsf
 

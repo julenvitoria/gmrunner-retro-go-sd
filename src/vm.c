@@ -155,8 +155,8 @@ Value v_tostring(Value v)
     if (vt(v) == V_STR) { v_inc(v); return v; }
     if (vt(v) != V_REAL) return v_str(vt(v) == V_UNDEF ? "undefined" : "");
     double r = v.r;
-    if (r == floor(r) && fabs(r) < 1e15) snprintf(b, sizeof b, "%.0f", r);
-    else snprintf(b, sizeof b, "%.2f", r);   /* GMS1 string(): 2 decimals */
+    if (r == floor(r) && fabs(r) < 1e15) gm_fmt_fixed(b, sizeof b, r, 0);
+    else gm_fmt_fixed(b, sizeof b, r, 2);   /* GMS1 string(): 2 decimals */
     return v_str(b);
 }
 

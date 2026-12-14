@@ -60,6 +60,15 @@ python3 scripts/probe.py --retrogo --sd $G/build/run/sd.img \
 gwemu does not model timing: frame rates and CPU load there are not
 measurements.
 
-First run, Spelunky (`--music-rate 22050` pack, 8.2 MB): the firmware caches
-it into flash, the intro scene draws, and the game holds its 30 frames a
-second in gwemu with 279 KB of heap in use.
+Spelunky (`--music-rate 22050` pack, 8.2 MB), `timelines/spelunky-level.tl`
+(the PC regression's presses): the firmware caches the pack into flash, the
+intro and the title draw, GAME passes the intro, the player walks to the
+START door and into the first level -- the same level as on the PC (741
+instances), HUD and all -- runs, jumps and whips, at the game's 30 frames a
+second in gwemu. Heap: 279 KB on the title, 437 KB in the level, 450 KB at
+most, of 552; no allocation refused (`gmr_heap_fails`).
+
+Two things the console's C library does differently: it has no floating
+point in printf (numbers are written by `src/fmt.c`, on both builds, checked
+against printf by `make test`), and GCC turns a `malloc` + `memset` into a
+call to `calloc` (so `calloc` must not be built that way).

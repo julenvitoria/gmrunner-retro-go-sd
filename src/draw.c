@@ -30,10 +30,19 @@ int draw_rgb565;
 static uint16_t *ext_fb16;
 static int ext_stride;
 
+/* Draw into px from now on (the console: the LCD's back buffer, a different
+   one every frame); before runtime_init, draw_init takes it instead of
+   allocating one. */
 void draw_set_fb16(uint16_t *px, int stride)
 {
     ext_fb16 = px;
     ext_stride = stride;
+    if (R && R->fb16 && px) {
+        bool on_fb = R->tgt16 == R->fb16;
+        R->fb16 = px;
+        R->fb16_stride = stride;
+        if (on_fb) R->tgt16 = px;
+    }
 }
 
 void draw_target_fb(void)

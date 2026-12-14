@@ -83,6 +83,11 @@ const char *v_cstr(Value v);         /* "" for non-strings */
 bool v_truthy(Value v);
 Value v_tostring(Value v);           /* new reference */
 
+/* printf's "%.<prec>f" and "%.15g", without printf's floating point (the
+   console's C library has none): fmt.c */
+int gm_fmt_fixed(char *b, size_t cap, double x, int prec);
+int gm_fmt_g15(char *b, size_t cap, double x);
+
 /* ------------------------------------------------------------ data.win */
 
 typedef struct Tpag {

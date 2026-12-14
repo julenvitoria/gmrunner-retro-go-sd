@@ -624,7 +624,7 @@ FN(json_encode)
             const char *s;
             bool q = vt(v) == V_STR || w == 0;
             if (vt(v) == V_STR) s = v_cstr(v);
-            else { snprintf(num, sizeof num, "%.15g", v_num(v)); s = num; }
+            else { gm_fmt_g15(num, sizeof num, v_num(v)); s = num; }
             if (q) PUTC('"');
             for (; *s; s++) { if (*s == '"' || *s == '\\') PUTC('\\'); PUTC(*s); }
             if (q) PUTC('"');
@@ -702,7 +702,7 @@ FN(file_text_write_real)
     UNUSED;
     int k = tf_id(A(0), true);
     char b[40];
-    if (k >= 0) tf_put(k, b, (size_t)snprintf(b, sizeof b, " %f", N(1)));
+    if (k >= 0) { b[0] = ' '; tf_put(k, b, 1 + (size_t)gm_fmt_fixed(b + 1, sizeof b - 1, N(1), 6)); }
     return v_real(0);
 }
 FN(file_text_writeln) { UNUSED; int k = tf_id(A(0), true); if (k >= 0) tf_put(k, "\r\n", 2); return v_real(0); }
@@ -734,7 +734,7 @@ FN(ini_write_real)
 {
     UNUSED;
     char b[40];
-    snprintf(b, sizeof b, "%f", N(2));
+    gm_fmt_fixed(b, sizeof b, N(2), 6);
     if (ini_cur) { ini_set(ini_cur, v_cstr(A(0)), v_cstr(A(1)), b); ini_cur->dirty = true; }
     return v_real(0);
 }

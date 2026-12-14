@@ -23,6 +23,15 @@
 
 static tlsf_t heap;
 static size_t heap_size, heap_used, heap_peak;
+/* for a probe: allocations refused, and the size of the last one */
+volatile uint32_t gmr_heap_fails, gmr_heap_fail_size;
+
+static void *refused(size_t n)
+{
+    gmr_heap_fails++;
+    gmr_heap_fail_size = (uint32_t)n;
+    return NULL;
+}
 
 bool gmr_heap_init(void *mem, size_t size)
 {
@@ -46,6 +55,7 @@ void *malloc(size_t n)
 {
     if (!heap) return NULL;
     void *p = tlsf_malloc(heap, n ? n : 1);
+    if (!p) return refused(n);
     count(p, 1);
     return p;
 }
@@ -64,10 +74,9 @@ void *calloc(size_t a, size_t b)
     if (!heap || (b && a > SIZE_MAX / b)) return NULL;
     size_t n = a * b;
     void *p = tlsf_malloc(heap, n ? n : 1);
-    if (p) {
-        count(p, 1);
-        memset(p, 0, n);
-    }
+    if (!p) return refused(n);
+    count(p, 1);
+    memset(p, 0, n);
     return p;
 }
 
@@ -78,10 +87,9 @@ void *realloc(void *p, size_t n)
     if (!n) { free(p); return NULL; }
     size_t old = tlsf_block_size(p);
     void *q = tlsf_realloc(heap, p, n);
-    if (q) {                                 /* moved or resized: count the new block */
-        heap_used -= old;
-        count(q, 1);
-    }
+    if (!q) return refused(n);
+    heap_used -= old;                        /* moved or resized: count the new block */
+    count(q, 1);
     return q;
 }
 

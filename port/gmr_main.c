@@ -90,6 +90,9 @@ static void input_read(const odroid_gamepad_state_t *joy)
 /* point the runner at this frame's back buffer */
 static void target_back_buffer(void)
 {
+    /* lcd_swap() turns the draw buffer over at once, but until the vblank
+       the new one is still on the glass: drawing now would tear */
+    if (lcd_is_swap_pending()) lcd_sleep_while_swap_pending();
     uint16_t *fb = lcd_get_active_buffer();
     draw_set_fb16(fb + fb_y * LCD_W + fb_x, LCD_W);
     drawn = fb;
