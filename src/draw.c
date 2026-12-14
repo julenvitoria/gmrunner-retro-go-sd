@@ -265,6 +265,7 @@ typedef struct {
     int w, h, npal, flags;
     const uint8_t *pal;              /* u32 RGBA entries */
     const uint8_t *rowofs, *rows;
+    int x0, full;                    /* a window: columns [x0, x0 + w) of rows full wide */
 } Img8;
 
 static void img8_open(const uint8_t *p, Img8 *m)
@@ -275,11 +276,23 @@ static void img8_open(const uint8_t *p, Img8 *m)
     m->pal = p + 8;
     m->rowofs = m->pal + 4 * m->npal;
     m->rows = m->rowofs + 4 * m->h;
+    m->x0 = 0;
+    m->full = m->w;
+}
+
+/* narrow an opened image to columns [x0, x0 + w) (a strip's frame) */
+static void img8_window(Img8 *m, int x0, int w)
+{
+    if (x0 < 0 || w <= 0 || x0 + w > m->full) return;
+    m->x0 = x0;
+    m->w = w;
 }
 
 /* decode row y into idx[0..w) (0 = transparent) */
+static void img8_row_window(const Img8 *m, int y, uint8_t *idx);
 static void img8_row(const Img8 *m, int y, uint8_t *idx)
 {
+    if (m->x0 || m->w != m->full) { img8_row_window(m, y, idx); return; }
     uint32_t o;
     o = rd32(m->rowofs + 4 * y);
     const uint8_t *r = m->rows + o;
@@ -302,6 +315,28 @@ static void img8_row(const Img8 *m, int y, uint8_t *idx)
         }
         x += n;
     }
+}
+
+/* img8_row for a window: the full row's tokens, the window's columns kept */
+static void img8_row_window(const Img8 *m, int y, uint8_t *idx)
+{
+    uint32_t o;
+    o = rd32(m->rowofs + 4 * y);
+    const uint8_t *r = m->rows + o;
+    int x = 0, a = m->x0, b = m->x0 + m->w;
+    while (x < b && x < m->full) {
+        uint8_t c = *r++;
+        int n;
+        const uint8_t *lit = NULL;
+        int rep = 0;
+        if (!(c & 0x80)) n = (c & 0x7F) + 1;
+        else if (!(c & 0x40)) { n = (c & 0x3F) + 1; lit = r; r += n; }
+        else { n = (c & 0x3F) + 1; rep = *r++; }
+        int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
+        for (int k = lo; k < hi; k++) idx[k - a] = lit ? lit[k - x] : (uint8_t)rep;
+        x += n;
+    }
+    for (int k = x > a ? x - a : 0; k < m->w; k++) idx[k] = 0;   /* a short row: transparent */
 }
 
 /* An image file as RGBA pixels (sprite_add); the console build has no
@@ -345,6 +380,7 @@ static bool src_open(Src *s, const Tpag *t)
         int k = t->page & 0x3FFF;
         if (k >= R->nximg) return false;
         img8_open(R->ximg[k], &s->m);
+        if (t->sx || t->bw < s->m.w) img8_window(&s->m, t->sx, t->bw);   /* a strip's frame */
         if (s->m.w > (int)sizeof s->idx - 1) return false;
         s->img8 = true;
         s->row = -1;
@@ -414,6 +450,21 @@ static size_t rle_row(const uint8_t *row, int n, uint8_t *out)
         i = j;
     }
     return o;
+}
+
+int draw_ximg_strip(const uint8_t *img, int n, int *fw_out, int *h_out)
+{
+    Img8 m;
+    img8_open(img, &m);
+    if (m.w <= 0 || m.h <= 0 || m.w > 4096) return -1;
+    if (n < 1 || n > m.w) n = 1;
+    uint8_t **nx = realloc(R->ximg, sizeof(uint8_t *) * (size_t)(R->nximg + 1));
+    if (!nx || R->nximg + 1 >= XIMG_PAGE) return -1;
+    R->ximg = nx;
+    R->ximg[R->nximg] = (uint8_t *)(uintptr_t)img;
+    *fw_out = m.w / n;
+    *h_out = m.h;
+    return R->nximg++;
 }
 
 int draw_ximg_frames(const uint8_t *img, int n, bool removeback, int *fw_out, int *h_out)
@@ -487,7 +538,11 @@ static bool dopaque;
 static inline uint32_t spread565(uint32_t p) { return (p | p << 16) & SPREAD; }
 
 static const uint8_t *pal_last;           /* draw_palette's: dpal is for it */
-void draw_rebase(void) { pal_last = NULL; }
+void draw_rebase(const Rebase *r)
+{
+    pal_last = NULL;
+    for (int k = 0; k < R->nximg; k++) REBASE(r, R->ximg[k]);   /* a strip's image, in the pack */
+}
 
 static void draw_palette(const Img8 *m, double alpha)
 {
@@ -679,7 +734,9 @@ static inline __attribute__((always_inline)) void fast_rows(
         /* image columns [a, b) are inside the rectangle and land inside
            the target: X = tx + jx0 - cx, or cx - jx0 - tx when mirrored */
         int a = -jx0 > 0 ? -jx0 : 0, b = sw - jx0 < iw ? sw - jx0 : iw;
-        int ca = xs > 0 ? cx - jx0 : cx - jx0 - R->tgt_w + 1;
+        /* a window: image column tx is column tx + x0 of the full row */
+        a += m->x0; b += m->x0;
+        int ca = (xs > 0 ? cx - jx0 : cx - jx0 - R->tgt_w + 1) + m->x0;
         int cb = ca + R->tgt_w;
         if (a < ca) a = ca;
         if (b > cb) b = cb;
@@ -688,7 +745,7 @@ static inline __attribute__((always_inline)) void fast_rows(
         o = rd32(m->rowofs + 4 * ty);
         const uint8_t *r = m->rows + o;
         int x = 0;
-        if (mode != PUT_PLOT && dopaque && a == 0 && b == m->w) {
+        if (mode != PUT_PLOT && dopaque && a == 0 && b == m->w && m->w == m->full) {
             /* the whole row lands: every token is stored as it is, with no
                clipping; pixel x goes to p0 + x (p0 - x mirrored) */
             int X0 = xs > 0 ? jx0 - cx : cx - jx0;
@@ -730,7 +787,7 @@ static inline __attribute__((always_inline)) void fast_rows(
             if (!(c & 0x40)) { lit = r; r += n; } else rep = *r++;
             int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
             if (lo < hi) {
-                int jj = lo + jx0;              /* rectangle column */
+                int jj = lo - m->x0 + jx0;      /* rectangle column */
                 put_run(mode, m->pal, xs > 0 ? jj - cx : cx - jj, Y, xs > 0 ? 1 : -1,
                         lit ? lit + (lo - x) : NULL, rep, hi - lo, blend, alpha, true);
             }
@@ -1017,7 +1074,16 @@ static const Font *cur_sprite_font(void)
 /* a sprite font's frame for character c, -1 none */
 static int font_frame(const Font *f, int c)
 {
-    if (f->map) return f->map[c & 255] == 255 ? -1 : f->map[c & 255];
+    if (f->map) {
+        if (c < 256) return f->map[c] == 0xFFFF ? -1 : f->map[c];
+        int lo = 0, hi = f->nx - 1;
+        while (lo <= hi) {
+            int m = (lo + hi) / 2;
+            if (f->xcp[m] == (uint32_t)c) return f->xfr[m];
+            if (f->xcp[m] < (uint32_t)c) lo = m + 1; else hi = m - 1;
+        }
+        return -1;
+    }
     return c - f->first;
 }
 
@@ -1025,7 +1091,7 @@ static int glyph_adv(int c)
 {
     const GameFont *a = cur_asset();
     if (a) {
-        const uint8_t *gl = a->glyph[c & 255];
+        const uint8_t *gl = c < 256 ? a->glyph[c] : NULL;
         int16_t shift;
         if (!gl) return 0;
         memcpy(&shift, gl + 10, 2);
@@ -1055,9 +1121,9 @@ void text_size(const char *str, int *w, int *h)
 {
     int lines = 1, lw = 0;
     *w = 0;
-    for (const char *p = str; *p; p++) {
-        if (*p == '#') { lines++; lw = 0; continue; }
-        lw += glyph_adv((unsigned char)*p);
+    for (const char *p = str; *p; ) {
+        if (*p == '#') { lines++; lw = 0; p++; continue; }
+        lw += glyph_adv((int)utf8_next(&p));
         if (lw > *w) *w = lw;
     }
     *h = lines * line_height();
@@ -1086,12 +1152,12 @@ void draw_text(double x, double y, const char *str)
         const char *e = line;
         while (*e && *e != '#') e++;
         int w = 0;
-        for (const char *p = line; p < e; p++) w += glyph_adv((unsigned char)*p);
+        for (const char *p = line; p < e; ) w += glyph_adv((int)utf8_next(&p));
         double cx = R->halign == 1 ? x - w * txs / 2.0 : R->halign == 2 ? x - w * txs : x;
-        for (const char *p = line; p < e; p++) {
-            int c = (unsigned char)*p;
+        for (const char *p = line; p < e; ) {
+            int c = (int)utf8_next(&p);
             if (a) {
-                const uint8_t *gl = a->glyph[c];
+                const uint8_t *gl = c < 256 ? a->glyph[c] : NULL;
                 if (gl && a->tpag) {
                     uint16_t gx, gy, gw, gh; int16_t off;
                     memcpy(&gx, gl + 2, 2); memcpy(&gy, gl + 4, 2);
@@ -1130,10 +1196,12 @@ void draw_text_wrap(double x, double y, const char *str, double sep, double w,
         int lw = 0;
         char *last_space = NULL;
         int at_space = 0;
-        for (char *p = b; *p; p++) {
-            if (*p == '#' || *p == '\n') { *p = '#'; lw = 0; last_space = NULL; continue; }
+        for (char *p = b; *p; ) {
+            if (*p == '#' || *p == '\n') { *p++ = '#'; lw = 0; last_space = NULL; continue; }
             if (*p == ' ') { last_space = p; at_space = lw; }
-            lw += glyph_adv((unsigned char)*p);
+            const char *q = p;
+            lw += glyph_adv((int)utf8_next(&q));
+            p = (char *)q;
             if (lw * xs > w && last_space) {
                 *last_space = '#';
                 lw -= at_space + glyph_adv(' ');

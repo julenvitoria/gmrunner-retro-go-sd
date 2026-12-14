@@ -202,6 +202,32 @@ What they needed:
 Maldita Castilla, Spelunky and Super Crate Box give the same logs, frames
 and sound, sample for sample, as before all of it.
 
+Then Spelunky's languages, which crashed the console and left garbage on
+the screen:
+
+- GML strings are UTF-8 and count characters: `string_length`,
+  `string_char_at`, `string_copy`, `string_delete`, `string_insert`,
+  `string_pos`, `ord` and `chr` work in code points. Spelunky takes a
+  language's glyph count from `string_length` of its charset and cuts the
+  font image into that many frames: counted in bytes, every glyph was cut
+  wrong, even in Esperanto and Spanish;
+- `font_add_sprite_ext` maps code points (the ASCII ones in a table, the
+  rest in a sorted list) and the text is drawn a code point at a time:
+  ñ, accents and Cyrillic draw;
+- `sprite_add` of an included image draws it where it lies in the pack, each
+  frame a window of its columns (`draw_ximg_strip`, `img8_window`), instead
+  of a copy of every frame in RAM; the same file with the same arguments is
+  the sprite already made, and the same font the font already made;
+- the game decodes a language's texts (`text.json`, 389 strings) at every
+  change and never destroys the old map: a large flat JSON object decoded
+  again while its map is unchanged is that map (its owners counted for
+  `ds_map_destroy`), its keys share the previous map's strings, and a
+  decoded map keeps no room to grow. A change of language took 80-90 KB
+  that never came back; now 36-43 KB the first time a language is shown,
+  nothing after. Under gwemu, all five languages one after the other: peak
+  552 KB of 612, nothing refused (before: 66 allocations refused, the
+  Russian text blank).
+
 Not yet: real-time audio and video output (the PC build is headless),
 gamepads, precise fidelity of event ordering and of collision edge cases.
 The PC's timings are not the console's: those are in

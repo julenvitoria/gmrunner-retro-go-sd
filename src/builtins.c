@@ -756,11 +756,30 @@ FN(frac) { UNUSED; double x = N(0); return v_real(x - trunc(x)); }
 
 /* strings */
 FN(string) { UNUSED; return v_tostring(A(0)); }
+
+/* GML strings are UTF-8 and their positions count characters: the byte
+   offset of character i (0-based) of s, n bytes, clamped to n */
+static int u8_off(const char *s, int n, int i)
+{
+    int b = 0;
+    while (i-- > 0 && b < n) {
+        const char *p = s + b;
+        utf8_next(&p);
+        b = (int)(p - s);
+    }
+    return b > n ? n : b;
+}
+static int u8_count(const char *s, int n)
+{
+    int c = 0;
+    for (int b = 0; b < n; b++) c += ((unsigned char)s[b] & 0xC0) != 0x80;
+    return c;
+}
 FN(string_length)
 {
     UNUSED;
     Value s = v_tostring(A(0));
-    int n = vt(s) == V_STR ? vs(s)->len : 0;
+    int n = vt(s) == V_STR ? u8_count(vs(s)->s, vs(s)->len) : 0;
     v_dec(s);
     return v_real(n);
 }
@@ -771,10 +790,10 @@ FN(string_copy)
     int len = vt(s) == V_STR ? vs(s)->len : 0;
     int idx = (int)N(1) - 1, cnt = (int)N(2);
     if (idx < 0) idx = 0;
-    if (idx > len) idx = len;
     if (cnt < 0) cnt = 0;
-    if (idx + cnt > len) cnt = len - idx;
-    Value r = v_strn(v_cstr(s) + idx, cnt);
+    const char *t = v_cstr(s);
+    int b0 = u8_off(t, len, idx), b1 = b0 + u8_off(t + b0, len - b0, cnt);
+    Value r = v_strn(t + b0, b1 - b0);
     v_dec(s);
     return r;
 }
@@ -921,29 +940,63 @@ FN(font_add_sprite)    /* numbered after the font assets */
     Font *f = &R->fonts[R->nfonts];
     f->sprite = (int)N(0);
     f->first = (int)N(1);
-    f->map = NULL;
+    f->map = NULL; f->xcp = NULL; f->xfr = NULL; f->nx = 0;
     f->prop = v_truthy(A(2));
     f->sep = (int)N(3);
     return v_real(R->g->nfonts + R->nfonts++);
 }
 /* font_add_sprite_ext(spr, string_map, prop, sep): frame k is the k-th
-   character of the map (bytes: the maps seen are ASCII) */
+   character -- code point, the map is UTF-8 -- of the map. The same font
+   asked for again (Spelunky makes its two fonts again at every change of
+   language) is the one already made. */
 FN(font_add_sprite_ext)
 {
     UNUSED;
+    const char *s = v_cstr(A(1));
+    int spr = (int)N(0), sep = (int)N(3);
+    bool prop = v_truthy(A(2));
+    for (int k = 0; k < R->nfonts; k++) {
+        Font *o = &R->fonts[k];
+        if (o->map && o->sprite == spr && o->prop == prop && o->sep == sep) {
+            int f = 0;                           /* the same map: every code point the same frame */
+            const char *p = s;
+            bool same = true;
+            while (*p && same) {
+                uint32_t c = utf8_next(&p);
+                int fr = -1;
+                if (c < 256) fr = o->map[c] == 0xFFFF ? -1 : o->map[c];
+                else for (int x = 0; x < o->nx; x++) if (o->xcp[x] == c) { fr = o->xfr[x]; break; }
+                same = fr == f++;
+            }
+            if (same) return v_real(R->g->nfonts + k);
+        }
+    }
     if (R->nfonts >= 16) return v_real(-1);
     Font *f = &R->fonts[R->nfonts];
-    uint8_t *map = malloc(256);
-    if (!map) return v_real(-1);
-    memset(map, 255, 256);
-    const char *s = v_cstr(A(1));
-    for (int k = 0; s[k] && k < 255; k++)
-        if (map[(uint8_t)s[k]] == 255) map[(uint8_t)s[k]] = (uint8_t)k;
-    f->sprite = (int)N(0);
+    int nx = 0;
+    for (const char *p = s; *p; ) if (utf8_next(&p) >= 256) nx++;
+    uint16_t *map = malloc(256 * sizeof *map);
+    uint32_t *xcp = nx ? malloc(sizeof *xcp * (size_t)nx) : NULL;
+    uint16_t *xfr = nx ? malloc(sizeof *xfr * (size_t)nx) : NULL;
+    if (!map || (nx && (!xcp || !xfr))) { free(map); free(xcp); free(xfr); return v_real(-1); }
+    for (int k = 0; k < 256; k++) map[k] = 0xFFFF;
+    int k = 0, n = 0;
+    for (const char *p = s; *p && k < 0xFFFF; k++) {
+        uint32_t c = utf8_next(&p);
+        if (c < 256) { if (map[c] == 0xFFFF) map[c] = (uint16_t)k; continue; }
+        int j = n;                               /* insertion, sorted by code point */
+        while (j > 0 && xcp[j - 1] > c) { xcp[j] = xcp[j - 1]; xfr[j] = xfr[j - 1]; j--; }
+        if (j > 0 && xcp[j - 1] == c) {          /* a repeat keeps its first frame */
+            for (; j < n; j++) { xcp[j] = xcp[j + 1]; xfr[j] = xfr[j + 1]; }
+            continue;
+        }
+        xcp[j] = c; xfr[j] = (uint16_t)k; n++;
+    }
+    f->sprite = spr;
     f->first = 0;
-    f->map = map;
-    f->prop = v_truthy(A(2));
-    f->sep = (int)N(3);
+    f->map = map; f->xcp = xcp; f->xfr = xfr; f->nx = n;
+    f->prop = prop;
+    f->sep = sep;
     return v_real(R->g->nfonts + R->nfonts++);
 }
 FN(os_language) { UNUSED; return v_str("en"); }
@@ -1015,8 +1068,16 @@ FN(draw_surface_stretched_ext) { UNUSED; surf_stretch((int)N(0), N(1), N(2), N(3
    dynamic page (base DYN_PAGE) frame k is at x = k * fw of page `first`;
    for images of their own (base XIMG_PAGE) frame k is page first + k. Its
    mask is its bounding box. -1 when out of memory. */
+static int sprite_from_frames_s(int base, int first, int n, int fw, int h, int ox, int oy,
+                                const char *name, bool strip);
 static int sprite_from_frames(int base, int first, int n, int fw, int h, int ox, int oy,
                               const char *name)
+{
+    return sprite_from_frames_s(base, first, n, fw, h, ox, oy, name, false);
+}
+/* strip: every frame on the one image `first` of base, frame k at x = k * fw */
+static int sprite_from_frames_s(int base, int first, int n, int fw, int h, int ox, int oy,
+                                const char *name, bool strip)
 {
     Game *g = R->g;
     if (fw < 0 || h < 0 || fw > INT16_MAX || h > INT16_MAX || n > 0xFFFF || ox < INT16_MIN ||
@@ -1027,7 +1088,7 @@ static int sprite_from_frames(int base, int first, int n, int fw, int h, int ox,
     if (!t || !frames || !ns) { free(t); free(frames); return -1; }
     g->sprites = ns;
     for (int k = 0; k < n; k++) {
-        bool dyn = base == DYN_PAGE;
+        bool dyn = base == DYN_PAGE || strip;
         t[k].sx = (uint16_t)(dyn ? k * fw : 0);
         t[k].sw = t[k].tw = t[k].bw = (uint16_t)fw;
         t[k].sh = t[k].th = t[k].bh = (uint16_t)h;
@@ -1084,14 +1145,50 @@ FN(sprite_create_from_surface)
 /* sprite_add(fname, imgnumb, removeback, smooth, xorig, yorig): a strip of
    imgnumb frames side by side in an image file (PNG and the like; a build
    without an image decoder gets -1) */
+/* sprite_add of the same file with the same arguments gives the sprite it
+   made before instead of a copy (no game tried changes one): Spelunky loads
+   its fonts and signs again at every change of language, and each copy
+   took RAM the console does not have to spare */
+static struct SprAdd { char *path; int n, rb, ox, oy, sprite; } *spr_added;
+static int nspr_added;
+
+static Value sprite_add_new(Inst *self, Inst *other, int argc, Value *argv);
 FN(sprite_add)
+{
+    const char *path = v_cstr(A(0));
+    int n = (int)N(1), rb = v_truthy(A(2)), ox = (int)N(4), oy = (int)N(5);
+    for (int k = 0; k < nspr_added; k++) {
+        struct SprAdd *a = &spr_added[k];
+        if (a->n == n && a->rb == rb && a->ox == ox && a->oy == oy && !strcmp(a->path, path))
+            return v_real(a->sprite);
+    }
+    Value r = sprite_add_new(self, other, argc, argv);
+    int spr = (int)v_num(r);
+    struct SprAdd *na = spr >= 0 ? realloc(spr_added, sizeof *na * (size_t)(nspr_added + 1)) : NULL;
+    char *cp = na ? malloc(strlen(path) + 1) : NULL;
+    if (na) spr_added = na;
+    if (cp) {
+        strcpy(cp, path);
+        spr_added[nspr_added++] = (struct SprAdd){ cp, n, rb, ox, oy, spr };
+    }
+    return r;
+}
+static Value sprite_add_new(Inst *self, Inst *other, int argc, Value *argv)
 {
     UNUSED;
     int w, h, n = (int)N(1);
     int kind;
     uint32_t sz;
     const uint8_t *in = game_incl(R->g, files_rel(v_cstr(A(0))), &kind, &sz);
-    if (in && kind == INCL_IMG8) {             /* a pack: frames drawn from IMG8 */
+    if (in && kind == INCL_IMG8 && !v_truthy(A(2))) {
+        /* a pack: the frames drawn from the IMG8 where it lies, no copy */
+        int k = draw_ximg_strip(in, n, &w, &h);
+        if (k < 0) return v_real(-1);
+        if (n < 1) n = 1;
+        return v_real(sprite_from_frames_s(XIMG_PAGE, k, n, w, h, (int)N(4), (int)N(5),
+                                           "(included)", true));
+    }
+    if (in && kind == INCL_IMG8) {             /* removeback: frames copied, the back cleared */
         int first = draw_ximg_frames(in, n, v_truthy(A(2)), &w, &h);
         if (first < 0) return v_real(-1);
         if (n < 1) n = 1;
@@ -1244,7 +1341,12 @@ FN(string_char_at)
     UNUSED;
     Value s = v_tostring(A(0));
     int i = (int)N(1) - 1, n = vt(s) == V_STR ? vs(s)->len : 0;
-    Value r = i >= 0 && i < n ? v_strn(vs(s)->s + i, 1) : v_str("");
+    Value r = v_str("");
+    if (i >= 0) {
+        const char *t = v_cstr(s);
+        int b0 = u8_off(t, n, i), b1 = b0 + u8_off(t + b0, n - b0, 1);
+        if (b1 > b0) { v_dec(r); r = v_strn(t + b0, b1 - b0); }
+    }
     v_dec(s);
     return r;
 }
@@ -1255,13 +1357,15 @@ FN(string_delete)
     UNUSED;
     Value s = v_tostring(A(0));
     int n = vt(s) == V_STR ? vs(s)->len : 0, i = (int)N(1) - 1, c = (int)N(2);
-    if (i < 0 || i >= n || c <= 0) return s;
-    if (c > n - i) c = n - i;
+    if (i < 0 || c <= 0) return s;
+    const char *t = v_cstr(s);
+    int b0 = u8_off(t, n, i), b1 = b0 + u8_off(t + b0, n - b0, c);
+    if (b0 >= n) return s;
     char *b = malloc((size_t)n + 1);
     if (!b) return s;
-    memcpy(b, vs(s)->s, (size_t)i);
-    memcpy(b + i, vs(s)->s + i + c, (size_t)(n - i - c));
-    Value r = v_strn(b, n - c);
+    memcpy(b, t, (size_t)b0);
+    memcpy(b + b0, t + b1, (size_t)(n - b1));
+    Value r = v_strn(b, n - (b1 - b0));
     free(b);
     v_dec(s);
     return r;
@@ -1271,9 +1375,8 @@ FN(string_insert)
     UNUSED;
     Value sub = v_tostring(A(0)), s = v_tostring(A(1));
     int ns = vt(s) == V_STR ? vs(s)->len : 0, nu = vt(sub) == V_STR ? vs(sub)->len : 0;
-    int i = (int)N(2) - 1;
-    if (i < 0) i = 0;
-    if (i > ns) i = ns;
+    int ci = (int)N(2) - 1;
+    int i = ci < 0 ? 0 : u8_off(v_cstr(s), ns, ci);
     char *b = malloc((size_t)(ns + nu) + 1);
     Value r = v_str("");
     if (b) {
@@ -1518,14 +1621,25 @@ FN(get_timer)
 }
 
 /* strings */
-FN(ord) { UNUSED; const char *s = v_cstr(A(0)); return v_real((unsigned char)s[0]); }
-FN(chr) { UNUSED; char c = (char)(int)N(0); return v_strn(&c, 1); }
+FN(ord) { UNUSED; const char *s = v_cstr(A(0)); return v_real(*s ? utf8_next(&s) : 0); }
+FN(chr)
+{
+    UNUSED;
+    uint32_t c = (uint32_t)N(0);
+    char b[4];
+    int n;
+    if (c < 0x80) { b[0] = (char)c; n = 1; }
+    else if (c < 0x800) { b[0] = (char)(0xC0 | c >> 6); b[1] = (char)(0x80 | (c & 63)); n = 2; }
+    else if (c < 0x10000) { b[0] = (char)(0xE0 | c >> 12); b[1] = (char)(0x80 | (c >> 6 & 63)); b[2] = (char)(0x80 | (c & 63)); n = 3; }
+    else { b[0] = (char)(0xF0 | c >> 18); b[1] = (char)(0x80 | (c >> 12 & 63)); b[2] = (char)(0x80 | (c >> 6 & 63)); b[3] = (char)(0x80 | (c & 63)); n = 4; }
+    return v_strn(b, n);
+}
 FN(string_pos)
 {
     UNUSED;
     Value sub = v_tostring(A(0)), s = v_tostring(A(1));
     const char *p = *v_cstr(sub) ? strstr(v_cstr(s), v_cstr(sub)) : NULL;
-    double r = p ? (double)(p - v_cstr(s) + 1) : 0;
+    double r = p ? (double)(u8_count(v_cstr(s), (int)(p - v_cstr(s))) + 1) : 0;
     v_dec(sub); v_dec(s);
     return v_real(r);
 }

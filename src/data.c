@@ -659,5 +659,5 @@ void game_rebase(Game *g, const uint8_t *data)
     REBASE(&r, g->incl);
     vm_rebase(&r);
     audio_rebase(&r);
-    draw_rebase();
+    draw_rebase(&r);
 }

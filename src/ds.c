@@ -27,7 +27,9 @@
 /* ------------------------------------------------------------------ maps */
 
 typedef struct { Value k, v; uint32_t h; } Pair;
-typedef struct { bool used; int n, cap; Pair *p; } Map;
+/* share: other owners of a map json_decode handed out again (see there);
+   jlen/jhash: the JSON text it was decoded from, while it is unchanged */
+typedef struct { bool used; int n, cap; Pair *p; int share, jlen; uint32_t jhash; } Map;
 typedef struct { bool used; int n, cap; Value *v; } List;
 
 static Map *maps;
@@ -87,6 +89,7 @@ static int map_find(const Map *m, Value k)
 /* set k to v (both new references are taken by the map) */
 static void map_set(Map *m, Value k, Value v)
 {
+    m->jlen = 0;                                  /* changed: no longer its JSON's */
     int i = map_find(m, k);
     if (i >= 0) { v_dec(m->p[i].v); m->p[i].v = v; v_dec(k); return; }
     if (m->n == m->cap) {
@@ -101,6 +104,7 @@ static void map_set(Map *m, Value k, Value v)
 
 static void map_clear(Map *m)
 {
+    m->jlen = 0;
     for (int i = 0; i < m->n; i++) { v_dec(m->p[i].k); v_dec(m->p[i].v); }
     m->n = 0;
 }
@@ -213,8 +217,26 @@ static Value js_string(Json *j)
 
 static Value js_value(Json *j, int depth);
 
+static bool js_nested;                           /* the text being decoded holds an object or array */
+static int js_last = -1;                         /* the last large flat map decoded (json_decode) */
+
+/* a key the last large flat map has too, its string shared: a game's texts
+   in another language have the same keys (Spelunky's are the English text
+   itself), mostly in the same order */
+static Value js_share_key(Value k, int at)
+{
+    Map *o = js_last >= 0 && js_last < nmaps && maps[js_last].used ? &maps[js_last] : NULL;
+    if (!o || vt(k) != V_STR) return k;
+    int i = at < o->n && key_eq(k, key_hash(k), &o->p[at]) ? at : map_find(o, k);
+    if (i < 0 || o->p[i].k.u == k.u) return k;
+    v_dec(k);
+    v_inc(o->p[i].k);
+    return o->p[i].k;
+}
+
 static Value js_object(Json *j, int depth)
 {
+    if (depth) js_nested = true;
     int id = map_new();
     j->p++;
     for (;;) {
@@ -224,6 +246,7 @@ static Value js_object(Json *j, int depth)
         if (*j->p == ',') { j->p++; continue; }
         if (*j->p != '"') { j->p++; continue; }   /* malformed: skip */
         Value k = js_string(j);
+        if (depth == 0 && id >= 0) k = js_share_key(k, maps[id].n);
         js_ws(j);
         if (j->p < j->end && *j->p == ':') j->p++;
         Value v = js_value(j, depth + 1);
@@ -235,6 +258,7 @@ static Value js_object(Json *j, int depth)
 
 static Value js_array(Json *j, int depth)
 {
+    js_nested = true;
     int id = list_new();
     j->p++;
     for (;;) {
@@ -519,6 +543,7 @@ FN(ds_map_destroy)
 {
     UNUSED;
     Map *m = map_get(A(0));
+    if (m && m->share > 0) { m->share--; return v_real(0); }   /* another owner keeps it */
     if (m) { map_clear(m); free(m->p); *m = (Map){0}; }
     return v_real(0);
 }
@@ -559,6 +584,7 @@ FN(ds_map_delete)
     Map *m = map_get(A(0));
     int i = m ? map_find(m, A(1)) : -1;
     if (i < 0) return v_real(0);
+    m->jlen = 0;
     v_dec(m->p[i].k); v_dec(m->p[i].v);
     memmove(&m->p[i], &m->p[i + 1], sizeof(Pair) * (size_t)(m->n - i - 1));
     m->n--;
@@ -869,15 +895,44 @@ FN(ds_grid_resize)
     return v_real(0);
 }
 
+/* A large flat JSON object (a game's texts, read again at every change of
+   language: Spelunky never destroys the old ones) decoded again while its
+   map is unchanged is that map, not a copy -- 35-45 KB a language on a
+   console with a few hundred. Its owners count: ds_map_destroy frees it
+   when the last lets go. Smaller or nested ones are decoded anew. */
+#define JSON_SHARE_MIN 2048
 FN(json_decode)
 {
     UNUSED;
     Value s = v_tostring(A(0));
-    Json j = { v_cstr(s), v_cstr(s) + strlen(v_cstr(s)) };
+    const char *t = v_cstr(s);
+    int len = (int)strlen(t);
+    uint32_t h = 2166136261u;
+    if (len >= JSON_SHARE_MIN) {
+        for (int k = 0; k < len; k++) h = (h ^ (uint8_t)t[k]) * 16777619u;
+        for (int m = 0; m < nmaps; m++)
+            if (maps[m].used && maps[m].jlen == len && maps[m].jhash == h) {
+                maps[m].share++;
+                v_dec(s);
+                return v_real(m);
+            }
+    }
+    Json j = { t, t + len };
     js_ws(&j);
     Value r;
+    js_nested = false;
     if (j.p < j.end && *j.p == '{') r = js_value(&j, 0);
     else r = v_real(-1);
+    Map *m = map_get(r);
+    if (m && m->n < m->cap) {                     /* no room to grow kept */
+        Pair *np = realloc(m->p, sizeof(Pair) * (size_t)(m->n ? m->n : 1));
+        if (np) { m->p = np; m->cap = m->n ? m->n : 1; }
+    }
+    if (m && len >= JSON_SHARE_MIN && !js_nested) {
+        m->jlen = len;
+        m->jhash = h;
+        js_last = (int)v_num(r);
+    }
     v_dec(s);
     return r;
 }

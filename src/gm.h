@@ -287,7 +287,7 @@ static inline const void *rebase_ptr(const Rebase *r, const void *p)
 void vm_rebase(const Rebase *r);       /* vm.c: string constants */
 void audio_rebase(const Rebase *r);    /* audio.c: the voices */
 void vorbis_rebase(void *vb, const unsigned char *lo, const unsigned char *hi, long delta);
-void draw_rebase(void);                /* draw.c: caches keyed by a file pointer */
+void draw_rebase(const Rebase *r);     /* draw.c: images read in the file, caches keyed by a pointer */
 int  game_load_mem(Game *g, const uint8_t *data, size_t size);  /* in place */
 int  game_ref(const Game *g, const uint32_t *ins); /* -1 if none */
 int  game_find_room(const Game *g, const char *name);
@@ -373,8 +373,31 @@ typedef struct Font {
     int sprite, first;
     bool prop;
     int sep;
-    uint8_t *map;                    /* font_add_sprite_ext: frame per char, 255 none */
+    /* font_add_sprite_ext: the frame of each code point of its map string,
+       0xFFFF none -- below 256 by index, above in a sorted list */
+    uint16_t *map;
+    uint32_t *xcp;
+    uint16_t *xfr;
+    int nx;
 } Font;
+
+/* the next code point of a UTF-8 string (GML's strings are UTF-8), *p
+   moved past it; a stray byte is itself */
+static inline uint32_t utf8_next(const char **p)
+{
+    const unsigned char *s = (const unsigned char *)*p;
+    uint32_t c = s[0];
+    int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    for (int k = 1; k <= n; k++) {
+        if ((s[k] & 0xC0) != 0x80) { n = 0; break; }
+    }
+    if (n) {
+        c &= 0x3F >> n;
+        for (int k = 1; k <= n; k++) c = c << 6 | (s[k] & 0x3F);
+    }
+    *p += n + 1;
+    return c;
+}
 
 typedef struct Runtime {
     Game *g;
@@ -646,6 +669,9 @@ void  dyn_free(int k);
    index in R->ximg, -1 if out of memory; removeback makes the bottom-left
    pixel's index transparent */
 int   draw_ximg_frames(const uint8_t *img, int n, bool removeback, int *fw, int *h);
+/* the same image read where it lies -- in the pack -- not copied: its index
+   in R->ximg, each frame a window of it (Tpag sx = its first column) */
+int   draw_ximg_strip(const uint8_t *img, int n, int *fw, int *h);
 const char *files_rel(const char *path);   /* a path relative to working_directory */
 void  draw_circle(double x, double y, double r, bool outline, uint32_t c, double alpha);
 void  draw_rect(double x1, double y1, double x2, double y2, uint32_t c,
