@@ -362,6 +362,7 @@ int game_load(Game *g, const char *path)
         Sound *so = &g->sounds[i];
         so->name = cstr(u32(s));
         so->audio = i32(s + 32);
+        so->volume = f32(s + 20);
         if (so->audio >= 0 && so->audio < g->naudio) {
             const uint8_t *a = g->audio[so->audio];
             uint32_t n = g->audio_len[so->audio];

@@ -2,7 +2,9 @@
  *
  *   gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]
  *                     [--press FRAME:KEY[:LEN]]... [--room NAME] [-v]
- *                     [--watch OBJECT]
+ *                     [--watch OBJECT] [--wav FILE]
+ *
+ * --wav writes everything the mixer produced, 44.1 kHz stereo 16-bit.
  *
  * KEY is left/right/up/down/enter/esc/space, a letter, or a decimal vk code.
  * A press holds the key for LEN frames (default 6).
@@ -31,7 +33,7 @@ static int parse_key(const char *s)
 int main(int argc, char **argv)
 {
     const char *path = NULL, *out = "gmrunner-out", *start_room = NULL;
-    const char *watch = NULL;
+    const char *watch = NULL, *wav = NULL;
     long frames = 600, every = 60;
     int verbose = 0;
     Press press[256];
@@ -42,6 +44,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "--room") && i + 1 < argc) start_room = argv[++i];
         else if (!strcmp(argv[i], "--watch") && i + 1 < argc) watch = argv[++i];
+        else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "--press") && i + 1 < argc && npress < 256) {
             char buf[64];
             snprintf(buf, sizeof buf, "%s", argv[++i]);
@@ -57,7 +60,7 @@ int main(int argc, char **argv)
     }
     if (!path) {
         fprintf(stderr, "usage: gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]"
-                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [-v]\n");
+                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [-v]\n");
         return 2;
     }
     Game g;
@@ -72,6 +75,14 @@ int main(int argc, char **argv)
         if (r < 0) { fprintf(stderr, "no room %s\n", start_room); return 1; }
         room_goto(r);
     }
+    FILE *wf = NULL;
+    long wav_frames = 0;
+    if (wav) {
+        wf = fopen(wav, "wb");
+        if (!wf) { perror(wav); return 1; }
+        static const uint8_t hdr[44] = { 0 };
+        fwrite(hdr, 1, 44, wf);                 /* rewritten at the end */
+    }
     for (long f = 0; f < frames && !R->quit; f++) {
         memset(R->key, 0, sizeof R->key);
         for (int k = 0; k < npress; k++)
@@ -81,6 +92,14 @@ int main(int argc, char **argv)
             }
         int room_before = R->room;
         runtime_frame();
+        {
+            /* one video frame of sound at the room's speed (60 here) */
+            int spd = g.rooms[R->room].speed > 0 ? g.rooms[R->room].speed : 60;
+            int n = 44100 / spd;
+            int16_t buf[2 * 44100 / 30];
+            audio_mix(buf, n, 44100);
+            if (wf) { fwrite(buf, 4, n, wf); wav_frames += n; }
+        }
         if (verbose && R->room != room_before)
             printf("frame %ld: room %s\n", f, g.rooms[R->room].name);
         if (watch && every > 0 && (f + 1) % every == 0) {
@@ -102,6 +121,19 @@ int main(int argc, char **argv)
             snprintf(p, sizeof p, "%s/frame%05ld.png", out, f + 1);
             fb_write_png(p);
         }
+    }
+    if (wf) {
+        uint32_t data = (uint32_t)(wav_frames * 4), riff = data + 36;
+        uint8_t h[44];
+        memcpy(h, "RIFF", 4); memcpy(h + 4, &riff, 4); memcpy(h + 8, "WAVEfmt ", 8);
+        uint32_t fmt = 16, rate = 44100, brate = 44100 * 4;
+        uint16_t pcm = 1, ch = 2, align = 4, bits = 16;
+        memcpy(h + 16, &fmt, 4); memcpy(h + 20, &pcm, 2); memcpy(h + 22, &ch, 2);
+        memcpy(h + 24, &rate, 4); memcpy(h + 28, &brate, 4); memcpy(h + 32, &align, 2);
+        memcpy(h + 34, &bits, 2); memcpy(h + 36, "data", 4); memcpy(h + 40, &data, 4);
+        fseek(wf, 0, SEEK_SET);
+        fwrite(h, 1, 44, wf);
+        fclose(wf);
     }
     printf("ran %llu frames, ended in room %s with %d instances\n",
            (unsigned long long)R->frame, g.rooms[R->room].name, R->ninst);

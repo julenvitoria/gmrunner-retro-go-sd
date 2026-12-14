@@ -622,47 +622,14 @@ FN(gamepad_axis_value) { UNUSED; return v_real(0); }
 FN(gamepad_get_device_count) { UNUSED; return v_real(0); }
 FN(gamepad_is_connected) { UNUSED; return v_real(0); }
 
-/* sound: no output in the prototype, but a sound plays for its real length
-   so that audio_is_playing() answers what the game waits on */
-static double now_s(void) { return (double)R->frame / 60.0; }
-FN(audio_play_sound)
-{
-    UNUSED;
-    int s = (int)N(0);
-    if (s < 0 || s >= R->g->nsounds) return v_real(-1);
-    bool loop = v_truthy(A(2));
-    int h = ++R->next_handle;
-    if (R->nplaying < 64) {
-        R->playing[R->nplaying].handle = h;
-        R->playing[R->nplaying].sound = s;
-        R->playing[R->nplaying].until = loop ? 1e30 : now_s() + R->g->sounds[s].seconds;
-        R->nplaying++;
-    }
-    return v_real(h);
-}
-FN(sound_play) { UNUSED; Value a[3] = { A(0), v_real(0), v_real(0) }; return f_audio_play_sound(self, other, 3, a); }
-static void drop_sounds(int which)
-{
-    int n = 0;
-    for (int k = 0; k < R->nplaying; k++) {
-        bool match = which < 0 || R->playing[k].handle == which || R->playing[k].sound == which;
-        if (!match && R->playing[k].until > now_s()) R->playing[n++] = R->playing[k];
-    }
-    R->nplaying = n;
-}
-FN(audio_stop_sound) { UNUSED; drop_sounds((int)N(0)); return v_real(0); }
-FN(audio_stop_all) { UNUSED; drop_sounds(-1); return v_real(0); }
-FN(audio_is_playing)
-{
-    UNUSED;
-    int w = (int)N(0);
-    for (int k = 0; k < R->nplaying; k++)
-        if ((R->playing[k].handle == w || R->playing[k].sound == w) && R->playing[k].until > now_s())
-            return v_real(1);
-    return v_real(0);
-}
-FN(audio_pause_all) { UNUSED; return v_real(0); }
-FN(audio_resume_all) { UNUSED; return v_real(0); }
+/* sound: audio.c mixes it; audio_is_playing() is the voice still sounding */
+FN(audio_play_sound) { UNUSED; return v_real(audio_play((int)N(0), v_truthy(A(2)))); }
+FN(sound_play) { UNUSED; return v_real(audio_play((int)N(0), false)); }
+FN(audio_stop_sound) { UNUSED; audio_stop((int)N(0)); return v_real(0); }
+FN(audio_stop_all) { UNUSED; audio_stop(-1); return v_real(0); }
+FN(audio_is_playing) { UNUSED; return v_real(audio_playing((int)N(0))); }
+FN(audio_pause_all) { UNUSED; audio_pause_all(true); return v_real(0); }
+FN(audio_resume_all) { UNUSED; audio_pause_all(false); return v_real(0); }
 
 /* ini: in memory, one file at a time */
 static struct { char key[96]; double v; } ini[256];

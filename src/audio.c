@@ -1,0 +1,191 @@
+/* Audio: a small mixer for the game's sounds.
+ *
+ * Effects are PCM WAV in the data.win (mono, 16-bit, 44.1 kHz in Maldita
+ * Castilla); music is Ogg Vorbis, decoded a chunk at a time with stb_vorbis
+ * rather than unpacked whole -- 39 MB of music would not fit anywhere on the
+ * Game & Watch, and a streaming decoder is what the port will need anyway.
+ *
+ * The runner mixes one video frame's worth of samples per frame. The PC build
+ * writes them to a WAV file (--wav); a voice that has played to its end
+ * disappears, which is what audio_is_playing() reports.
+ */
+#include "gm.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* declarations only: the implementation is compiled alone in vorbis.c, whose
+   one-letter macros would otherwise clash with this file's names */
+#define STB_VORBIS_HEADER_ONLY
+#define STB_VORBIS_NO_STDIO
+#define STB_VORBIS_NO_PUSHDATA_API
+#include "../third_party/stb_vorbis.c"
+
+#define VOICES 32
+#define CHUNK 1024
+
+typedef struct Voice {
+    bool used, loop, paused;
+    int sound, handle;
+    double gain;
+    /* WAV */
+    const int16_t *pcm;
+    int frames, channels, rate;
+    double pos;
+    /* OGG */
+    stb_vorbis *vb;
+    short buf[CHUNK * 2];
+    int buf_n, buf_pos;
+    double frac;
+} Voice;
+
+static Voice voices[VOICES];
+static int next_handle = 1;
+static bool all_paused;
+
+static bool wav_parse(const uint8_t *a, uint32_t n, const int16_t **pcm, int *frames,
+                      int *channels, int *rate)
+{
+    uint32_t o = 12;
+    int ch = 1, bits = 16, r = 44100;
+    *pcm = NULL;
+    while (o + 8 <= n) {
+        uint32_t cs; memcpy(&cs, a + o + 4, 4);
+        if (!memcmp(a + o, "fmt ", 4)) {
+            uint16_t c16, b16; uint32_t r32;
+            memcpy(&c16, a + o + 10, 2); memcpy(&r32, a + o + 12, 4); memcpy(&b16, a + o + 22, 2);
+            ch = c16; r = (int)r32; bits = b16;
+        } else if (!memcmp(a + o, "data", 4)) {
+            if (bits != 16 || ch < 1) return false;
+            if (o + 8 + cs > n) cs = n - o - 8;
+            *pcm = (const int16_t *)(a + o + 8);
+            *frames = (int)(cs / (2 * ch));
+            *channels = ch;
+            *rate = r;
+            return true;
+        }
+        o += 8 + cs + (cs & 1);
+    }
+    return false;
+}
+
+static void voice_free(Voice *v)
+{
+    if (v->vb) stb_vorbis_close(v->vb);
+    memset(v, 0, sizeof *v);
+}
+
+int audio_play(int sound, bool loop)
+{
+    Game *g = R->g;
+    if (sound < 0 || sound >= g->nsounds) return -1;
+    Sound *s = &g->sounds[sound];
+    if (s->audio < 0 || s->audio >= g->naudio) return -1;
+    Voice *v = NULL;
+    for (int k = 0; k < VOICES && !v; k++) if (!voices[k].used) v = &voices[k];
+    if (!v) return -1;                    /* all voices busy: the sound is lost */
+    const uint8_t *a = g->audio[s->audio];
+    uint32_t n = g->audio_len[s->audio];
+    memset(v, 0, sizeof *v);
+    if (!memcmp(a, "RIFF", 4)) {
+        if (!wav_parse(a, n, &v->pcm, &v->frames, &v->channels, &v->rate)) return -1;
+    } else if (!memcmp(a, "OggS", 4)) {
+        int err = 0;
+        v->vb = stb_vorbis_open_memory(a, (int)n, &err, NULL);
+        if (!v->vb) return -1;
+        stb_vorbis_info info = stb_vorbis_get_info(v->vb);
+        v->channels = info.channels;
+        v->rate = (int)info.sample_rate;
+    } else {
+        return -1;
+    }
+    v->used = true;
+    v->loop = loop;
+    v->sound = sound;
+    v->gain = s->volume > 0 ? s->volume : 1;
+    v->handle = next_handle++;
+    return v->handle;
+}
+
+/* the voice's next frame at the output rate, as a stereo pair; false at end */
+static bool voice_next(Voice *v, int out_rate, int *l, int *r)
+{
+    double step = (double)v->rate / out_rate;
+    if (v->pcm) {
+        int i = (int)v->pos;
+        if (i >= v->frames) {
+            if (!v->loop || v->frames == 0) return false;
+            v->pos -= v->frames;
+            i = (int)v->pos;
+        }
+        const int16_t *p = v->pcm + i * v->channels;
+        int16_t s0, s1;
+        memcpy(&s0, p, 2);
+        s1 = s0;
+        if (v->channels > 1) memcpy(&s1, p + 1, 2);
+        *l = s0; *r = s1;
+        v->pos += step;
+        return true;
+    }
+    if (v->vb) {
+        while (v->buf_pos >= v->buf_n) {
+            v->buf_n = stb_vorbis_get_samples_short_interleaved(v->vb, 2, v->buf, CHUNK * 2);
+            v->buf_pos = 0;
+            if (v->buf_n == 0) {
+                if (!v->loop) return false;
+                stb_vorbis_seek_start(v->vb);
+                v->buf_n = stb_vorbis_get_samples_short_interleaved(v->vb, 2, v->buf, CHUNK * 2);
+                if (v->buf_n == 0) return false;
+            }
+        }
+        *l = v->buf[v->buf_pos * 2];
+        *r = v->buf[v->buf_pos * 2 + 1];
+        v->frac += step;
+        while (v->frac >= 1) { v->frac -= 1; v->buf_pos++; }
+        return true;
+    }
+    return false;
+}
+
+void audio_mix(int16_t *out, int frames, int out_rate)
+{
+    for (int f = 0; f < frames; f++) {
+        int L = 0, Rr = 0;
+        for (int k = 0; k < VOICES; k++) {
+            Voice *v = &voices[k];
+            if (!v->used || v->paused || all_paused) continue;
+            int l, r;
+            if (!voice_next(v, out_rate, &l, &r)) { voice_free(v); continue; }
+            L += (int)(l * v->gain);
+            Rr += (int)(r * v->gain);
+        }
+        out[2 * f] = (int16_t)(L > 32767 ? 32767 : L < -32768 ? -32768 : L);
+        out[2 * f + 1] = (int16_t)(Rr > 32767 ? 32767 : Rr < -32768 ? -32768 : Rr);
+    }
+}
+
+/* `which` is a handle or a sound index, as GML allows; -1 is every voice */
+void audio_stop(int which)
+{
+    for (int k = 0; k < VOICES; k++)
+        if (voices[k].used && (which < 0 || voices[k].handle == which || voices[k].sound == which))
+            voice_free(&voices[k]);
+}
+
+bool audio_playing(int which)
+{
+    for (int k = 0; k < VOICES; k++)
+        if (voices[k].used && (voices[k].handle == which || voices[k].sound == which))
+            return true;
+    return false;
+}
+
+void audio_pause_all(bool pause) { all_paused = pause; }
+
+/* sound handles and sound indices must not collide: GML hands out handles
+   above every index */
+void audio_init(void)
+{
+    next_handle = R->g->nsounds + 100000;
+}

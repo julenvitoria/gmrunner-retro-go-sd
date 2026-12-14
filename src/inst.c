@@ -652,6 +652,7 @@ int runtime_init(Game *g)
         }
     }
     draw_init();
+    audio_init();
     /* the first room's instances keep their ids above the placed ones */
     for (int i = 0; i < g->nrooms; i++)
         for (int k = 0; k < g->rooms[i].ninst; k++)

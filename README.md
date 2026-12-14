@@ -21,7 +21,11 @@ build, 288×216, 435 objects, 71 rooms, 1,779 code entries):
   with him, and he reaches level 1-2;
 - runs headless at several hundred frames per second on a PC.
 
-Not yet: sound output (sounds are timed, not played), rotated sprites,
+- mixes its sound: WAV effects and Ogg Vorbis music, the music decoded a
+  chunk at a time (stb_vorbis), never unpacked whole; `--wav FILE` records
+  the mix.
+
+Not yet: real-time audio and video output (the PC build is headless), rotated sprites,
 `draw_surface_*` (the application surface is the framebuffer), gamepads,
 precise fidelity of event ordering and of collision edge cases. No timing
 claim applies to the Game & Watch until the port exists.
@@ -38,7 +42,8 @@ build/gmrunner /path/to/data.win --frames 3600 --every 300 \
 `left/right/up/down/enter/esc/space`, a letter, or a vk code. Every
 `--every` frames the framebuffer is written as `frameNNNNN.png`, and with
 `--watch OBJECT` the position, speed and sprite of that object's instances are
-printed: how a runaway value is found without a debugger.
+printed: how a runaway value is found without a debugger. `--wav FILE`
+records the mixed sound (44.1 kHz stereo).
 
 ## Tools (`tools/`, Python)
 
@@ -75,11 +80,14 @@ printed: how a runaway value is found without a debugger.
 | `inst.c` | instances, events with inheritance, motion, paths, collisions (per-pixel masks), views, rooms, the frame loop |
 | `builtins.c` | built-in variables and functions |
 | `draw.c` | software renderer (scale, mirror, alpha, tint; tiled backgrounds; sprite fonts) |
+| `audio.c` | the mixer: 32 voices, WAV and streamed Ogg Vorbis, resampled to the output rate |
+| `vorbis.c` | stb_vorbis compiled on its own (its one-letter macros must not reach the rest) |
 | `main.c` | headless CLI |
 
-`third_party/` holds `stb_image.h` and `stb_image_write.h` (public domain),
-version in `STB_VERSION`, used only by the PC build to decode the texture
-pages and write PNGs.
+`third_party/` holds `stb_image.h`, `stb_image_write.h` and `stb_vorbis.c`
+(public domain), version in `STB_VERSION`. The image ones are PC-only (decode
+the texture pages, write PNGs); the Vorbis decoder is the one the port will
+use too.
 
 ## License
 

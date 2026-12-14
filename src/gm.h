@@ -147,7 +147,8 @@ typedef struct Code {
 typedef struct Sound {
     const char *name;
     int audio;                       /* AUDO index, -1 none */
-    double seconds;                  /* length, for audio_is_playing */
+    double seconds;                  /* length */
+    float volume;
 } Sound;
 
 typedef struct Game {
@@ -239,9 +240,6 @@ typedef struct Runtime {
     double draw_alpha;
     int halign, valign, font;
     int nfonts; Font fonts[16];
-    /* sound */
-    int nplaying; struct { int handle, sound; double until; } playing[64];
-    int next_handle;
     /* ini */
     char ini_path[256];
     /* framebuffer of the first view's size, RGBA */
@@ -299,5 +297,13 @@ int   fb_write_png(const char *path);
 extern double draw_ox, draw_oy;      /* room -> framebuffer offset */
 
 double gm_random(double n);
+
+/* audio (audio.c) */
+void  audio_init(void);
+int   audio_play(int sound, bool loop);      /* handle, -1 if not played */
+void  audio_stop(int which);                 /* handle or sound; -1 all */
+bool  audio_playing(int which);
+void  audio_pause_all(bool pause);
+void  audio_mix(int16_t *out, int frames, int out_rate);  /* stereo */
 
 #endif
