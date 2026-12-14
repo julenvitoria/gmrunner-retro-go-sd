@@ -627,6 +627,16 @@ static void fail(const char *what, const char *detail)
     }
 }
 
+void gmr_heap_exhausted(size_t n)
+{
+    char d[48];
+    size_t size, used, peak;
+    gmr_heap_stats(&size, &used, &peak);
+    snprintf(d, sizeof d, "%u bytes refused, %u of %u KB in use", (unsigned)n,
+             (unsigned)(used / 1024), (unsigned)(size / 1024));
+    fail("out of memory", d);
+}
+
 /* the save directory: /data/gmr/<pack's name without extension> */
 static void set_paths(const char *rom)
 {
@@ -738,7 +748,9 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
 
     fb_w = w;
     fb_h = h;
+    gmr_heap_soft++;                             /* without it, draw straight into the LCD */
     offscreen = malloc((size_t)w * h * 2);
+    gmr_heap_soft--;
     if (offscreen) draw_set_fb16(offscreen, w);  /* runtime_init draws into it */
     else {
         gmr_direct = 1;

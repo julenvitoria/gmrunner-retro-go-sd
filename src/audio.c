@@ -104,9 +104,11 @@ int audio_play(int sound, bool loop)
         if (!wav_parse(a, n, &v->pcm, &v->frames, &v->channels, &v->rate)) return -1;
     } else if (!memcmp(a, "OggS", 4)) {
         int err = 0;
+        gmr_heap_soft++;                          /* no room for a decoder: it is not heard */
         v->vb = stb_vorbis_open_memory(a, (int)n, &err, NULL);
+        v->buf = v->vb ? malloc(sizeof(short) * CHUNK * 2) : NULL;
+        gmr_heap_soft--;
         if (!v->vb) return -1;
-        v->buf = malloc(sizeof(short) * CHUNK * 2);
         if (!v->buf) { voice_free(v); return -1; }
         stb_vorbis_info info = stb_vorbis_get_info(v->vb);
         v->channels = info.channels;

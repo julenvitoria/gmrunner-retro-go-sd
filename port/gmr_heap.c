@@ -35,6 +35,7 @@ static void *refused(size_t n)
 {
     gmr_heap_fails++;
     gmr_heap_fail_size = (uint32_t)n;
+    if (!gmr_heap_soft) gmr_heap_exhausted(n);
     return NULL;
 }
 

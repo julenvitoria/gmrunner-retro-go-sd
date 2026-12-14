@@ -9,6 +9,14 @@ bool gmr_heap_add(void *mem, size_t size);
 /* the platform's: called when an allocation fails; true if it gave memory
    back, and the allocation is tried again */
 bool gmr_heap_low(void);
+/* out of memory for good (the off-screen frame given back already): the
+   platform stops the game with a message (gmr_main.c). A refused allocation
+   returned NULL to the runner, much of which does not test for it, and on
+   the STM32H7 a write through NULL lands in ITCM, the firmware's RAM: it
+   corrupted the heap and ended in a HardFault seconds later. */
+void gmr_heap_exhausted(size_t n);
+/* > 0 while an allocation may fail: its caller copes (the off-screen frame) */
+extern int gmr_heap_soft;
 /* the pool's size, the bytes in blocks now and at most so far (TLSF block
    sizes, so a little over what was asked) */
 void gmr_heap_stats(size_t *size, size_t *used, size_t *peak);

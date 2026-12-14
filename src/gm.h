@@ -660,6 +660,7 @@ extern bool draw_count_pixels;               /* R->st_pixels counts translucent 
 extern int draw_rgb565;                      /* set before runtime_init */
 /* the console's LCD buffer: drawing goes straight there (before runtime_init) */
 void  draw_set_fb16(uint16_t *px, int stride);
+extern int gmr_heap_soft;                    /* > 0: an allocation that may fail (port/gmr_heap.c) */
 uint32_t *dyn_pixels(int k);                 /* allocates a surface's on first use */
 void  dyn_free(int k);
 #define DYN_PAGE 0x8000

@@ -30,6 +30,15 @@ and, for the details, [docs/engine.md](../docs/engine.md).
   more of the heap), and the blend factor modes are out of line (inlined,
   they made `plot()` and `draw_rect()` 15 KB). Spelunky: 438 KB at most
   under gwemu, nothing refused.
+  Out of memory, the core first gives its off-screen frame back and draws
+  straight into the LCD (`gmr_direct`); refused again, it stops the game with
+  an "out of memory" screen (`gmr_heap_exhausted`). It used to hand NULL to
+  a runner that mostly does not test for it, and on the STM32H7 a write
+  through NULL lands in ITCM: Spelunky, changing language until the heap
+  ran out, ended in a HardFault in `tlsf_free` seconds later. Allocations
+  whose callers cope -- a surface's pixels, a decoder for an Ogg sound, an
+  included image for `sprite_add` -- are marked `gmr_heap_soft` and still
+  just fail.
 - **Screen.** The LCD's buffers are strongly-ordered memory (the firmware's
   MPU: no cache, no write buffer, every access waits for the bus), so the
   runner draws its frame into an off-screen buffer in cached RAM, copied

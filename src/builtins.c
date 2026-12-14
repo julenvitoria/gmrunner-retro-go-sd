@@ -1182,14 +1182,18 @@ static Value sprite_add_new(Inst *self, Inst *other, int argc, Value *argv)
     const uint8_t *in = game_incl(R->g, files_rel(v_cstr(A(0))), &kind, &sz);
     if (in && kind == INCL_IMG8 && !v_truthy(A(2))) {
         /* a pack: the frames drawn from the IMG8 where it lies, no copy */
+        gmr_heap_soft++;                          /* no room: sprite -1, not drawn */
         int k = draw_ximg_strip(in, n, &w, &h);
+        gmr_heap_soft--;
         if (k < 0) return v_real(-1);
         if (n < 1) n = 1;
         return v_real(sprite_from_frames_s(XIMG_PAGE, k, n, w, h, (int)N(4), (int)N(5),
                                            "(included)", true));
     }
     if (in && kind == INCL_IMG8) {             /* removeback: frames copied, the back cleared */
+        gmr_heap_soft++;
         int first = draw_ximg_frames(in, n, v_truthy(A(2)), &w, &h);
+        gmr_heap_soft--;
         if (first < 0) return v_real(-1);
         if (n < 1) n = 1;
         return v_real(sprite_from_frames(XIMG_PAGE, first, n, w, h, (int)N(4), (int)N(5), "(included)"));

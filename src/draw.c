@@ -40,6 +40,10 @@ static inline bool skipping(void) { return draw_skip && R->tgt_surface < 0; }
 /* Draw into px from now on (the console: the LCD's back buffer, a different
    one every frame); before runtime_init, draw_init takes it instead of
    allocating one. */
+/* > 0 while an allocation may fail because its caller copes: the console's
+   heap stops the game on any other refusal (port/gmr_heap.c) */
+int gmr_heap_soft;
+
 void draw_set_fb16(uint16_t *px, int stride)
 {
     ext_fb16 = px;
@@ -111,7 +115,11 @@ int dyn_new(int w, int h, bool surface)
 uint32_t *dyn_pixels(int k)
 {
     if (k < 0 || k >= R->ndyn || !R->dyn[k].used) return NULL;
-    if (!R->dyn[k].px) R->dyn[k].px = calloc((size_t)R->dyn[k].w * R->dyn[k].h, 4);
+    if (!R->dyn[k].px) {                          /* a surface without pixels is not drawn */
+        gmr_heap_soft++;
+        R->dyn[k].px = calloc((size_t)R->dyn[k].w * R->dyn[k].h, 4);
+        gmr_heap_soft--;
+    }
     return R->dyn[k].px;
 }
 
