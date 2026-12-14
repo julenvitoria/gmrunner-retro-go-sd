@@ -133,9 +133,11 @@ typedef struct Room {
     int draw_bgcolor, code, flags;
     RoomBg bgs[8];
     RoomView views[8];
+    /* placed instances and tiles stay in the file: pointer lists, read with
+       room_inst()/room_tile() when the room loads (a copy of every room's
+       would cost 166 KB of RAM in Super Crate Box) */
     int ninst, ntiles;
-    RoomInst *inst;
-    RoomTile *tiles;
+    const uint32_t *inst_list, *tile_list;
 } Room;
 
 typedef struct PathPt { float x, y, speed; } PathPt;
@@ -160,7 +162,7 @@ typedef struct Sound {
 } Sound;
 
 typedef struct Game {
-    uint8_t *d;
+    const uint8_t *d;                /* the file, mapped read-only */
     size_t size;
     const char *name;
     int win_w, win_h;
@@ -189,16 +191,22 @@ typedef struct Game {
     int bytecode; uint8_t op14[256];
     int nvars; const char **var_names;
     int nfonts; GameFont *fonts;
+    int max_inst_id;                 /* of the instances placed in rooms */
     int nfuncs; const char **func_names;
     int *func_script;                /* FUNC index -> SCPT index, or -1 */
     /* the patched reference of each Push/Pop/Call: instruction word index
        within the file -> VARI/FUNC index (kept as a sorted map) */
     int nrefs; uint32_t *ref_at; int32_t *ref_idx;
+    /* a pack (PACK chunk, flag bit 0) has the index in the operand's low 24
+       bits instead: no map, no search */
+    bool refs_inline;
 } Game;
 
 int  game_load(Game *g, const char *path);   /* 0 ok, prints the reason */
 int  game_ref(const Game *g, const uint32_t *ins); /* -1 if none */
 int  game_find_room(const Game *g, const char *name);
+void room_inst(const Game *g, const Room *rm, int k, RoomInst *out);
+void room_tile(const Game *g, const Room *rm, int k, RoomTile *out);
 
 /* ------------------------------------------------------------ instances */
 
@@ -281,7 +289,10 @@ typedef struct Runtime {
     /* RGBA images made at run time: surfaces and sprite_create_from_surface.
        A Tpag whose page has DYN_PAGE set reads dyn[page & 0x7FFF]. */
     int ndyn;
-    struct DynPage { int w, h; uint32_t *px; bool surface; } *dyn;
+    /* A surface gets its pixels only when something is drawn into it
+       (dyn_pixels): Super Crate Box makes a 240x160 one every room and
+       never draws into it. */
+    struct DynPage { int w, h; uint32_t *px; bool used, surface; } *dyn;
     /* ini */
     char ini_path[256];
     /* framebuffer of the first view's size, RGBA */
@@ -340,6 +351,8 @@ void  draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, do
                     double x, double y, double xs, double ys, double angle,
                     uint32_t blend, double alpha);
 int   dyn_new(int w, int h, bool surface);   /* index, -1 if out of memory */
+uint32_t *dyn_pixels(int k);                 /* allocates a surface's on first use */
+void  dyn_free(int k);
 #define DYN_PAGE 0x8000
 void  draw_rect(double x1, double y1, double x2, double y2, uint32_t c,
                 double alpha);

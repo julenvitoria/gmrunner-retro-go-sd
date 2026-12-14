@@ -82,6 +82,33 @@ Super Crate Box: 395 images -> 0.18 MB, its 22.8 MB of WAV (music too) ->
 to the tutorial; level 1 played) give identical logs and pixels on the
 data.win and on the pack.
 
+A pack also carries its references resolved: every instruction naming a
+variable or a function holds the VARI/FUNC index in its operand's low 24 bits
+(where the data.win keeps the distance to the next use of the name, a chain
+the loader has to walk and keep as a sorted map). A `PACK` chunk at the end
+says so; no binary search per variable access is left.
+
+## Memory
+
+The game file is never copied: on the PC it is mapped read-only, as the
+console will read it in place from flash, and a write into it would fault
+(`Game.d` is `const`). What the runner allocates, measured with valgrind's
+massif on a pack, 400 frames of play (PC, 64-bit pointers):
+
+| | peak | of which |
+|---|---|---|
+| Super Crate Box, level 1 | 442 KB | framebuffer 154 KB, instances 87 KB (~360 B each), the rest tables |
+| Maldita Castilla, level 1-1 | 956 KB | framebuffer 249 KB, one Ogg Vorbis decoder ~104 KB, tables |
+
+What was cut to get there: placed instances and tiles are read from the file
+when their room loads (a copy of every room's cost 166 KB in Super Crate Box);
+a surface gets its pixels only once something is drawn into it (Super Crate
+Box makes a 240x160 one per room and never draws into it: 460 KB); a pack
+carries its variable and function references resolved (below), so the
+sorted reference map is gone (120 KB in Maldita Castilla). On the console the
+RGBA framebuffer goes too -- drawing goes straight to the LCD's RGB565 buffer
+-- and pointers are 4 bytes, which roughly halves the tables.
+
 ## Build and run
 
 ```bash
@@ -114,6 +141,7 @@ to plan for.
 | `gmwin.py` | reader for `data.win` (bytecode 14 and 15): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
 | `disasm.py` | disassembles a code entry: `tools/disasm.py DATA.WIN gml_Object_obj_player_Step_0`, or `--grep NAME` |
 | `pack.py` | converts a `data.win` into a **pack** (`.gmr`) for the Game & Watch: images become 8-bit with a palette each, row-encoded so they draw in place (IMG8 replaces TXTR); WAV effects become IMA ADPCM (SNDA replaces AUDO); everything else is copied. The runner plays a pack exactly like the `data.win` |
+| `compare_runs.py` | runs the runner twice with the same arguments (two builds, or a data.win and its pack) and compares the logs and every frame: `tools/compare_runs.py OLD_BIN:DATA NEW_BIN:DATA -- --frames 3000 --every 100 --press 100:z --stats`. Scratch under `build/run/`, deleted afterwards |
 | `render_room.py` | draws a room's INITIAL state (no code runs) to PNG: the check that sprites, tiles and rooms are read right (needs Pillow) |
 
 ## Layout facts worth knowing (bytecode 14)

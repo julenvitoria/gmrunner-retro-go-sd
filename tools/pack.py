@@ -26,6 +26,15 @@ SNDA (replaces AUDO): one entry per AUDO entry.
               each block starting with i16 predictor, u8 step index, u8 0;
     codec 2 = Ogg Vorbis, copied unchanged.
 
+References resolved: every instruction that names a variable or a function
+(push/pop of a variable, call) has its operand word's low 24 bits -- in the
+data.win the distance to the next use of the same name, a chain the loader
+must walk and keep as a sorted map, 120 KB in Maldita Castilla -- replaced by
+the VARI/FUNC index itself. The top byte (the variable's access kind) stays.
+
+PACK (appended last): u32 version (1), u32 flags (bit 0: references
+resolved). Its presence is what tells the runner the chains are gone.
+
 Run:
     python3 tools/pack.py DATA.WIN OUT.gmr
 needs Pillow and numpy. The pack is the user's own derived copy of their game
@@ -294,6 +303,13 @@ def main():
             tag, body = b"SNDA", snd
         out += tag + struct.pack("<I", len(body)) + body
         o += 8 + size
+    # references: the index into the operand, in place (chunks before TXTR
+    # are at the same offsets in the pack as in the data.win)
+    for at in (w.var_at, w.func_at):
+        for addr, k in at.items():
+            opw = struct.unpack_from("<I", out, addr + 4)[0]
+            struct.pack_into("<I", out, addr + 4, (opw & 0xFF000000) | k)
+    out += b"PACK" + struct.pack("<III", 8, 1, 1)
     struct.pack_into("<I", out, 4, len(out) - 8)
     with open(a.out, "wb") as f:
         f.write(out)

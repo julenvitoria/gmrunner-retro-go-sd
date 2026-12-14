@@ -1,5 +1,9 @@
 /* data.win loader (bytecode 14). Layouts: tools/gmwin.py. */
 #include "gm.h"
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +93,13 @@ static double ogg_seconds(const uint8_t *a, uint32_t n)
 
 int game_ref(const Game *g, const uint32_t *ins)
 {
+    if (g->refs_inline) {
+        uint32_t w, o;
+        memcpy(&w, ins, 4);
+        memcpy(&o, ins + 1, 4);
+        int idx = (int)(o & 0x00FFFFFF);
+        return g->op14[w >> 24] == 0xDA ? (int)(idx | 0x40000000) : idx;
+    }
     uint32_t w = (uint32_t)((const uint8_t *)ins - g->d);
     int lo = 0, hi = g->nrefs - 1;
     while (lo <= hi) {
@@ -97,6 +108,26 @@ int game_ref(const Game *g, const uint32_t *ins)
         if (g->ref_at[m] < w) lo = m + 1; else hi = m - 1;
     }
     return -1;
+}
+
+void room_inst(const Game *g, const Room *rm, int k, RoomInst *ri)
+{
+    G = (Game *)g;
+    uint32_t q; memcpy(&q, &rm->inst_list[k], 4);
+    ri->x = i32(q); ri->y = i32(q + 4); ri->obj = i32(q + 8);
+    ri->id = (int)u32(q + 12); ri->code = i32(q + 16);
+    ri->sx = f32(q + 20); ri->sy = f32(q + 24);
+    ri->color = u32(q + 28); ri->rot = f32(q + 32);
+}
+
+void room_tile(const Game *g, const Room *rm, int k, RoomTile *rt)
+{
+    G = (Game *)g;
+    uint32_t t; memcpy(&t, &rm->tile_list[k], 4);
+    rt->x = i32(t); rt->y = i32(t + 4); rt->bg = i32(t + 8);
+    rt->sx = i32(t + 12); rt->sy = i32(t + 16); rt->w = i32(t + 20);
+    rt->h = i32(t + 24); rt->depth = i32(t + 28); rt->id = i32(t + 32);
+    rt->scx = f32(t + 36); rt->scy = f32(t + 40); rt->color = u32(t + 44);
 }
 
 int game_find_room(const Game *g, const char *name)
@@ -137,6 +168,7 @@ static int load_refs(const Game *g, const char *tag, const char ***names,
     for (int k = 0; k < t.n; k++) {
         size_t e = t.off + (size_t)t.stride * k;
         (*names)[k] = cstr(u32(e));
+        if (g->refs_inline) continue;            /* no chains to walk */
         uint32_t occ = u32(e + t.occ), addr = u32(e + t.occ + 4);
         for (uint32_t j = 0; j < occ; j++) {
             refs[nref].at = addr;
@@ -151,15 +183,18 @@ static int load_refs(const Game *g, const char *tag, const char ***names,
 int game_load(Game *g, const char *path)
 {
     memset(g, 0, sizeof *g);
-    G = g;
-    FILE *f = fopen(path, "rb");
-    if (!f) { perror(path); return -1; }
-    fseek(f, 0, SEEK_END);
-    g->size = (size_t)ftell(f);
-    fseek(f, 0, SEEK_SET);
-    g->d = malloc(g->size);
-    if (fread(g->d, 1, g->size, f) != g->size) { fclose(f); return -1; }
-    fclose(f);
+    G = (Game *)g;
+    /* mapped read-only, as the console reads it in place from flash: a
+       write into the game data faults here instead of passing unnoticed */
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { perror(path); return -1; }
+    struct stat st;
+    if (fstat(fd, &st) < 0 || st.st_size < 16) { close(fd); fprintf(stderr, "%s: too small\n", path); return -1; }
+    g->size = (size_t)st.st_size;
+    void *m = mmap(NULL, g->size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) { perror("mmap"); return -1; }
+    g->d = m;
     if (memcmp(g->d, "FORM", 4)) { fprintf(stderr, "not a data.win\n"); return -1; }
     for (size_t o = 8; o + 8 <= g->size && nchunk < 32; ) {
         memcpy(chunk_tag[nchunk], g->d + o, 4);
@@ -337,28 +372,14 @@ int game_load(Game *g, const char *path)
             uint32_t v; memcpy(&v, &l[k], 4);
             memcpy(&rm->views[k], g->d + v, sizeof(RoomView));
         }
-        n = plist(u32(r + 48), &l);
-        rm->ninst = n;
-        rm->inst = calloc(n ? n : 1, sizeof(RoomInst));
-        for (int k = 0; k < n; k++) {
+        rm->ninst = plist(u32(r + 48), &l);
+        rm->inst_list = l;
+        for (int k = 0; k < rm->ninst; k++) {
             uint32_t q; memcpy(&q, &l[k], 4);
-            RoomInst *ri = &rm->inst[k];
-            ri->x = i32(q); ri->y = i32(q + 4); ri->obj = i32(q + 8);
-            ri->id = (int)u32(q + 12); ri->code = i32(q + 16);
-            ri->sx = f32(q + 20); ri->sy = f32(q + 24);
-            ri->color = u32(q + 28); ri->rot = f32(q + 32);
+            if ((int)u32(q + 12) > g->max_inst_id) g->max_inst_id = (int)u32(q + 12);
         }
-        n = plist(u32(r + 52), &l);
-        rm->ntiles = n;
-        rm->tiles = calloc(n ? n : 1, sizeof(RoomTile));
-        for (int k = 0; k < n; k++) {
-            uint32_t t; memcpy(&t, &l[k], 4);
-            RoomTile *rt = &rm->tiles[k];
-            rt->x = i32(t); rt->y = i32(t + 4); rt->bg = i32(t + 8);
-            rt->sx = i32(t + 12); rt->sy = i32(t + 16); rt->w = i32(t + 20);
-            rt->h = i32(t + 24); rt->depth = i32(t + 28); rt->id = i32(t + 32);
-            rt->scx = f32(t + 36); rt->scy = f32(t + 40); rt->color = u32(t + 44);
-        }
+        rm->ntiles = plist(u32(r + 52), &l);
+        rm->tile_list = l;
     }
 
     g->npaths = chunk_list("PATH", &p);
@@ -467,10 +488,14 @@ int game_load(Game *g, const char *path)
     }
 
     /* references: count first, then fill and sort by address */
+    Chunk pk = find("PACK");
+    g->refs_inline = pk.size >= 8 && u32(pk.off) == 1 && (u32(pk.off + 4) & 1);
     RefTable tv = ref_table(g, "VARI"), tf = ref_table(g, "FUNC");
     int total = 0;
-    for (int k = 0; k < tv.n; k++) total += (int)u32(tv.off + (size_t)tv.stride * k + tv.occ);
-    for (int k = 0; k < tf.n; k++) total += (int)u32(tf.off + (size_t)tf.stride * k + tf.occ);
+    if (!g->refs_inline) {
+        for (int k = 0; k < tv.n; k++) total += (int)u32(tv.off + (size_t)tv.stride * k + tv.occ);
+        for (int k = 0; k < tf.n; k++) total += (int)u32(tf.off + (size_t)tf.stride * k + tf.occ);
+    }
     Ref *refs = calloc(total ? total : 1, sizeof(Ref));
     int nr = load_refs(g, "VARI", &g->var_names, refs, 0, 0);
     g->nvars = tv.n;

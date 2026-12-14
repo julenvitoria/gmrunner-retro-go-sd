@@ -275,13 +275,15 @@ static void load_room(int room, bool first)
     free(R->tiles);
     R->ntiles = rm->ntiles;
     R->tiles = malloc((rm->ntiles ? rm->ntiles : 1) * sizeof(RoomTile));
-    memcpy(R->tiles, rm->tiles, rm->ntiles * sizeof(RoomTile));
+    for (int k = 0; k < rm->ntiles; k++) room_tile(g, rm, k, &R->tiles[k]);
 
     /* placed instances: all created first, then each Create in list order,
        then the instance's own creation code */
     int start = R->ninst;
+    int *placed = malloc(sizeof(int) * (size_t)(rm->ninst ? rm->ninst : 1));
     for (int k = 0; k < rm->ninst; k++) {
-        RoomInst *ri = &rm->inst[k];
+        RoomInst rinst, *ri = &rinst;
+        room_inst(g, rm, k, ri);
         if (ri->obj < 0 || ri->obj >= g->nobjects) continue;
         /* a persistent instance already alive is not placed again */
         Inst *dup = inst_by_id(ri->id);
@@ -292,20 +294,21 @@ static void load_room(int room, bool first)
         i->angle = ri->rot;
         i->blend = (int)(ri->color & 0xFFFFFF);
         i->alpha = ((ri->color >> 24) & 0xFF) / 255.0;
+        placed[R->ninst - 1 - start] = k;        /* which list entry it came from */
     }
     int end = R->ninst;
     for (int k = start; k < end; k++) {
         Inst *i = R->inst[k];
         event_perform(i, i, EV_CREATE, 0);
-        RoomInst *ri = NULL;
-        for (int q = 0; q < rm->ninst; q++)
-            if ((int)rm->inst[q].id == i->id) { ri = &rm->inst[q]; break; }
-        if (ri && ri->code >= 0 && !i->dead) {
-            Value r = vm_run(ri->code, i, i, 0, NULL);
+        RoomInst ri;
+        room_inst(g, rm, placed[k - start], &ri);
+        if (ri.code >= 0 && !i->dead) {
+            Value r = vm_run(ri.code, i, i, 0, NULL);
             v_dec(r);
         }
         i->created = true;
     }
+    free(placed);
     if (rm->code >= 0) {
         Value r = vm_run(rm->code, NULL, NULL, 0, NULL);
         v_dec(r);
@@ -686,10 +689,7 @@ int runtime_init(Game *g)
     draw_init();
     audio_init();
     /* the first room's instances keep their ids above the placed ones */
-    for (int i = 0; i < g->nrooms; i++)
-        for (int k = 0; k < g->rooms[i].ninst; k++)
-            if ((int)g->rooms[i].inst[k].id >= R->next_id)
-                R->next_id = (int)g->rooms[i].inst[k].id + 1;
+    if (g->max_inst_id >= R->next_id) R->next_id = g->max_inst_id + 1;
     load_room(0, true);
     return 0;
 }

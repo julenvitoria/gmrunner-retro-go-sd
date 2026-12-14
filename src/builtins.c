@@ -865,7 +865,7 @@ FN(font_add_sprite)    /* numbered after the font assets */
 }
 
 /* surfaces: dynamic pages; drawn through a texture entry made on the spot */
-static bool surf_ok(int s) { return s >= 0 && s < R->ndyn && R->dyn[s].px && R->dyn[s].surface; }
+static bool surf_ok(int s) { return s >= 0 && s < R->ndyn && R->dyn[s].used && R->dyn[s].surface; }
 static Tpag surf_tpag(int s)
 {
     Tpag t = {0};
@@ -888,7 +888,7 @@ FN(surface_free)
 {
     UNUSED;
     int s = (int)N(0);
-    if (surf_ok(s) && R->tgt_surface != s) { free(R->dyn[s].px); R->dyn[s].px = NULL; }
+    if (surf_ok(s) && R->tgt_surface != s) dyn_free(s);
     return v_real(0);
 }
 FN(surface_get_width) { UNUSED; int s = (int)N(0); return v_real(surf_ok(s) ? R->dyn[s].w : -1); }
@@ -897,7 +897,7 @@ FN(surface_set_target)
 {
     UNUSED;
     int s = (int)N(0);
-    if (!surf_ok(s)) return v_real(0);
+    if (!surf_ok(s) || !dyn_pixels(s)) return v_real(0);
     if (R->tgt_surface < 0) { R->tgt_ox = draw_ox; R->tgt_oy = draw_oy; }
     R->tgt = R->dyn[s].px; R->tgt_w = R->dyn[s].w; R->tgt_h = R->dyn[s].h;
     R->tgt_surface = s;
@@ -943,7 +943,7 @@ FN(sprite_create_from_surface)
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++) {
             int sx = x + i, sy = y + j;
-            px[j * w + i] = (sx >= 0 && sy >= 0 && sx < sp->w && sy < sp->h)
+            px[j * w + i] = (sp->px && sx >= 0 && sy >= 0 && sx < sp->w && sy < sp->h)
                           ? sp->px[sy * sp->w + sx] : 0;
         }
     if (v_truthy(A(5))) {

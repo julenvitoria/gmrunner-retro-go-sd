@@ -43,7 +43,7 @@ int dyn_new(int w, int h, bool surface)
 {
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return -1;
     int k = 0;
-    while (k < R->ndyn && R->dyn[k].px) k++;            /* reuse a freed slot */
+    while (k < R->ndyn && R->dyn[k].used) k++;          /* reuse a freed slot */
     if (k == R->ndyn) {
         if (k >= DYN_PAGE - 1) return -1;
         R->dyn = realloc(R->dyn, sizeof(*R->dyn) * (size_t)(k + 1));
@@ -52,8 +52,25 @@ int dyn_new(int w, int h, bool surface)
     R->dyn[k].w = w;
     R->dyn[k].h = h;
     R->dyn[k].surface = surface;
-    R->dyn[k].px = calloc((size_t)w * h, 4);
-    return R->dyn[k].px ? k : -1;
+    R->dyn[k].px = NULL;
+    R->dyn[k].used = true;
+    if (!surface && !dyn_pixels(k)) { R->dyn[k].used = false; return -1; }
+    return k;
+}
+
+uint32_t *dyn_pixels(int k)
+{
+    if (k < 0 || k >= R->ndyn || !R->dyn[k].used) return NULL;
+    if (!R->dyn[k].px) R->dyn[k].px = calloc((size_t)R->dyn[k].w * R->dyn[k].h, 4);
+    return R->dyn[k].px;
+}
+
+void dyn_free(int k)
+{
+    if (k < 0 || k >= R->ndyn) return;
+    free(R->dyn[k].px);
+    R->dyn[k].px = NULL;
+    R->dyn[k].used = false;
 }
 
 void draw_clear(uint32_t bgr)
@@ -159,7 +176,7 @@ static bool src_open(Src *s, const Tpag *t)
     s->img8 = false;
     if (t->page & DYN_PAGE) {
         int k = t->page & 0x7FFF;
-        if (k >= R->ndyn || !R->dyn[k].px) return false;
+        if (k >= R->ndyn || !R->dyn[k].px) return false;   /* never drawn into */
         s->pg = R->dyn[k].px;
         s->pw = R->dyn[k].w;
         return true;
