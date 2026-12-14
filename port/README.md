@@ -18,15 +18,25 @@ was downloaded (zip, apk, 7z, a directory), see the main README.
 - **The pack** is cached by the firmware from the SD card into the QSPI flash
   (`odroid_overlay_cache_file_in_flash`) and read in place, as the PC build
   reads a mapped file: nothing of the game is copied to RAM.
-- **Memory.** The core's code (~140 KB at `-O2`) and BSS (~26 KB) are linked
-  into RAM_EMU (724 KB); the rest, ~550 KB, is the runner's heap. The
-  firmware's own `malloc` is the AHB heap (~56 KB), far too small, and the
-  RAM_EMU pool cannot free, so the core brings TLSF. Spelunky in a level needs
-  ~470 KB with its music converted (`--music-rate 22050`); with Ogg music
-  (~570 KB) it does not fit yet.
-- **Screen.** The runner draws RGB565 straight into the LCD's back buffer,
-  its frame centred on the 320x240 panel; games larger than the panel are
-  refused for now (no scaling yet).
+- **Memory.** The core's code (~145 KB at `-O2`) and BSS (~26 KB) are linked
+  into RAM_EMU (724 KB); the rest, ~550 KB, is the runner's heap, with the
+  core's DTCM (~100 KB, no wait states) and part of the firmware's AHB heap
+  (all but 24 KB, ~60 KB) added: ~715 KB. The firmware's own `malloc` alone
+  (AHB, ~56 KB) is far too small and the RAM_EMU pool cannot free, so the
+  core brings TLSF. In a level: Spelunky 616 KB at most (its music converted),
+  Maldita Castilla 342 KB, both with the off-screen frame.
+- **Screen.** The LCD's buffers are strongly-ordered memory (the firmware's
+  MPU: no cache, no write buffer, every access waits for the bus), so the
+  runner draws its frame into an off-screen buffer in cached RAM, copied
+  whole into the LCD's back buffer, centred on the 320x240 panel with a black
+  border, when a frame is shown (~125 K cycles). If memory runs short the
+  core gives that buffer back and draws straight into the back buffer
+  (`gmr_direct`). Games larger than the panel are refused for now.
+- **Frame skip.** When the firmware's pacer is behind it does not show a
+  frame: the game still runs it, Draw events and all, but nothing is drawn
+  to the frame (`draw_skip`; at most 3 in a row). The game's state does not
+  depend on it: on the PC `--draw-every 2` or `3` gives the same frames
+  where drawn and the same logs.
 - **Sound.** The runner's mix at 22,050 Hz, summed to mono, scaled by the
   menu volume, one DMA half-buffer per game frame; the loop is paced by the
   firmware at the room's speed.
@@ -96,6 +106,23 @@ With the `spelunky.keys` that `gmr_prep.py` writes (A jump, B whip, TIME+A
 bomb, TIME+B rope, GAME+A item, GAME+LEFT/RIGHT run...), all 16 mappings
 load and TIME+A throws a bomb in the level (the HUD's 4 bombs drop to 3, and
 the player, standing on it, dies of it).
+
+**Speed, Maldita Castilla level 1-1** -- the heaviest of the three: 208 K
+pixels a frame at 60 fps under an old-TV overlay of partial alpha over the
+whole screen. Host instructions a frame 7.03 M -> 5.10 M (branch-free
+translucent stores, the scaled overlay blended straight from its row).
+Under gwemu, `probe.py --icount 0` makes the core's DWT counters
+(`gmr_cyc_mean`/`_max`, the game's work a frame; `gmr_cyc_present`, the
+copy) count executed instructions: about 4.5 M a drawn frame. With
+`--icount 2` (4 ns an instruction, ~250 M a second: a little faster than
+the console, whose cycles a DosAT instruction takes 1.4 of) the firmware's
+pacer acts as on the console would: the game holds its 60 frames a second
+and shows ~53 (`gmr_frames`, `gmr_skipped`, `gmr_tick`). gwemu models no
+cache, so what drawing off-screen saves on the console is not in that
+figure; a measurement on the console is: its pause menu shows FPS and
+BUSY. To run that measurement without re-caching a 45 MB pack under icount,
+boot once normally with `--keep-temp` and start the icount run from the
+kept `extflash.bin` (a `--firmware-dir` holding it) and `sdcard.img`.
 
 Two things the console's C library does differently: it has no floating
 point in printf (numbers are written by `src/fmt.c`, on both builds, checked

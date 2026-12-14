@@ -1304,6 +1304,7 @@ void runtime_frame(void)
         R->bg[k].y += R->bg[k].vspeed;
     }
     follow_view();
+    gmr_before_draw();                         /* the platform: the frame's target ready */
     draw_frame();
     compact();
     memcpy(R->key_prev, R->key, sizeof R->key);

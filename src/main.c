@@ -39,6 +39,7 @@ static int parse_key(const char *s)
 
 int gmr_mkdir(const char *path) { return mkdir(path, 0755); }
 void gmr_poll(void) {}
+void gmr_before_draw(void) {}
 
 int main(int argc, char **argv)
 {

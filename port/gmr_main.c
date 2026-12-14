@@ -40,6 +40,8 @@
 /* RAM_EMU left free for the firmware's own ram_malloc callers (none run
    while a core does, but the overlay's file cache can) */
 #define RAM_RESERVE     (8 * 1024)
+/* the firmware's AHB heap left to it: FatFs file objects and buffers */
+#define AHB_LEAVE       (24 * 1024)
 
 /* Read by a probe (probe.py --watch): how far start-up got, frames run */
 volatile uint32_t gmr_stage, gmr_frames, gmr_heap_used, gmr_heap_peak;
@@ -53,6 +55,10 @@ volatile uint32_t gmr_snd_vol, gmr_snd_muted, gmr_snd_len, gmr_snd_mixpeak, gmr_
    1 ns an instruction: 0.28 a one) */
 volatile uint32_t gmr_cyc_mean, gmr_cyc_max, gmr_cyc_room;
 volatile uint32_t gmr_skipped;              /* frames run without drawing */
+volatile uint32_t gmr_tick;                 /* HAL_GetTick() at the last frame: frames / ms */
+volatile uint32_t gmr_direct;               /* drawing straight into the LCD (no off-screen frame) */
+volatile uint32_t gmr_cyc_present;          /* DWT cycles presenting a frame (copy, wait), mean */
+volatile uint32_t gmr_heap_size;            /* the heap with DTCM and AHB added */
 enum { ST_ENTRY = 1, ST_HEAP, ST_CACHED, ST_LOADED, ST_RUNNING, ST_FAILED = 0xDEAD };
 
 static Game game;
@@ -66,6 +72,9 @@ static int16_t mix[2 * AUDIO_BUFFER_LENGTH];
 int gmr_mkdir(const char *path) { return odroid_sdcard_mkdir(path); }
 
 void gmr_poll(void) { wdog_refresh(); }
+
+static void target_back_buffer(void);
+void gmr_before_draw(void) { target_back_buffer(); }
 
 /* ------------------------------------------------------------------- input */
 
@@ -124,9 +133,24 @@ static void input_read(const odroid_gamepad_state_t *joy)
 
 /* ------------------------------------------------------------------- video */
 
-/* point the runner at this frame's back buffer */
+/* The LCD's buffers are mapped strongly-ordered (no cache, no write buffer:
+   the firmware's MPU setup, so LTDC's DMA reads what was written): every
+   access to them waits for the bus. The runner draws a frame with 3.5x
+   overdraw and blends that read the pixel under them, so it draws into
+   an off-screen frame in cached RAM instead, copied whole into the LCD's
+   back buffer at the end of a drawn frame (present). Without the memory for
+   one -- or once the game's own needs take it back (gmr_heap_low) -- it
+   draws straight into the back buffer, as it first did (direct). */
+static uint16_t *offscreen;
+static int fb_w, fb_h;
+
+/* direct: point the runner at this frame's back buffer -- from
+   runtime_frame once the frame's logic has run (gmr_before_draw), so a
+   pending swap is waited out as late as it can be, and not at all for a
+   frame not drawn */
 static void target_back_buffer(void)
 {
+    if (draw_skip || offscreen) return;
     /* lcd_swap() turns the draw buffer over at once, but until the vblank
        the new one is still on the glass: drawing now would tear */
     if (lcd_is_swap_pending()) lcd_sleep_while_swap_pending();
@@ -135,9 +159,47 @@ static void target_back_buffer(void)
     drawn = fb;
 }
 
+/* the frame into the LCD's back buffer, with the border around it black
+   (the pause menu may have drawn there) */
+static void present(void)
+{
+    if (!offscreen) return;
+    if (lcd_is_swap_pending()) lcd_sleep_while_swap_pending();
+    uint16_t *fb = lcd_get_active_buffer();
+    if (fb_y > 0) {
+        memset(fb, 0, (size_t)fb_y * LCD_W * 2);
+        memset(fb + (fb_y + fb_h) * LCD_W, 0, (size_t)(LCD_H - fb_y - fb_h) * LCD_W * 2);
+    }
+    for (int y = 0; y < fb_h; y++) {
+        uint16_t *d = fb + (fb_y + y) * LCD_W;
+        if (fb_x > 0) {
+            memset(d, 0, (size_t)fb_x * 2);
+            memset(d + fb_x + fb_w, 0, (size_t)(LCD_W - fb_x - fb_w) * 2);
+        }
+        memcpy(d + fb_x, offscreen + y * fb_w, (size_t)fb_w * 2);
+    }
+    drawn = fb;
+}
+
+/* out of memory: give the off-screen frame back and draw straight into
+   the LCD from now on (gmr_heap.c tries the allocation again) */
+bool gmr_heap_low(void)
+{
+    if (!offscreen) return false;
+    uint16_t *fb = lcd_get_active_buffer();
+    draw_set_fb16(fb + fb_y * LCD_W + fb_x, LCD_W);
+    drawn = fb;
+    free(offscreen);
+    offscreen = NULL;
+    gmr_direct = 1;
+    printf("gmrunner: out of memory: drawing straight into the LCD from now on\n");
+    return true;
+}
+
 /* the pause menu repaints over the last frame: put it in the back buffer */
 static void repaint(void)
 {
+    if (offscreen) { present(); return; }
     uint16_t *fb = lcd_get_active_buffer();
     if (drawn && drawn != fb) memcpy(fb, drawn, LCD_W * LCD_H * sizeof(uint16_t));
 }
@@ -268,7 +330,21 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     lcd_clear_buffers();
 
     if (!heap_mem || !gmr_heap_init(heap_mem, heap_n)) fail("no memory for the heap", NULL);
-    printf("gmrunner: heap %u KB at %p\n", (unsigned)(heap_n >> 10), heap_mem);
+    /* and DTCM (zero wait states, ~100 KB the core may have) and part of the
+       AHB heap (the firmware's own malloc: some left to it, for its file
+       buffers) */
+    size_t dn = dtc_get_free_size(), an = ahb_get_free_size(), dtc_n = 0, ahb_n = 0;
+    if (dn > 16 * 1024) {
+        dtc_n = dn - 2 * 1024;
+        if (!gmr_heap_add(dtc_malloc(dtc_n), dtc_n)) dtc_n = 0;
+    }
+    if (an > AHB_LEAVE + 16 * 1024) {
+        ahb_n = an - AHB_LEAVE;
+        if (!gmr_heap_add(ahb_malloc(ahb_n), ahb_n)) ahb_n = 0;
+    }
+    gmr_heap_size = (uint32_t)(heap_n + dtc_n + ahb_n);
+    printf("gmrunner: heap %u KB at %p + DTCM %u KB + AHB %u KB\n", (unsigned)(heap_n >> 10),
+           heap_mem, (unsigned)(dtc_n >> 10), (unsigned)(ahb_n >> 10));
     gmr_stage = ST_HEAP;
 
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0]) fail("no game selected", NULL);
@@ -289,7 +365,14 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     fb_x = (LCD_W - w) / 2;
     fb_y = (LCD_H - h) / 2;
 
-    target_back_buffer();                    /* runtime_init draws into it */
+    fb_w = w;
+    fb_h = h;
+    offscreen = malloc((size_t)w * h * 2);
+    if (offscreen) draw_set_fb16(offscreen, w);  /* runtime_init draws into it */
+    else {
+        gmr_direct = 1;
+        target_back_buffer();
+    }
     if (runtime_init(&game)) fail("the game did not start", NULL);
     set_paths(ACTIVE_FILE->path);
     keys_load(ACTIVE_FILE->path);
@@ -310,21 +393,24 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         /* a frame the firmware's pacer will not show (behind time): the game
            runs it, Draw events and all, but no pixel is written -- drawing
            is most of a frame's cost (Maldita Castilla: 80%) */
-        target_back_buffer();
         draw_skip = !draw;
         gmr_skipped += !draw;
         uint32_t c0 = common_emu_get_dwt_cycles();
         runtime_frame();
         if (R->quit) odroid_system_switch_app(0);
         gmr_frames++;
+        gmr_tick = HAL_GetTick();
         if ((gmr_frames & 31) == 0) {
             size_t hs;
             gmr_heap_stats(&hs, (size_t *)&gmr_heap_used, (size_t *)&gmr_heap_peak);
         }
+        uint32_t c1 = common_emu_get_dwt_cycles();
         if (draw) {
+            present();
             common_ingame_overlay();
             lcd_swap();
         }
+        uint32_t c2 = common_emu_get_dwt_cycles();
 
         if (room_speed() != speed) {
             speed = room_speed();
@@ -332,13 +418,16 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         }
         audio_submit();
         {
-            static uint32_t sum, top, k;
-            uint32_t c = common_emu_get_dwt_cycles() - c0;
+            static uint32_t sum, top, k, psum;
+            uint32_t c = common_emu_get_dwt_cycles() - c0 - (c2 - c1);
             sum += c;
+            psum += c2 - c1;
             if (c > top) top = c;
             if (++k == 64) {
                 gmr_cyc_mean = sum / 64;
+                gmr_cyc_present = psum / 64;
                 gmr_cyc_max = top;
+                psum = 0;
                 gmr_cyc_room = (uint32_t)R->room;
                 sum = top = k = 0;
             }

@@ -457,6 +457,10 @@ void keymap_apply(Keymap *m, unsigned pressed, uint8_t *key, int *lastkey);
    watchdog there, as a room's creation can outlast it. */
 int   gmr_mkdir(const char *path);
 void  gmr_poll(void);
+/* the frame's game logic is done and its Draw events come next: the
+   console waits here for the LCD buffer it will draw into (the logic has
+   run meanwhile) and points the framebuffer at it */
+void  gmr_before_draw(void);
 
 /* targets of `with`, `instance_number` and friends: an instance id, an
    object index (with descendants), or all (-3) */

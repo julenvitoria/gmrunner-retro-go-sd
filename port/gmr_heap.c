@@ -51,11 +51,27 @@ static void count(void *p, int sign)
     } else heap_used -= n;
 }
 
+bool gmr_heap_add(void *mem, size_t size)
+{
+    if (!heap || !mem || size < 4096) return false;
+    if (!tlsf_add_pool(heap, mem, size)) return false;
+    heap_size += size;
+    return true;
+}
+
+/* out of memory: the platform may give something back (gmr_main.c drops its
+   off-screen frame), and then it is tried once more */
+static void *retry(size_t n)
+{
+    if (!gmr_heap_low()) return NULL;
+    return tlsf_malloc(heap, n ? n : 1);
+}
+
 void *malloc(size_t n)
 {
     if (!heap) return NULL;
     void *p = tlsf_malloc(heap, n ? n : 1);
-    if (!p) return refused(n);
+    if (!p && !(p = retry(n))) return refused(n);
     count(p, 1);
     return p;
 }
@@ -74,7 +90,7 @@ void *calloc(size_t a, size_t b)
     if (!heap || (b && a > SIZE_MAX / b)) return NULL;
     size_t n = a * b;
     void *p = tlsf_malloc(heap, n ? n : 1);
-    if (!p) return refused(n);
+    if (!p && !(p = retry(n))) return refused(n);
     count(p, 1);
     memset(p, 0, n);
     return p;
@@ -87,6 +103,7 @@ void *realloc(void *p, size_t n)
     if (!n) { free(p); return NULL; }
     size_t old = tlsf_block_size(p);
     void *q = tlsf_realloc(heap, p, n);
+    if (!q && gmr_heap_low()) q = tlsf_realloc(heap, p, n);
     if (!q) return refused(n);
     heap_used -= old;                        /* moved or resized: count the new block */
     count(q, 1);
