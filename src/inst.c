@@ -1030,6 +1030,33 @@ static void bounds_events(Inst *i)
     }
 }
 
+/* whether obj (or an ancestor) has a collision event with target */
+static bool has_collision(int obj, int target)
+{
+    Game *g = R->g;
+    for (int d = 0; obj >= 0 && obj < g->nobjects && d < 64; obj = g->objects[obj].parent, d++) {
+        const Event *ev = obj_ev(&g->objects[obj], EV_COLLISION);
+        for (int k = 0, n = obj_nev(&g->objects[obj], EV_COLLISION); k < n; k++)
+            if (ev[k].sub == target) return true;
+    }
+    return false;
+}
+
+/* Of a's collision events, the one an instance of other_obj runs: the
+   event for its own object, else for its parent, and so on -- the nearest.
+   An event with a parent covers the children that have none of their own:
+   Maldita Castilla's player has one with obj_wall (stop, land) and one with
+   obj_platform, a child of obj_wall, that acts as the wall's only while
+   the platform is solid (below the player's feet). Running both, as this
+   did, stopped every jump that passed through a platform from below. */
+static int collision_target(int aobj, int other_obj)
+{
+    Game *g = R->g;
+    for (int o = other_obj, d = 0; o >= 0 && o < g->nobjects && d < 64; o = g->objects[o].parent, d++)
+        if (has_collision(aobj, o)) return o;
+    return -1;
+}
+
 /* One collision event of a against target, through the grid: the same
    instances, in the same order, as testing the first n of R->inst. Between
    two events nothing moves, so the candidates of a's box at the time are
@@ -1054,7 +1081,8 @@ static bool collide_grid(Inst *a, int target, int owner, int code, int n)
             for (int q = 0; q < n && !a->dead; q++) {
                 Inst *o = R->inst[q];
                 if ((!first && o->seq <= done) || o == a || o->dead || !o->active ||
-                    !in_set(set, o->obj, target) || !inst_collide(a, a->x, a->y, o)) continue;
+                    !in_set(set, o->obj, target) || !inst_collide(a, a->x, a->y, o) ||
+                    collision_target(a->obj, o->obj) != target) continue;
                 if (a->solid || o->solid) { a->x = a->xprev; a->y = a->yprev; inst_moved(a); }
                 run_event_code(a, o, owner, EV_COLLISION, target, code);
             }
@@ -1065,6 +1093,7 @@ static bool collide_grid(Inst *a, int target, int owner, int code, int n)
             Inst *o = c[k];
             if ((!first && o->seq <= done) || o->seq > last) continue;
             if (o == a || !inst_collide(a, a->x, a->y, o)) continue;
+            if (o->obj != target && collision_target(a->obj, o->obj) != target) continue;
             hit = o;
             break;
         }
@@ -1106,6 +1135,7 @@ static void collisions(Inst *a)
                 Inst *b = R->inst[q];
                 if (b == a || b->dead || !b->active || !in_set(set, b->obj, target)) continue;
                 if (!inst_collide(a, a->x, a->y, b)) continue;
+                if (b->obj != target && collision_target(a->obj, b->obj) != target) continue;
                 if (a->solid || b->solid) {
                     a->x = a->xprev; a->y = a->yprev;
                     inst_moved(a);

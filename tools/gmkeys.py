@@ -206,6 +206,13 @@ def suggest(keys, title=""):
             continue
         b = slots.pop(0)
         lines.append((b, [k], what))
+    # the attack (fire, shoot...) goes on B, always: with a jump it is there
+    # already; with none, A and B trade (or it moves to B, alone)
+    if lines and lines[0][2] == "attack":
+        if len(lines) > 1:
+            lines[0], lines[1] = ("A",) + lines[1][1:], ("B",) + lines[0][1:]
+        else:
+            lines[0] = ("B",) + lines[0][1:]
     for b, ks, what in lines[:2] + menu + lines[2:]:
         comment = f"  # {what}" if what else ""
         out.append(f"{b} = {', '.join(key_name(k) for k in ks)}{comment}")

@@ -160,9 +160,9 @@ int main(int argc, char **argv)
                 Inst *i = R->inst[k];
                 if (i->dead || strcmp(g.objects[i->obj].name, watch)) continue;
                 printf("frame %ld %s#%d x=%.1f y=%.1f h=%.2f v=%.2f spr=%s img=%.1f "
-                       "vis=%d act=%d\n", f + 1, watch, i->id, i->x, i->y, inst_mv(i)->hspeed,
+                       "vis=%d act=%d solid=%d\n", f + 1, watch, i->id, i->x, i->y, inst_mv(i)->hspeed,
                        inst_mv(i)->vspeed, i->sprite >= 0 ? g.sprites[i->sprite].name : "-",
-                       i->image_index, i->visible, i->active);
+                       i->image_index, i->visible, i->active, i->solid);
                 n++;
             }
             if (!n) printf("frame %ld %s: none (lives=%g health=%g room=%s)\n", f + 1,
