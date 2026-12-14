@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Convert a GameMaker Studio 1.x data.win into a gmrunner pack (.gmr).
+
+The pack is the same FORM/chunk file as the data.win -- code, objects, rooms,
+sprites' geometry and masks are copied unchanged -- with the two heavy chunks
+replaced by formats a Cortex-M7 can use straight from flash or the SD card:
+
+IMG8 (replaces TXTR): every texture-page entry's stored pixels as an 8-bit
+    image with its own palette. Palette entries are RGBA, so partial alpha (a
+    torch's darkness mask) survives; entry 0 is fully transparent. An image
+    with more than 256 RGBA colours is quantized (reported). Rows are encoded
+    for drawing in place, with no buffer:
+        0nnnnnnn        skip n+1 transparent pixels
+        10nnnnnn ...    n+1 literal indices follow
+        11nnnnnn i      index i, n+1 times
+    Layout:
+        u32 nimages, u32 ntpag, u32 tpag_image[ntpag], u32 offset[nimages]
+        image: u16 w, u16 h, u16 npal, u16 flags (bit 0: partial alpha),
+               u32 rgba[npal] (R | G<<8 | B<<16 | A<<24),
+               u32 rowofs[h] (from the start of the row data), row data
+
+SNDA (replaces AUDO): one entry per AUDO entry.
+        u32 n, u32 offset[n]
+        entry: u16 codec, u16 channels, u32 rate, u32 frames, u32 bytes, data
+    codec 1 = IMA ADPCM, 4 bits a sample, mono, in blocks of 1024 frames,
+              each block starting with i16 predictor, u8 step index, u8 0;
+    codec 2 = Ogg Vorbis, copied unchanged.
+
+Run:
+    python3 tools/pack.py DATA.WIN OUT.gmr
+needs Pillow and numpy. The pack is the user's own derived copy of their game
+and, like the data.win, is never part of this repository.
+"""
+import argparse
+import io
+import os
+import struct
+import sys
+import time
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gmwin import DataWin  # noqa: E402
+
+# ------------------------------------------------------------------ images
+
+
+def rle_row(row):
+    """Encode one row of palette indices (0 = transparent)."""
+    out = bytearray()
+    n = len(row)
+    i = 0
+    while i < n:
+        v = row[i]
+        j = i + 1
+        while j < n and row[j] == v:
+            j += 1
+        run = j - i
+        if v == 0:
+            while run > 0:
+                k = min(run, 128)
+                out.append(k - 1)
+                run -= k
+            i = j
+            continue
+        if run >= 3:
+            while run > 0:
+                k = min(run, 64)
+                out += bytes((0xC0 | (k - 1), v))
+                run -= k
+            i = j
+            continue
+        # literal: up to the next transparent pixel or run of 3+
+        j = i
+        while j < n and row[j] != 0:
+            if j + 2 < n and row[j] == row[j + 1] == row[j + 2]:
+                break
+            j += 1
+        if j == i:
+            j = i + 1
+        lit = row[i:j]
+        for s in range(0, len(lit), 64):
+            chunk = lit[s:s + 64]
+            out.append(0x80 | (len(chunk) - 1))
+            out += bytes(chunk)
+        i = j
+    return bytes(out)
+
+
+def encode_image(rgba):
+    """rgba: HxWx4 uint8 array -> (palette list, flags, index array)."""
+    h, w = rgba.shape[:2]
+    flat = rgba.reshape(-1, 4).copy()
+    flat[flat[:, 3] == 0] = 0                     # one transparent colour
+    key = (flat[:, 0].astype(np.uint32) | flat[:, 1].astype(np.uint32) << 8 |
+           flat[:, 2].astype(np.uint32) << 16 | flat[:, 3].astype(np.uint32) << 24)
+    uniq, inv = np.unique(key, return_inverse=True)
+    quantized = False
+    if len(uniq) > 256 or (len(uniq) == 256 and uniq[0] != 0):
+        quantized = True
+        im = Image.fromarray(rgba).quantize(255, method=Image.Quantize.FASTOCTREE)
+        pal = im.getpalette("RGBA") or []
+        idx = np.array(im, dtype=np.uint32).reshape(-1)
+        cols = [pal[4 * k:4 * k + 4] for k in range(len(pal) // 4)]
+        key = np.array([c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24 for c in cols],
+                       dtype=np.uint32)[idx]
+        key[flat[:, 3] == 0] = 0
+        uniq, inv = np.unique(key, return_inverse=True)
+    # index 0 must be the transparent colour, whether or not it occurs
+    if len(uniq) and uniq[0] == 0:
+        palette = [int(x) for x in uniq]
+        idx = inv
+    else:
+        palette = [0] + [int(x) for x in uniq]
+        idx = inv + 1
+    flags = 0
+    alphas = {p >> 24 for p in palette[1:]}
+    if alphas - {255}:
+        flags |= 1
+    return palette, flags, idx.reshape(h, w).astype(np.uint8), quantized
+
+
+def pack_images(w):
+    pages = [np.array(Image.open(io.BytesIO(w.d[png:])).convert("RGBA"))
+             for png, _, _ in w.textures]
+    key_of = {}
+    images = []
+    tpag_image = []
+    nquant = 0
+    for t in w.tpags:
+        k = (t.page, t.src_x, t.src_y, t.src_w, t.src_h, t.tgt_w, t.tgt_h)
+        if k not in key_of:
+            crop = pages[t.page][t.src_y:t.src_y + t.src_h, t.src_x:t.src_x + t.src_w]
+            if (t.src_w, t.src_h) != (t.tgt_w, t.tgt_h) and t.tgt_w and t.tgt_h:
+                crop = np.array(Image.fromarray(crop).resize(
+                    (t.tgt_w, t.tgt_h), Image.NEAREST))
+            pal, flags, idx, q = encode_image(crop)
+            nquant += q
+            rows = [rle_row(r.tolist()) for r in idx]
+            rowofs, acc = [], 0
+            for r in rows:
+                rowofs.append(acc)
+                acc += len(r)
+            h, wd = idx.shape
+            blob = struct.pack("<HHHH", wd, h, len(pal), flags)
+            blob += struct.pack(f"<{len(pal)}I", *pal)
+            blob += struct.pack(f"<{h}I", *rowofs) + b"".join(rows)
+            key_of[k] = len(images)
+            images.append(blob)
+        tpag_image.append(key_of[k])
+    head = struct.pack("<II", len(images), len(tpag_image))
+    head += struct.pack(f"<{len(tpag_image)}I", *tpag_image)
+    base = len(head) + 4 * len(images)
+    offs, acc = [], base
+    for b in images:
+        offs.append(acc)
+        acc += len(b) + (-len(b) % 4)
+    body = b"".join(b + b"\0" * (-len(b) % 4) for b in images)
+    chunk = head + struct.pack(f"<{len(images)}I", *offs) + body
+    return chunk, len(images), nquant
+
+# ------------------------------------------------------------------- sound
+
+
+IMA_STEP = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34,
+            37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+            157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494,
+            544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552,
+            1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428,
+            4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+            12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
+            29794, 32767]
+IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8]
+BLOCK = 1024
+
+
+def ima_encode(samples):
+    """Mono int16 samples -> IMA ADPCM blocks (see SNDA in the docstring)."""
+    out = bytearray()
+    for b in range(0, len(samples), BLOCK):
+        blk = samples[b:b + BLOCK]
+        pred = int(blk[0])
+        index = 0
+        # start the step index near the block's first difference
+        if len(blk) > 1:
+            d = abs(int(blk[1]) - pred)
+            while index < 88 and IMA_STEP[index] < d:
+                index += 1
+        out += struct.pack("<hBB", pred, index, 0)
+        nib = []
+        for s in blk:
+            step = IMA_STEP[index]
+            diff = int(s) - pred
+            code = 0
+            if diff < 0:
+                code = 8
+                diff = -diff
+            delta = step >> 3
+            if diff >= step:
+                code |= 4; diff -= step; delta += step
+            step >>= 1
+            if diff >= step:
+                code |= 2; diff -= step; delta += step
+            step >>= 1
+            if diff >= step:
+                code |= 1; delta += step
+            pred = pred - delta if code & 8 else pred + delta
+            pred = max(-32768, min(32767, pred))
+            index = max(0, min(88, index + IMA_INDEX[code & 7]))
+            nib.append(code)
+        if len(nib) & 1:
+            nib.append(0)
+        out += bytes(nib[k] | nib[k + 1] << 4 for k in range(0, len(nib), 2))
+    return bytes(out)
+
+
+def wav_info(a):
+    o, ch, rate, bits = 12, 1, 44100, 16
+    while o + 8 <= len(a):
+        cid, cs = a[o:o + 4], struct.unpack_from("<I", a, o + 4)[0]
+        if cid == b"fmt ":
+            ch, rate = struct.unpack_from("<HI", a, o + 10)
+            bits = struct.unpack_from("<H", a, o + 22)[0]
+        elif cid == b"data":
+            return ch, rate, bits, a[o + 8:o + 8 + cs]
+        o += 8 + cs + (cs & 1)
+    return ch, rate, bits, b""
+
+
+def pack_sounds(w):
+    entries = []
+    stats = {"wav_in": 0, "adpcm": 0, "ogg": 0}
+    for p in w.list("AUDO"):
+        n = w.u32(p)
+        a = w.d[p + 4:p + 4 + n]
+        if a[:4] == b"RIFF":
+            ch, rate, bits, pcm = wav_info(a)
+            s = np.frombuffer(pcm[:len(pcm) - len(pcm) % (2 * ch)], dtype="<i2")
+            if ch > 1:
+                s = s.reshape(-1, ch).mean(axis=1).astype(np.int16)
+            data = ima_encode(s) if bits == 16 else b""
+            stats["wav_in"] += n
+            stats["adpcm"] += len(data)
+            entries.append(struct.pack("<HHIII", 1, 1, rate, len(s), len(data)) + data)
+        elif a[:4] == b"OggS":
+            stats["ogg"] += n
+            entries.append(struct.pack("<HHIII", 2, 0, 0, 0, n) + a)
+        else:
+            entries.append(struct.pack("<HHIII", 0, 0, 0, 0, 0))
+    head = struct.pack("<I", len(entries))
+    base = len(head) + 4 * len(entries)
+    offs, acc = [], base
+    for e in entries:
+        offs.append(acc)
+        acc += len(e) + (-len(e) % 4)
+    body = b"".join(e + b"\0" * (-len(e) % 4) for e in entries)
+    return head + struct.pack(f"<{len(entries)}I", *offs) + body, stats
+
+# -------------------------------------------------------------------- main
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("data_win")
+    p.add_argument("out")
+    a = p.parse_args()
+    t0 = time.time()
+    w = DataWin(a.data_win)
+    img, nimg, nquant = pack_images(w)
+    t1 = time.time()
+    snd, sstats = pack_sounds(w)
+    t2 = time.time()
+    # every chunk in its original order; TXTR -> IMG8, AUDO -> SNDA. Pointers
+    # in the copied chunks are ABSOLUTE file offsets, so a chunk may only be
+    # resized if nothing but replaced chunks follows it -- true of GMS1 files,
+    # where TXTR and AUDO come last, and checked rather than assumed.
+    order = list(w.chunks)
+    first = min(order.index("TXTR"), order.index("AUDO"))
+    if set(order[first:]) - {"TXTR", "AUDO"}:
+        sys.exit(f"chunks after TXTR/AUDO: {order[first:]}; "
+                 f"their pointers would move -- not supported")
+    out = bytearray(b"FORM\0\0\0\0")
+    o = 8
+    while o < len(w.d):
+        tag = w.d[o:o + 4]
+        size = w.u32(o + 4)
+        body = w.d[o + 8:o + 8 + size]
+        if tag == b"TXTR":
+            tag, body = b"IMG8", img
+        elif tag == b"AUDO":
+            tag, body = b"SNDA", snd
+        out += tag + struct.pack("<I", len(body)) + body
+        o += 8 + size
+    struct.pack_into("<I", out, 4, len(out) - 8)
+    with open(a.out, "wb") as f:
+        f.write(out)
+    print(f"{nimg} images ({nquant} quantized) -> IMG8 {len(img) / 1e6:.2f} MB "
+          f"(was TXTR {w.chunks['TXTR'][1] / 1e6:.2f} MB of PNG) in {t1 - t0:.0f} s")
+    print(f"sounds: WAV {sstats['wav_in'] / 1e6:.2f} MB -> ADPCM "
+          f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg {sstats['ogg'] / 1e6:.2f} MB copied "
+          f"in {t2 - t1:.0f} s")
+    print(f"{a.out}: {len(out) / 1e6:.2f} MB (data.win {len(w.d) / 1e6:.2f} MB)")
+
+
+if __name__ == "__main__":
+    main()

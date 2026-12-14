@@ -168,6 +168,12 @@ typedef struct Game {
     int nscripts; const char **script_names; int *script_code;
     int nsounds; Sound *sounds;
     int naudio; const uint8_t **audio; uint32_t *audio_len;
+    /* a pack (tools/pack.py) instead of a data.win: IMG8 replaces TXTR and
+       SNDA replaces AUDO. audio_codec: 0 = as in a data.win (WAV or Ogg by
+       its magic), 1 = IMA ADPCM mono, 2 = Ogg Vorbis */
+    bool packed;
+    int nimg; const uint8_t **img; int32_t *tpag_img;
+    uint8_t *audio_codec; uint32_t *audio_rate, *audio_frames;
     int nvars; const char **var_names;
     int nfuncs; const char **func_names;
     /* the patched reference of each Push/Pop/Call: instruction word index

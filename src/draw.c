@@ -65,13 +65,101 @@ static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
     *d = (uint32_t)dr | dg << 8 | db << 16 | 0xFF000000u;
 }
 
+/* ---- a pack's images (IMG8): 8-bit rows with an RGBA palette ---------- */
+
+typedef struct {
+    int w, h, npal, flags;
+    const uint8_t *pal;              /* u32 RGBA entries */
+    const uint8_t *rowofs, *rows;
+} Img8;
+
+static void img8_open(const uint8_t *p, Img8 *m)
+{
+    uint16_t hdr[4];
+    memcpy(hdr, p, 8);
+    m->w = hdr[0]; m->h = hdr[1]; m->npal = hdr[2]; m->flags = hdr[3];
+    m->pal = p + 8;
+    m->rowofs = m->pal + 4 * m->npal;
+    m->rows = m->rowofs + 4 * m->h;
+}
+
+/* decode row y into idx[0..w) (0 = transparent) */
+static void img8_row(const Img8 *m, int y, uint8_t *idx)
+{
+    uint32_t o;
+    memcpy(&o, m->rowofs + 4 * y, 4);
+    const uint8_t *r = m->rows + o;
+    int x = 0;
+    while (x < m->w) {
+        uint8_t c = *r++;
+        int n = (c & 0x7F) + 1;
+        if (!(c & 0x80)) {                       /* skip */
+            if (x + n > m->w) n = m->w - x;
+            memset(idx + x, 0, n);
+        } else if (!(c & 0x40)) {                /* literal */
+            n = (c & 0x3F) + 1;
+            if (x + n > m->w) n = m->w - x;
+            memcpy(idx + x, r, n);
+            r += (c & 0x3F) + 1;
+        } else {                                 /* repeat */
+            n = (c & 0x3F) + 1;
+            if (x + n > m->w) n = m->w - x;
+            memset(idx + x, *r++, n);
+        }
+        x += n;
+    }
+}
+
+static void draw_part_img8(const Tpag *t, const uint8_t *img, int sx, int sy, int sw, int sh,
+                           double x, double y, double xs, double ys, uint32_t blend,
+                           double alpha)
+{
+    Img8 m;
+    img8_open(img, &m);
+    static uint8_t idx[4096];
+    if (m.w > (int)sizeof idx) return;
+    double X0 = x + draw_ox, Y0 = y + draw_oy;
+    double X1 = X0 + sw * xs, Y1 = Y0 + sh * ys;
+    int dx0 = (int)floor(fmin(X0, X1)), dx1 = (int)ceil(fmax(X0, X1));
+    int dy0 = (int)floor(fmin(Y0, Y1)), dy1 = (int)ceil(fmax(Y0, Y1));
+    if (dx0 < 0) dx0 = 0;
+    if (dy0 < 0) dy0 = 0;
+    if (dx1 > R->fb_w) dx1 = R->fb_w;
+    if (dy1 > R->fb_h) dy1 = R->fb_h;
+    int last = -1;
+    for (int Y = dy0; Y < dy1; Y++) {
+        double v = (Y + 0.5 - Y0) / ys;
+        if (v < 0 || v >= sh) continue;
+        int ty = sy + (int)v - t->ty;
+        if (ty < 0 || ty >= m.h) continue;
+        if (ty != last) { img8_row(&m, ty, idx); last = ty; }
+        for (int X = dx0; X < dx1; X++) {
+            double u = (X + 0.5 - X0) / xs;
+            if (u < 0 || u >= sw) continue;
+            int tx = sx + (int)u - t->tx;
+            if (tx < 0 || tx >= m.w || !idx[tx]) continue;
+            uint32_t c;
+            memcpy(&c, m.pal + 4 * idx[tx], 4);
+            plot(X, Y, c, blend, alpha);
+        }
+    }
+}
+
 /* Draw the rectangle (sx,sy,sw,sh) of a texture-page entry's FULL bounds
    (bw x bh, of which only tw x th at tx,ty is stored) at room position x,y,
    scaled. The caller has already applied the sprite origin. */
 void draw_part(const Tpag *t, int sx, int sy, int sw, int sh, double x, double y,
                double xs, double ys, uint32_t blend, double alpha)
 {
-    if (!t || t->page >= R->g->ntex || !R->pages[t->page] || xs == 0 || ys == 0) return;
+    if (!t || xs == 0 || ys == 0) return;
+    if (R->g->packed) {
+        int k = (int)(t - R->g->tpags);
+        if (k < 0 || k >= R->g->ntpag || R->g->tpag_img[k] < 0) return;
+        draw_part_img8(t, R->g->img[R->g->tpag_img[k]], sx, sy, sw, sh, x, y, xs, ys,
+                       blend, alpha);
+        return;
+    }
+    if (t->page >= R->g->ntex || !R->pages[t->page]) return;
     const uint32_t *pg = R->pages[t->page];
     int pw = R->page_w[t->page];
     double X0 = x + draw_ox, Y0 = y + draw_oy;

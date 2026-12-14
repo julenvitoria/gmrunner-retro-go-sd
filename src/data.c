@@ -347,6 +347,39 @@ int game_load(Game *g, const char *path)
         g->script_code[i] = i32(s + 4);
     }
 
+    /* IMG8: a pack's images (tools/pack.py documents the layout) */
+    Chunk ci = find("IMG8");
+    if (ci.size) {
+        g->packed = true;
+        g->nimg = (int)u32(ci.off);
+        int nt = (int)u32(ci.off + 4);
+        g->tpag_img = calloc(g->ntpag ? g->ntpag : 1, sizeof(int32_t));
+        for (int k = 0; k < g->ntpag; k++)
+            g->tpag_img[k] = k < nt ? (int32_t)u32(ci.off + 8 + 4 * k) : -1;
+        size_t offs = ci.off + 8 + 4 * (size_t)nt;
+        g->img = calloc(g->nimg ? g->nimg : 1, sizeof(uint8_t *));
+        for (int k = 0; k < g->nimg; k++)
+            g->img[k] = g->d + ci.off + u32(offs + 4 * k);
+    }
+
+    Chunk cs = find("SNDA");
+    if (cs.size) {
+        g->naudio = (int)u32(cs.off);
+        g->audio = calloc(g->naudio ? g->naudio : 1, sizeof(void *));
+        g->audio_len = calloc(g->naudio ? g->naudio : 1, sizeof(uint32_t));
+        g->audio_codec = calloc(g->naudio ? g->naudio : 1, 1);
+        g->audio_rate = calloc(g->naudio ? g->naudio : 1, sizeof(uint32_t));
+        g->audio_frames = calloc(g->naudio ? g->naudio : 1, sizeof(uint32_t));
+        for (int k = 0; k < g->naudio; k++) {
+            size_t e = cs.off + u32(cs.off + 4 + 4 * k);
+            uint16_t codec; memcpy(&codec, g->d + e, 2);
+            g->audio_codec[k] = (uint8_t)codec;
+            g->audio_rate[k] = u32(e + 4);
+            g->audio_frames[k] = u32(e + 8);
+            g->audio_len[k] = u32(e + 12);
+            g->audio[k] = g->d + e + 16;
+        }
+    } else {
     g->naudio = chunk_list("AUDO", &p);
     g->audio = calloc(g->naudio ? g->naudio : 1, sizeof(void *));
     g->audio_len = calloc(g->naudio ? g->naudio : 1, sizeof(uint32_t));
@@ -354,6 +387,8 @@ int game_load(Game *g, const char *path)
         uint32_t a; memcpy(&a, &p[i], 4);
         g->audio_len[i] = u32(a);
         g->audio[i] = g->d + a + 4;
+    }
+    g->audio_codec = calloc(g->naudio ? g->naudio : 1, 1);
     }
     g->nsounds = chunk_list("SOND", &p);
     g->sounds = calloc(g->nsounds ? g->nsounds : 1, sizeof(Sound));
@@ -366,8 +401,12 @@ int game_load(Game *g, const char *path)
         if (so->audio >= 0 && so->audio < g->naudio) {
             const uint8_t *a = g->audio[so->audio];
             uint32_t n = g->audio_len[so->audio];
-            so->seconds = !memcmp(a, "RIFF", 4) ? wav_seconds(a, n)
-                        : !memcmp(a, "OggS", 4) ? ogg_seconds(a, n) : 0;
+            if (g->audio_codec[so->audio] == 1)
+                so->seconds = g->audio_rate[so->audio]
+                    ? (double)g->audio_frames[so->audio] / g->audio_rate[so->audio] : 0;
+            else
+                so->seconds = !memcmp(a, "RIFF", 4) ? wav_seconds(a, n)
+                            : !memcmp(a, "OggS", 4) ? ogg_seconds(a, n) : 0;
         }
     }
 

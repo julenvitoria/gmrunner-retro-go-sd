@@ -33,6 +33,9 @@ typedef struct Voice {
     const int16_t *pcm;
     int frames, channels, rate;
     double pos;
+    /* IMA ADPCM (a pack's effects): blocks of 1024 mono samples */
+    const uint8_t *adp;
+    int adp_block;
     /* OGG */
     stb_vorbis *vb;
     short buf[CHUNK * 2];
@@ -88,7 +91,13 @@ int audio_play(int sound, bool loop)
     const uint8_t *a = g->audio[s->audio];
     uint32_t n = g->audio_len[s->audio];
     memset(v, 0, sizeof *v);
-    if (!memcmp(a, "RIFF", 4)) {
+    int codec = g->audio_codec ? g->audio_codec[s->audio] : 0;
+    if (codec == 1) {
+        v->adp = a;
+        v->frames = (int)g->audio_frames[s->audio];
+        v->rate = (int)g->audio_rate[s->audio];
+        v->channels = 1;
+    } else if (!memcmp(a, "RIFF", 4)) {
         if (!wav_parse(a, n, &v->pcm, &v->frames, &v->channels, &v->rate)) return -1;
     } else if (!memcmp(a, "OggS", 4)) {
         int err = 0;
@@ -106,6 +115,44 @@ int audio_play(int sound, bool loop)
     v->gain = s->volume > 0 ? s->volume : 1;
     v->handle = next_handle++;
     return v->handle;
+}
+
+static const int16_t ima_step[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+    3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+    11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+    32767 };
+static const int8_t ima_index[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+
+/* decode ADPCM block b into v->buf as interleaved stereo; frames decoded */
+static int adpcm_block(Voice *v, int b)
+{
+    int start = b * CHUNK;
+    if (start >= v->frames) return 0;
+    int n = v->frames - start < CHUNK ? v->frames - start : CHUNK;
+    const uint8_t *p = v->adp + (size_t)b * (4 + CHUNK / 2);
+    int16_t pred16; memcpy(&pred16, p, 2);
+    int pred = pred16, index = p[2];
+    p += 4;
+    for (int k = 0; k < n; k++) {
+        int code = (k & 1) ? p[k >> 1] >> 4 : p[k >> 1] & 15;
+        int step = ima_step[index];
+        int delta = step >> 3;
+        if (code & 4) delta += step;
+        if (code & 2) delta += step >> 1;
+        if (code & 1) delta += step >> 2;
+        pred += (code & 8) ? -delta : delta;
+        if (pred > 32767) pred = 32767;
+        if (pred < -32768) pred = -32768;
+        index += ima_index[code & 7];
+        if (index < 0) index = 0;
+        if (index > 88) index = 88;
+        v->buf[2 * k] = v->buf[2 * k + 1] = (short)pred;
+    }
+    return n;
 }
 
 /* the voice's next frame at the output rate, as a stereo pair; false at end */
@@ -126,6 +173,23 @@ static bool voice_next(Voice *v, int out_rate, int *l, int *r)
         if (v->channels > 1) memcpy(&s1, p + 1, 2);
         *l = s0; *r = s1;
         v->pos += step;
+        return true;
+    }
+    if (v->adp) {
+        while (v->buf_pos >= v->buf_n) {
+            v->buf_n = adpcm_block(v, v->adp_block++);
+            v->buf_pos = 0;
+            if (v->buf_n == 0) {
+                if (!v->loop) return false;
+                v->adp_block = 0;
+                v->buf_n = adpcm_block(v, v->adp_block++);
+                if (v->buf_n == 0) return false;
+            }
+        }
+        *l = v->buf[v->buf_pos * 2];
+        *r = v->buf[v->buf_pos * 2 + 1];
+        v->frac += step;
+        while (v->frac >= 1) { v->frac -= 1; v->buf_pos++; }
         return true;
     }
     if (v->vb) {

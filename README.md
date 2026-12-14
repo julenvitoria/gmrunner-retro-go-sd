@@ -40,6 +40,21 @@ claim applies to the Game & Watch until the port exists.
 | graphics | 1,580 images, 9.3 M pixels used (37 MB as RGBA) | all but 2 have at most 256 colours: 8 bpp with a palette per image, ~0.6 MB compressed (zlib, as a bound). Most of the area is three 1000x540 torch-darkness masks and a 576x432 old-TV overlay |
 | sound | 39.4 MB of Ogg Vorbis music, 6.2 MB of mono 16-bit WAV effects | streamed from the card; music decoded in chunks (or re-encoded smaller) |
 
+## The pack (tools/pack.py)
+
+```bash
+python3 tools/pack.py /path/to/data.win game.gmr      # needs Pillow, numpy
+build/gmrunner game.gmr --frames 3600 ...
+```
+
+Maldita Castilla: 1,580 images -> 2.56 MB (2 needed quantizing to 256
+colours), WAV effects 6.19 -> 1.56 MB, Ogg music 39.4 MB copied; the pack is
+45.2 MB against the data.win's 49.4, and the music is now nearly all of it.
+Checked: the same scripted run from boot to level 1-2 on the data.win and on
+the pack gives the same rooms on the same frames, the same `--stats`, and
+**identical pixels in all 90 frames compared**; the sound mix keeps 84% of
+its samples identical and 32.5 dB SNR where ADPCM effects play.
+
 ## Build and run
 
 ```bash
@@ -69,6 +84,7 @@ to plan for.
 |---|---|
 | `gmwin.py` | reader for `data.win` (bytecode 14): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
 | `disasm.py` | disassembles a code entry: `tools/disasm.py DATA.WIN gml_Object_obj_player_Step_0`, or `--grep NAME` |
+| `pack.py` | converts a `data.win` into a **pack** (`.gmr`) for the Game & Watch: images become 8-bit with a palette each, row-encoded so they draw in place (IMG8 replaces TXTR); WAV effects become IMA ADPCM (SNDA replaces AUDO); everything else is copied. The runner plays a pack exactly like the `data.win` |
 | `render_room.py` | draws a room's INITIAL state (no code runs) to PNG: the check that sprites, tiles and rooms are read right (needs Pillow) |
 
 ## Layout facts worth knowing (bytecode 14)
