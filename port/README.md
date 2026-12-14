@@ -52,8 +52,9 @@ was downloaded (zip, apk, 7z, a directory), see the main README.
   were read.
 - **Saves** go to `/data/gmr/<pack name>/`.
 - **Not yet:** save states, scaling, frame skipping.
-  A 45 MB pack fills most of the flash cache (~50 MB on a 64 MB console
-  with the stock firmware kept), shared by every cached game.
+  The flash cache is ~50 MB on a 64 MB console with the stock firmware kept,
+  shared by every cached game: `gmr_prep.py` aims a pack at 32 MB at most
+  (Maldita Castilla: 29.6 MB, its music re-encoded).
   The launcher's resume-at-boot asks to start paused; with no save state to
   hold still for, the core starts running.
 
@@ -95,8 +96,9 @@ the mix and what was written). Super Crate Box (240x160, centred) boots to
 its name prompt, and A types a `z` into it.
 
 Maldita Castilla (bytecode 14, 288x216 centred, `gmr_prep.py` from its
-folder: 45.5 MB, music kept as Ogg): the firmware takes ~65 s of gwemu time
-to cache the pack into flash, then the ROM check, intro, title, the king's
+folder: first 45.5 MB with its music as Ogg, ~65 s of gwemu time to cache;
+now 29.6 MB, the music re-encoded mono at 22 kHz, ~35 s): the firmware
+caches the pack into flash, then the ROM check, intro, title, the king's
 cutscene and the map run at 60 frames a second, and with A (Z) pressed
 every few seconds and then right and jumps, the player reaches level 1-1 and
 plays it (score, lives, timer). The Ogg music decodes on the console (the
@@ -120,7 +122,7 @@ pacer acts as on the console would: the game holds its 60 frames a second
 and shows ~53 (`gmr_frames`, `gmr_skipped`, `gmr_tick`). gwemu models no
 cache, so what drawing off-screen saves on the console is not in that
 figure; a measurement on the console is: its pause menu shows FPS and
-BUSY. To run that measurement without re-caching a 45 MB pack under icount,
+BUSY. To run that measurement without re-caching a large pack under icount,
 boot once normally with `--keep-temp` and start the icount run from the
 kept `extflash.bin` (a `--firmware-dir` holding it) and `sdcard.img`.
 
