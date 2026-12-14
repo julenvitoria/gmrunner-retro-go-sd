@@ -207,10 +207,14 @@ archive paths that would leave it, and packs with the console's settings:
 effects to ADPCM, included files carried (the build's `.exe`/`.dll` left
 out), and the music to ADPCM at 22,050 Hz **when the pack then stays under
 `--max-mb` (32)**, else kept as Ogg -- decided from the Ogg files' lengths
-before anything is decoded. Spelunky: music to ADPCM, 8.2 MB, the same bytes
-as `pack.py` with `--include --music-rate 22050`. Maldita Castilla: 67 min of
-music, which as ADPCM would make a 55 MB pack, kept as Ogg (45.5 MB, with a
-warning: still over 32). `--json` prints one object (`ok`, `out`, `bytes`,
+before anything is decoded; else re-encoded as mono Ogg at 22,050 Hz, at
+the best quality whose estimate fits (`pack.py --music-ogg`). Spelunky:
+music to ADPCM, 8.2 MB, the same bytes as `pack.py` with `--include
+--music-rate 22050`. Maldita Castilla: 67 min of music, mono 44.1 kHz Ogg at
+78 kbit/s, which as ADPCM would make a 55 MB pack: re-encoded at 22,050 Hz
+(level 0.7, ~47 kbit/s), 45.5 MB -> 29.6 MB; the game identical frame for
+frame, the music's level within 0.3% a 10 s stretch, and 2% fewer host
+instructions a frame (half the samples to decode). `--json` prints one object (`ok`, `out`, `bytes`,
 `bytecode`, `music`, `buttons`, `warnings`, `error`, ...) for a game-prep
 script; the exit status is 0, 1 (failed) or 2 (usage).
 

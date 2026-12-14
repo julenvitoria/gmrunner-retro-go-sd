@@ -19,7 +19,9 @@ console's settings (tools/pack.py does the work):
 
   - every sound effect to IMA ADPCM; the music (Ogg longer than --ogg-max
     seconds) too, at 22050 Hz, when the pack then stays within --max-mb
-    (32 MB by default), else kept as Ogg. ADPCM music needs no Vorbis
+    (32 MB by default); else re-encoded as mono Ogg at 22050 Hz, at the best
+    quality whose estimate fits (libsndfile levels 0.3, 0.5, 0.7; 0.7 if
+    none does), unless that is no smaller than the game's own. ADPCM music needs no Vorbis
     decoder in the console's RAM (~100 KB a track playing: that is what
     lets Spelunky's levels fit) and no CPU to decode, but takes ~11 KB a
     second of music where Ogg takes 1.5-2: Maldita Castilla's 70 minutes
@@ -44,7 +46,8 @@ it may be the player's own. Copy it to /roms/gmr/ with the pack.
 For scripts (a "game prep" step): --json prints one JSON object on stdout
 and sends the report to stderr. Its fields: ok, source, data_file, name,
 bytecode, out, bytes (pack size), data_bytes, images, quantized,
-included_files, included_images, music ("adpcm@22050", "ogg" or "none"),
+included_files, included_images, music ("adpcm@22050", "ogg@22050:0.7",
+"ogg" or "none"),
 music_seconds, music_kept_ogg (sounds left as Ogg), keys_file,
 keys_written, buttons ({"A": "Z", "TIME+A": "A", ...} when suggested),
 warnings (list), error (when ok is false). Exit status: 0 done, 1 failed,
@@ -213,17 +216,26 @@ def choose_music(pack, data, a, log):
         return 0, "none", 0.0
     if a.music_rate != "auto":
         rate = int(a.music_rate)
-        return rate, (f"adpcm@{rate}" if rate else "ogg"), secs
+        return rate, None, (f"adpcm@{rate}" if rate else "ogg"), secs
     if unknown:
-        return 0, "ogg", secs                     # no decoder here: it stays Ogg anyway
+        return 0, None, "ogg", secs               # no decoder here: it stays Ogg anyway
+    budget = a.max_mb * 1e6
+    rest = len(w.d) - ogg_bytes
     adpcm = secs * 22050 / 2 * (1 + 4 / 1024)     # 4 bits a sample, a 4-byte header a block
-    estimate = len(w.d) - ogg_bytes + adpcm
-    if estimate <= a.max_mb * 1e6:
-        log(f"music: {secs / 60:.1f} min -> ADPCM at 22050 Hz, pack about {estimate / 1e6:.1f} MB")
-        return 22050, "adpcm@22050", secs
-    log(f"music: {secs / 60:.1f} min kept as Ogg ({ogg_bytes / 1e6:.1f} MB): as ADPCM the "
-        f"pack would be about {estimate / 1e6:.1f} MB, over --max-mb {a.max_mb:g}")
-    return 0, "ogg", secs
+    if rest + adpcm <= budget:
+        log(f"music: {secs / 60:.1f} min -> ADPCM at 22050 Hz, pack about {(rest + adpcm) / 1e6:.1f} MB")
+        return 22050, None, "adpcm@22050", secs
+    # mono Vorbis at 22050 Hz: kbit/s by libsndfile level (Maldita Castilla)
+    for level, kbps in ((0.3, 72), (0.5, 58), (0.7, 47)):
+        est = rest + secs * kbps * 1000 / 8
+        if est <= budget or level == 0.7:
+            if est >= len(w.d):
+                break                             # no smaller than the Ogg it has
+            log(f"music: {secs / 60:.1f} min re-encoded mono Ogg at 22050 Hz, level {level}: "
+                f"pack about {est / 1e6:.1f} MB (as ADPCM {(rest + adpcm) / 1e6:.1f})")
+            return 0, (22050, level), f"ogg@22050:{level}", secs
+    log(f"music: {secs / 60:.1f} min kept as Ogg ({ogg_bytes / 1e6:.1f} MB)")
+    return 0, None, "ogg", secs
 
 
 # ---------------------------------------------------------------------- keys
@@ -312,15 +324,15 @@ def prepare(a, log):
             include = None
 
         import pack                                   # numpy, Pillow: only now
-        rate, music, music_s = choose_music(pack, data, a, log)
+        rate, music_ogg, music, music_s = choose_music(pack, data, a, log)
 
-        stats = pack.build_pack(data, out, a.ogg_max, rate, include, log=log)
+        stats = pack.build_pack(data, out, a.ogg_max, rate, include, log=log, music_ogg=music_ogg)
         snd = stats["sounds"]
         if snd.get("no_decoder"):
             warnings.append("the soundfile module is missing: Ogg sounds were kept as Ogg, "
                             "each needing a Vorbis decoder in the console's RAM "
                             "(pip install soundfile)")
-        elif snd.get("ogg_kept"):
+        elif snd.get("ogg_kept") and not snd.get("ogg_reencoded"):
             warnings.append(f"{snd['ogg_kept']} sounds kept as Ogg: each "
                             f"plays with a Vorbis decoder in the console's RAM")
         if stats["bytes"] > a.max_mb * 1e6:

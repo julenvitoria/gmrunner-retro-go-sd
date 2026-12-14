@@ -32,6 +32,11 @@ SNDA (replaces AUDO): one entry per AUDO entry.
               With --music-rate HZ the longer ones (the music) are decoded
               too, resampled to HZ: no Vorbis decoder at all, for a larger
               pack (Spelunky at 22050: about 8 MB instead of 7.1).
+              With --music-ogg HZ[:LEVEL] the music stays Vorbis but is
+              re-encoded mono at HZ (temporary files in TMPDIR): Maldita
+              Castilla's, mono 44.1 kHz at 78 kbit/s, is 47 at 22050 Hz
+              and level 0.7 -- 39 MB of music to about 24 -- and half the
+              samples to decode.
 
 References resolved: every instruction that names a variable or a function
 (push/pop of a variable, call) has its operand word's low 24 bits -- in the
@@ -337,10 +342,33 @@ def resample(s, rate, hz):
     return np.clip(np.round(f), -32768, 32767).astype(np.int16), hz
 
 
-def pack_sounds(w, ogg_max=10.0, music_rate=0):
+def ogg_encode(s, rate, level):
+    """mono int16 at rate -> Ogg Vorbis bytes at libsndfile's compression
+    level (0 best .. 1 smallest). Written as float32 a block at a time to a
+    file: libsndfile 1.2.2 crashes encoding int16 with a compression level,
+    and its virtual-file path is no better."""
+    import soundfile
+    import tempfile
+    f = s.astype(np.float32) / 32768
+    fd, path = tempfile.mkstemp(suffix=".ogg")
+    os.close(fd)
+    try:
+        with soundfile.SoundFile(path, "w", rate, 1, format="OGG", subtype="VORBIS",
+                                 compression_level=level) as o:
+            for i in range(0, len(f), 65536):
+                o.write(f[i:i + 65536])
+        with open(path, "rb") as fh:
+            return fh.read()
+    finally:
+        os.remove(path)
+
+
+def pack_sounds(w, ogg_max=10.0, music_rate=0, music_ogg=None):
+    """music_ogg (hz, level): the music re-encoded as mono Ogg at hz, at that
+    compression level, instead of copied (music_rate, ADPCM, wins over it)"""
     entries = []
     stats = {"wav_in": 0, "adpcm": 0, "ogg": 0, "ogg_in": 0, "ogg_adpcm": 0,
-             "ogg_kept": 0, "no_decoder": False}
+             "ogg_kept": 0, "no_decoder": False, "ogg_reencoded": 0, "ogg_reencoded_in": 0}
     for p in w.list("AUDO"):
         n = w.u32(p)
         a = w.d[p + 4:p + 4 + n]
@@ -354,12 +382,21 @@ def pack_sounds(w, ogg_max=10.0, music_rate=0):
             stats["adpcm"] += len(data)
             entries.append(struct.pack("<HHIII", 1, 1, rate, len(s), len(data)) + data)
         elif a[:4] == b"OggS":
-            secs = ogg_seconds(a) if ogg_max > 0 or music_rate else None
+            secs = ogg_seconds(a) if ogg_max > 0 or music_rate or music_ogg else None
             music = secs is not None and secs > ogg_max
-            pcm = ogg_pcm(a) if secs is not None and (not music or music_rate) else None
-            if (ogg_max > 0 or music_rate) and secs is None:
+            pcm = ogg_pcm(a) if secs is not None and (not music or music_rate or music_ogg) else None
+            if (ogg_max > 0 or music_rate or music_ogg) and secs is None:
                 stats["no_decoder"] = True
-            if pcm:
+            if pcm and music and not music_rate:          # music_ogg: smaller Ogg
+                rate, s = pcm
+                s, rate = resample(s, rate, music_ogg[0])
+                data = ogg_encode(s, rate, music_ogg[1])
+                stats["ogg_reencoded"] += 1
+                stats["ogg_reencoded_in"] += n
+                stats["ogg"] += len(data)
+                stats["ogg_kept"] += 1
+                entries.append(struct.pack("<HHIII", 2, 0, 0, 0, len(data)) + data)
+            elif pcm:
                 rate, s = pcm
                 if music:
                     s, rate = resample(s, rate, music_rate)
@@ -385,14 +422,15 @@ def pack_sounds(w, ogg_max=10.0, music_rate=0):
 # -------------------------------------------------------------------- main
 
 
-def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log=print):
+def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log=print,
+               music_ogg=None):
     """data_win -> the pack at out_path; returns what went into it (a dict,
     for tools/gmr_prep.py). log takes each line of the report."""
     t0 = time.time()
     w = DataWin(data_win)
     img, nimg, nquant = pack_images(w)
     t1 = time.time()
-    snd, sstats = pack_sounds(w, ogg_max, music_rate)
+    snd, sstats = pack_sounds(w, ogg_max, music_rate, music_ogg)
     t2 = time.time()
     # every chunk in its original order; TXTR -> IMG8, AUDO -> SNDA. Pointers
     # in the copied chunks are ABSOLUTE file offsets, so a chunk may only be
@@ -436,6 +474,9 @@ def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log
         f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg decoded {sstats['ogg_in'] / 1e6:.2f} MB -> "
         f"ADPCM {sstats['ogg_adpcm'] / 1e6:.2f} MB; Ogg {sstats['ogg'] / 1e6:.2f} MB "
         f"({sstats['ogg_kept']} sounds) copied in {t2 - t1:.0f} s")
+    if sstats["ogg_reencoded"]:
+        log(f"music: {sstats['ogg_reencoded']} Ogg {sstats['ogg_reencoded_in'] / 1e6:.2f} MB "
+            f"re-encoded mono at {music_ogg[0]} Hz, level {music_ogg[1]:g}")
     if sstats["no_decoder"]:
         log("soundfile is not installed: Ogg effects kept as Ogg "
             "(each holds a Vorbis decoder in RAM while it plays)")
@@ -457,13 +498,21 @@ def main():
                    help="decode the longer Ogg sounds (music) too, to IMA ADPCM "
                         "at HZ (22050 suits the console's speaker); default: "
                         "kept as Ogg")
+    p.add_argument("--music-ogg", metavar="HZ[:LEVEL]",
+                   help="re-encode the longer Ogg sounds (music) as mono Ogg at HZ, "
+                        "at libsndfile compression LEVEL 0 (best) .. 1 (smallest), "
+                        "default 0.7: a smaller pack, still Vorbis")
     p.add_argument("--include", metavar="DIR",
                    help="the game's included files (the data.win's directory "
                         "less the data.win itself and any executable) to carry "
                         "in an INCL chunk")
     a = p.parse_args()
+    mo = None
+    if a.music_ogg:
+        hz, _, lv = a.music_ogg.partition(":")
+        mo = (int(hz), float(lv) if lv else 0.7)
     try:
-        build_pack(a.data_win, a.out, a.ogg_max, a.music_rate, a.include)
+        build_pack(a.data_win, a.out, a.ogg_max, a.music_rate, a.include, music_ogg=mo)
     except ValueError as e:
         sys.exit(str(e))
 
