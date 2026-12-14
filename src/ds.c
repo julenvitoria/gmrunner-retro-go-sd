@@ -1,5 +1,5 @@
-/* Data structures, JSON and text files: ds_map, a minimal ds_list,
-   json_decode/json_encode and file_text_*.
+/* Data structures, JSON and text files: ds_map, ds_list, ds_stack,
+   ds_queue, ds_grid, json_decode/json_encode and file_text_*.
 
    ds_map keeps its pairs in insertion order (find_first/find_next walk
    that order; GameMaker's own order is its hash table's and no game may
@@ -17,6 +17,7 @@
    ini file on close when it changed -- go to the save directory, or are
    dropped when there is none. Text files are read whole on open. */
 #include "gm.h"
+#include <math.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,8 +32,6 @@ typedef struct { bool used; int n, cap; Value *v; } List;
 
 static Map *maps;
 static int nmaps;
-static List *lists;
-static int nlists;
 
 static uint32_t key_hash(Value k)
 {
@@ -106,26 +105,43 @@ static void map_clear(Map *m)
     m->n = 0;
 }
 
-static List *list_get(Value id)
+/* lists, stacks and queues are each numbered on their own, from 0, as in
+   GameMaker: a stack and a list may both be 0. All three are a List. */
+enum { P_LIST, P_STACK, P_QUEUE };
+static List *pool[3];
+static int npool[3];
+
+static List *pool_get(int kind, Value id)
 {
     int l = (int)v_num(id);
-    return l >= 0 && l < nlists && lists[l].used ? &lists[l] : NULL;
+    return l >= 0 && l < npool[kind] && pool[kind][l].used ? &pool[kind][l] : NULL;
 }
 
-static int list_new(void)
+static int pool_new(int kind)
 {
     int l = 0;
-    while (l < nlists && lists[l].used) l++;
-    if (l == nlists) {
-        List *nl = realloc(lists, sizeof(List) * (size_t)(nlists + 8));
+    while (l < npool[kind] && pool[kind][l].used) l++;
+    if (l == npool[kind]) {
+        List *nl = realloc(pool[kind], sizeof(List) * (size_t)(npool[kind] + 8));
         if (!nl) return -1;
-        lists = nl;
-        memset(lists + nlists, 0, sizeof(List) * 8);
-        nlists += 8;
+        pool[kind] = nl;
+        memset(nl + npool[kind], 0, sizeof(List) * 8);
+        npool[kind] += 8;
     }
-    lists[l] = (List){ .used = true };
+    pool[kind][l] = (List){ .used = true };
     return l;
 }
+
+static void pool_free(List *l)
+{
+    if (!l) return;
+    for (int i = 0; i < l->n; i++) v_dec(l->v[i]);
+    free(l->v);
+    *l = (List){0};
+}
+
+static List *list_get(Value id) { return pool_get(P_LIST, id); }
+static int list_new(void) { return pool_new(P_LIST); }
 
 static void list_add(List *l, Value v)
 {
@@ -227,7 +243,7 @@ static Value js_array(Json *j, int depth)
         if (*j->p == ']') { j->p++; break; }
         if (*j->p == ',') { j->p++; continue; }
         Value v = js_value(j, depth + 1);
-        if (id >= 0) list_add(&lists[id], v); else v_dec(v);
+        if (id >= 0) list_add(&pool[P_LIST][id], v); else v_dec(v);
     }
     return v_real(id);
 }
@@ -564,17 +580,7 @@ FN(ds_map_find_next)
 }
 
 FN(ds_list_create) { UNUSED; return v_real(list_new()); }
-FN(ds_list_destroy)
-{
-    UNUSED;
-    List *l = list_get(A(0));
-    if (l) {
-        for (int i = 0; i < l->n; i++) v_dec(l->v[i]);
-        free(l->v);
-        *l = (List){0};
-    }
-    return v_real(0);
-}
+FN(ds_list_destroy) { UNUSED; pool_free(list_get(A(0))); return v_real(0); }
 FN(ds_list_size) { UNUSED; List *l = list_get(A(0)); return v_real(l ? l->n : 0); }
 FN(ds_list_add)
 {
@@ -591,6 +597,276 @@ FN(ds_list_find_value)
     if (!l || i < 0 || i >= l->n) return v_undef();
     v_inc(l->v[i]);
     return l->v[i];
+}
+
+/* the same value: strings by their bytes, anything else as a number */
+static bool same_val(Value a, Value b)
+{
+    if (vt(a) == V_STR || vt(b) == V_STR)
+        return vt(a) == V_STR && vt(b) == V_STR && vs(a)->len == vs(b)->len &&
+               !memcmp(vs(a)->s, vs(b)->s, (size_t)vs(a)->len);
+    return v_num(a) == v_num(b);
+}
+FN(ds_list_clear)
+{
+    UNUSED;
+    List *l = list_get(A(0));
+    if (l) { for (int i = 0; i < l->n; i++) v_dec(l->v[i]); l->n = 0; }
+    return v_real(0);
+}
+FN(ds_list_empty) { UNUSED; List *l = list_get(A(0)); return v_real(!l || l->n == 0); }
+FN(ds_list_find_index)
+{
+    UNUSED;
+    List *l = list_get(A(0));
+    for (int i = 0; l && i < l->n; i++) if (same_val(l->v[i], A(1))) return v_real(i);
+    return v_real(-1);
+}
+/* ds_list_replace(id, pos, val) changes an existing entry; ds_list_set
+   (the [| ] accessor) grows the list with zeros up to it */
+FN(ds_list_replace)
+{
+    UNUSED;
+    List *l = list_get(A(0));
+    int i = (int)N(1);
+    if (!l || i < 0 || i >= l->n || argc < 3) return v_real(0);
+    v_inc(argv[2]);
+    v_dec(l->v[i]);
+    l->v[i] = argv[2];
+    return v_real(0);
+}
+FN(ds_list_set)
+{
+    UNUSED;
+    List *l = list_get(A(0));
+    int i = (int)N(1);
+    if (!l || i < 0 || argc < 3) return v_real(0);
+    while (l->n <= i) { int n = l->n; list_add(l, v_real(0)); if (l->n == n) return v_real(0); }
+    v_inc(argv[2]);
+    v_dec(l->v[i]);
+    l->v[i] = argv[2];
+    return v_real(0);
+}
+FN(ds_list_delete)
+{
+    UNUSED;
+    List *l = list_get(A(0));
+    int i = (int)N(1);
+    if (!l || i < 0 || i >= l->n) return v_real(0);
+    v_dec(l->v[i]);
+    memmove(&l->v[i], &l->v[i + 1], sizeof(Value) * (size_t)(l->n - i - 1));
+    l->n--;
+    return v_real(0);
+}
+FN(ds_list_insert)
+{
+    UNUSED;
+    List *l = list_get(A(0));
+    int i = (int)N(1);
+    if (!l || i < 0 || i > l->n || argc < 3) return v_real(0);
+    int n = l->n;
+    v_inc(argv[2]);
+    list_add(l, argv[2]);
+    if (l->n == n) return v_real(0);
+    memmove(&l->v[i + 1], &l->v[i], sizeof(Value) * (size_t)(n - i));
+    l->v[i] = argv[2];
+    return v_real(0);
+}
+FN(ds_list_shuffle)
+{
+    UNUSED;
+    List *l = list_get(A(0));
+    for (int i = l ? l->n - 1 : 0; i > 0; i--) {
+        int j = (int)gm_random(i + 1);
+        if (j > i) j = i;
+        Value t = l->v[i]; l->v[i] = l->v[j]; l->v[j] = t;
+    }
+    return v_real(0);
+}
+/* ds_list_write: the save format is the runner's own, not GameMaker's
+   hex dump -- nothing reads it back but ds_list_read here, and no game
+   tried has needed that */
+FN(ds_list_write) { UNUSED; return v_str(""); }
+
+FN(minus_one_ds) { UNUSED; return v_real(-1); }
+
+/* stacks (last in, first out) and queues (first in, first out) */
+FN(ds_stack_create) { UNUSED; return v_real(pool_new(P_STACK)); }
+FN(ds_queue_create) { UNUSED; return v_real(pool_new(P_QUEUE)); }
+FN(ds_stack_destroy) { UNUSED; pool_free(pool_get(P_STACK, A(0))); return v_real(0); }
+FN(ds_queue_destroy) { UNUSED; pool_free(pool_get(P_QUEUE, A(0))); return v_real(0); }
+static Value pool_clear(int kind, Value id)
+{
+    List *l = pool_get(kind, id);
+    if (l) { for (int i = 0; i < l->n; i++) v_dec(l->v[i]); l->n = 0; }
+    return v_real(0);
+}
+FN(ds_stack_clear) { UNUSED; return pool_clear(P_STACK, A(0)); }
+FN(ds_queue_clear) { UNUSED; return pool_clear(P_QUEUE, A(0)); }
+FN(ds_stack_size) { UNUSED; List *l = pool_get(P_STACK, A(0)); return v_real(l ? l->n : 0); }
+FN(ds_queue_size) { UNUSED; List *l = pool_get(P_QUEUE, A(0)); return v_real(l ? l->n : 0); }
+FN(ds_stack_empty) { UNUSED; List *l = pool_get(P_STACK, A(0)); return v_real(!l || l->n == 0); }
+FN(ds_queue_empty) { UNUSED; List *l = pool_get(P_QUEUE, A(0)); return v_real(!l || l->n == 0); }
+FN(ds_stack_push)
+{
+    UNUSED;
+    List *l = pool_get(P_STACK, A(0));
+    for (int k = 1; l && k < argc; k++) { v_inc(argv[k]); list_add(l, argv[k]); }
+    return v_real(0);
+}
+FN(ds_queue_enqueue)
+{
+    UNUSED;
+    List *l = pool_get(P_QUEUE, A(0));
+    for (int k = 1; l && k < argc; k++) { v_inc(argv[k]); list_add(l, argv[k]); }
+    return v_real(0);
+}
+FN(ds_stack_pop)
+{
+    UNUSED;
+    List *l = pool_get(P_STACK, A(0));
+    if (!l || l->n == 0) return v_undef();
+    return l->v[--l->n];                          /* the stack's reference, handed over */
+}
+FN(ds_stack_top)
+{
+    UNUSED;
+    List *l = pool_get(P_STACK, A(0));
+    if (!l || l->n == 0) return v_undef();
+    v_inc(l->v[l->n - 1]);
+    return l->v[l->n - 1];
+}
+FN(ds_queue_dequeue)
+{
+    UNUSED;
+    List *l = pool_get(P_QUEUE, A(0));
+    if (!l || l->n == 0) return v_undef();
+    Value v = l->v[0];
+    memmove(&l->v[0], &l->v[1], sizeof(Value) * (size_t)(l->n - 1));
+    l->n--;
+    return v;
+}
+FN(ds_queue_head)
+{
+    UNUSED;
+    List *l = pool_get(P_QUEUE, A(0));
+    if (!l || l->n == 0) return v_undef();
+    v_inc(l->v[0]);
+    return l->v[0];
+}
+FN(ds_queue_tail)
+{
+    UNUSED;
+    List *l = pool_get(P_QUEUE, A(0));
+    if (!l || l->n == 0) return v_undef();
+    v_inc(l->v[l->n - 1]);
+    return l->v[l->n - 1];
+}
+
+/* grids: w x h values, column-major as GameMaker indexes them (x, y) */
+typedef struct { bool used; int w, h; Value *v; } Grid;
+static Grid *grids;
+static int ngrids;
+static Grid *grid_get(Value id)
+{
+    int k = (int)v_num(id);
+    return k >= 0 && k < ngrids && grids[k].used ? &grids[k] : NULL;
+}
+static Value *grid_cell(Value id, Value x, Value y)
+{
+    Grid *g = grid_get(id);
+    int i = (int)v_num(x), j = (int)v_num(y);
+    return g && i >= 0 && j >= 0 && i < g->w && j < g->h ? &g->v[(size_t)j * g->w + i] : NULL;
+}
+FN(ds_grid_create)
+{
+    UNUSED;
+    int w = (int)N(0), h = (int)N(1), k = 0;
+    if (w < 0 || h < 0 || (long)w * h > 1 << 20) return v_real(-1);
+    while (k < ngrids && grids[k].used) k++;
+    if (k == ngrids) {
+        Grid *ng = realloc(grids, sizeof(Grid) * (size_t)(ngrids + 4));
+        if (!ng) return v_real(-1);
+        grids = ng;
+        memset(grids + ngrids, 0, sizeof(Grid) * 4);
+        ngrids += 4;
+    }
+    Value *v = calloc((size_t)w * h + 1, sizeof(Value));
+    if (!v) return v_real(-1);
+    for (long n = 0; n < (long)w * h; n++) v[n] = v_real(0);
+    grids[k] = (Grid){ true, w, h, v };
+    return v_real(k);
+}
+static void grid_free(Grid *g)
+{
+    for (long n = 0; n < (long)g->w * g->h; n++) v_dec(g->v[n]);
+    free(g->v);
+    *g = (Grid){0};
+}
+FN(ds_grid_destroy) { UNUSED; Grid *g = grid_get(A(0)); if (g) grid_free(g); return v_real(0); }
+FN(ds_grid_width) { UNUSED; Grid *g = grid_get(A(0)); return v_real(g ? g->w : 0); }
+FN(ds_grid_height) { UNUSED; Grid *g = grid_get(A(0)); return v_real(g ? g->h : 0); }
+FN(ds_grid_get)
+{
+    UNUSED;
+    Value *c = grid_cell(A(0), A(1), A(2));
+    if (!c) return v_undef();
+    v_inc(*c);
+    return *c;
+}
+FN(ds_grid_set)
+{
+    UNUSED;
+    Value *c = grid_cell(A(0), A(1), A(2));
+    if (c && argc > 3) { v_inc(argv[3]); v_dec(*c); *c = argv[3]; }
+    return v_real(0);
+}
+FN(ds_grid_add)
+{
+    UNUSED;
+    Value *c = grid_cell(A(0), A(1), A(2));
+    if (c && vt(*c) != V_STR) *c = v_real(v_num(*c) + N(3));
+    return v_real(0);
+}
+FN(ds_grid_clear)
+{
+    UNUSED;
+    Grid *g = grid_get(A(0));
+    for (long n = 0; g && n < (long)g->w * g->h; n++) { v_inc(A(1)); v_dec(g->v[n]); g->v[n] = A(1); }
+    return v_real(0);
+}
+FN(ds_grid_set_region)
+{
+    UNUSED;
+    Grid *g = grid_get(A(0));
+    if (!g) return v_real(0);
+    int x1 = (int)fmin(N(1), N(3)), x2 = (int)fmax(N(1), N(3));
+    int y1 = (int)fmin(N(2), N(4)), y2 = (int)fmax(N(2), N(4));
+    for (int j = y1 < 0 ? 0 : y1; j <= y2 && j < g->h; j++)
+        for (int i = x1 < 0 ? 0 : x1; i <= x2 && i < g->w; i++) {
+            Value *c = &g->v[(size_t)j * g->w + i];
+            v_inc(A(5)); v_dec(*c); *c = A(5);
+        }
+    return v_real(0);
+}
+FN(ds_grid_resize)
+{
+    UNUSED;
+    Grid *g = grid_get(A(0));
+    int w = (int)N(1), h = (int)N(2);
+    if (!g || w < 0 || h < 0 || (long)w * h > 1 << 20) return v_real(0);
+    Value *v = calloc((size_t)w * h + 1, sizeof(Value));
+    if (!v) return v_real(0);
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) {
+            Value *o = i < g->w && j < g->h ? &g->v[(size_t)j * g->w + i] : NULL;
+            v[(size_t)j * w + i] = o ? *o : v_real(0);
+            if (o) *o = v_real(0);
+        }
+    for (long n = 0; n < (long)g->w * g->h; n++) v_dec(g->v[n]);
+    free(g->v);
+    g->v = v; g->w = w; g->h = h;
+    return v_real(0);
 }
 
 FN(json_decode)
@@ -754,7 +1030,18 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(ds_map_find_value), E(ds_map_add), E(ds_map_replace), E(ds_map_delete),
     E(ds_map_find_first), E(ds_map_find_next), { "ds_map_set", f_ds_map_replace },
     E(ds_list_create), E(ds_list_destroy), E(ds_list_size), E(ds_list_add),
-    E(ds_list_find_value), E(json_decode), E(json_encode),
+    E(ds_list_find_value), E(ds_list_clear), E(ds_list_empty), E(ds_list_find_index),
+    E(ds_list_replace), E(ds_list_set), E(ds_list_delete), E(ds_list_insert),
+    E(ds_list_shuffle), E(ds_list_write),
+    E(ds_stack_create), E(ds_stack_destroy), E(ds_stack_clear), E(ds_stack_size),
+    E(ds_stack_empty), E(ds_stack_push), E(ds_stack_pop), E(ds_stack_top),
+    E(ds_queue_create), E(ds_queue_destroy), E(ds_queue_clear), E(ds_queue_size),
+    E(ds_queue_empty), E(ds_queue_enqueue), E(ds_queue_dequeue), E(ds_queue_head),
+    E(ds_queue_tail),
+    E(ds_grid_create), E(ds_grid_destroy), E(ds_grid_width), E(ds_grid_height), E(ds_grid_get),
+    E(ds_grid_set), E(ds_grid_add), E(ds_grid_clear), E(ds_grid_set_region), E(ds_grid_resize),
+    { "ds_map_secure_save", f_ds_list_write }, { "ds_map_secure_load", f_minus_one_ds },
+    E(json_decode), E(json_encode),
     E(file_exists), E(file_text_open_read), E(file_text_open_write), E(file_text_close),
     E(file_text_eof), E(file_text_read_string), E(file_text_read_real), E(file_text_readln),
     E(file_delete), E(file_text_open_append), E(file_text_write_string),

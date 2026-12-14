@@ -135,6 +135,12 @@ START+LEFT = SHIFT, LEFT     # up to 3 keys at once: run
 | *Spelunky Classic HD* (the community Android build) | Fine, at 30 fps |
 | *Super Crate Box* (Vlambeer) | Fine, at 50 fps; the logo intro runs at about 30 |
 
+Tested on the PC only, not yet on the console: *Gaurodan* (Locomalito),
+*Hyper Princess Pitch*, *Smoothie Galaxy*, *Tempus Locus*, *Jimmy's Lost
+Fruits Journey*, *Biomass: Growth*, *Jester's Helper*, *Plague*, *Squeek the
+Meek*, *Not Very Pro Wrestling* and *Reverse Bros*. All of them reach their
+game.
+
 ## More
 
 - [docs/development.md](docs/development.md): building the core, CI and

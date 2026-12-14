@@ -159,6 +159,49 @@ from them at run time are RGBA pages of their own; sprites rotate; font
 assets from the FONT chunk draw as well as sprite fonts; additive and
 subtractive blending.
 
+## The second round: 23 games from PortMaster
+
+PortMaster's ready-to-run ports carry their games' data, and 95 of them are
+GameMaker games: 72 are GameMaker Studio 2 (bytecode 17, refused) and 23
+Studio 1.x. All 23 convert with `gmr_prep.py`; on the PC runner, scripted
+with generic keys, 20 run their 1,800 frames and 3 (Choky Suppression,
+Pentasma, Rolling Bird) hang. Eleven fit the console's panel as they are
+(160x144 to 320x240): Gaurodan, Hyper Princess Pitch, Smoothie Galaxy,
+Tempus Locus, Jimmy's Lost Fruits Journey, Biomass: Growth, Jester's
+Helper, Plague, Squeek the Meek, Not Very Pro Wrestling and Reverse Bros;
+all eleven reach their game.
+
+What they needed:
+
+- about 250 engine functions: math (`clamp`, `lerp`, `irandom_range`...),
+  strings (`string_replace_all`, `string_format`, `ord`/`chr`...),
+  `array_create`, sprite/sound/room queries, text with colour, scale and
+  wrapping, lines, points, triangles, health bars, sprite and surface
+  parts, tile layers shown and hidden, `ds_stack`, `ds_queue`, `ds_grid`
+  and the rest of `ds_list`, `position_meeting`, `collision_circle`,
+  `alarm_set`, paths made at run time, `mp_grid`; stubs for shaders (they
+  report compiled, and drawing goes on without them), audio groups,
+  emitters, the network, the mouse, 3D and the old high-score table;
+- GML spells colour both ways: `builtin_fn` tries `color` for `colour`;
+- particle systems (`src/part.c`): types, emitters, streams and bursts,
+  updated after End Step and drawn among the instances at their depth;
+  built-in shapes drawn as what they roughly are (no shape textures);
+- `vk_anykey` and `vk_nokey` in `keyboard_check`, `_pressed` and
+  `_released` (Plague and Squeek wait for any key released);
+- alarms as GameMaker 1.x counts them: one fires as it reaches 0 and reads 0
+  for the rest of that frame, -1 a step later; set to 0 by hand it never
+  fires (NVPW's logo waits for `alarm[0] == 0` in its Step);
+- the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
+  the destination darkened by the source, not the source taken from it
+  (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and
+  `draw_set_blend_mode_ext` any pair instead of normal;
+- `draw_sprite_tiled_ext` with its scale, colour and alpha (Gaurodan lays a
+  noise texture over the screen at alpha 0.04: drawn opaque, it buried
+  the picture).
+
+Maldita Castilla, Spelunky and Super Crate Box give the same logs, frames
+and sound, sample for sample, as before all of it.
+
 Not yet: real-time audio and video output (the PC build is headless),
 gamepads, precise fidelity of event ordering and of collision edge cases.
 The PC's timings are not the console's: those are in
@@ -371,8 +414,9 @@ to plan for.
 | `vm.c` | values (refcounted strings, 2-D arrays) and the interpreter |
 | `inst.c` | instances, events with inheritance, motion, paths, collisions (per-pixel masks, a grid for the queries), views, rooms, the frame loop |
 | `builtins.c` | built-in variables and functions |
-| `ds.c` | `ds_map`, a minimal `ds_list`, `json_decode`/`json_encode`; the game's files: text files, ini files, the save directory, the pack's included files |
+| `ds.c` | `ds_map`, `ds_list`, `ds_stack`, `ds_queue`, `ds_grid`, `json_decode`/`json_encode`; the game's files: text files, ini files, the save directory, the pack's included files |
 | `draw.c` | software renderer (scale, mirror, rotation, alpha, tint, additive blending; tiled backgrounds; surfaces; font assets and sprite fonts) |
+| `part.c` | particle systems, types and emitters |
 | `audio.c` | the mixer: 32 voices, WAV and streamed Ogg Vorbis, resampled to the output rate |
 | `vorbis.c` | stb_vorbis compiled on its own (its one-letter macros must not reach the rest) |
 | `main.c` | headless CLI |

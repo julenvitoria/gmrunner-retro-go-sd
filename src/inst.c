@@ -918,6 +918,7 @@ static void load_room(int room, bool first)
     R->ntiles = rm->ntiles;
     R->tiles = malloc((rm->ntiles ? rm->ntiles : 1) * sizeof(RoomTile));
     for (int k = 0; k < rm->ntiles; k++) room_tile(g, rm, k, &R->tiles[k]);
+    R->ntile_hidden = 0;
 
     /* placed instances: all created first, then each Create in list order,
        then the instance's own creation code */
@@ -1279,11 +1280,14 @@ static void draw_instances(void)
             RoomTile *t = tl[b]; tl[b] = tl[b - 1]; tl[b - 1] = t;
         }
     int ti = 0;
+    part_draw_begin();
     for (int k = 0; k <= m; k++) {
         int d = k < m ? l[k]->depth : -0x7FFFFFFF;
+        part_draw_until(d);
         while (ti < nt && tl[ti]->depth >= d) {
             RoomTile *t = tl[ti++];
             if (t->bg < 0 || t->bg >= R->g->nbgs || !R->g->bgs[t->bg].tpag) continue;
+            if (R->ntile_hidden && tile_depth_hidden(t->depth)) continue;
             draw_part(R->g->bgs[t->bg].tpag, t->sx, t->sy, t->w, t->h, t->x, t->y,
                       t->scx, t->scy, t->color & 0xFFFFFF,
                       ((t->color >> 24) & 0xFF) / 255.0);
@@ -1357,11 +1361,16 @@ static void ev_alarms(Inst *i)
 {
     if (!i->ext) return;
     for (int a = 0; a < NALARM && !i->dead; a++) {
+        /* GameMaker 1.x: an alarm fires as it counts down to 0 and reads 0
+           for the rest of that frame (NVPW's logo waits for alarm[0] == 0
+           in its Step); a step later it is -1. One set to 0 by hand never
+           fires. */
         double *al = i->ext->alarm;
         if (al[a] < 0) continue;
+        if (al[a] == 0) { al[a] = -1; continue; }
         al[a] -= 1;
         if (al[a] <= 0) {
-            al[a] = -1;
+            al[a] = 0;
             event_perform(i, i, EV_ALARM, a);
         }
     }
@@ -1392,6 +1401,7 @@ void runtime_frame(void)
     each(collisions);
     each(ev_end);
     each(animate);
+    part_update_all();
     for (int k = 0; k < BGS; k++) {
         R->bg[k].x += R->bg[k].hspeed;
         R->bg[k].y += R->bg[k].vspeed;
@@ -1452,6 +1462,12 @@ int runtime_init(Game *g)
     if (g->max_inst_id >= R->next_id) R->next_id = g->max_inst_id + 1;
     load_room(0, true);
     return 0;
+}
+
+bool tile_depth_hidden(int depth)
+{
+    for (int k = 0; k < R->ntile_hidden; k++) if (R->tile_hidden[k] == depth) return true;
+    return false;
 }
 
 double gm_random(double n)

@@ -137,6 +137,11 @@ START+LEFT = SHIFT, LEFT     # hasta 3 teclas a la vez: correr
 | *Spelunky Classic HD* (versión Android de la comunidad) | Bien, a 30 fps |
 | *Super Crate Box* (Vlambeer) | Bien, a 50 fps; la intro del logo va a unos 30 |
 
+Probados solo en el PC, pendientes de la consola: *Gaurodan* (Locomalito),
+*Hyper Princess Pitch*, *Smoothie Galaxy*, *Tempus Locus*, *Jimmy's Lost
+Fruits Journey*, *Biomass: Growth*, *Jester's Helper*, *Plague*, *Squeek the
+Meek*, *Not Very Pro Wrestling* y *Reverse Bros*. Todos llegan a jugarse.
+
 ## Más
 
 - [docs/desarrollo.md](docs/desarrollo.md): compilar el núcleo, CI y

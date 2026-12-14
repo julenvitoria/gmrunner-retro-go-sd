@@ -212,6 +212,7 @@ typedef struct Path {
     int smooth, closed, precision, n;
     PathPt *pt;
     double length;
+    int cap;                         /* > 0: a path made at run time, pt on the heap */
 } Path;
 
 typedef struct Code {
@@ -432,6 +433,9 @@ typedef struct Runtime {
     char ini_path[256];
     /* framebuffer of the first view's size, RGBA */
     int fb_w, fb_h;
+    int tile_hidden[8], ntile_hidden;     /* tile_layer_hide's depths, this room */
+    bool action_relative;                /* action_set_relative */
+    uint8_t bm_src, bm_dst;              /* blend_mode 5: the factors, bm_zero 1 .. bm_src_alpha_sat 11 */
     uint32_t *fb;
     uint32_t **pages; int *page_w, *page_h;
     uint64_t rng;
@@ -601,6 +605,10 @@ static inline const char *game_string(const Game *g, uint32_t k)
 const uint8_t *game_incl(const Game *g, const char *rel, int *kind, uint32_t *size);
 uint32_t *draw_load_image(const char *path, int *w, int *h);  /* RGBA, NULL if not */
 BuiltinFn builtin_fn(const char *name);
+BuiltinFn part_fn(const char *name);           /* part.c */
+void  part_update_all(void);
+void  part_draw_begin(void);
+void  part_draw_until(int depth);
 void  unimplemented(const char *what);
 
 /* drawing */
@@ -613,6 +621,11 @@ void  draw_part(const Tpag *t, int sx, int sy, int sw, int sh, double x,
 void  draw_background(int bg, double x, double y, bool htile, bool vtile,
                       double alpha);
 void  draw_text(double x, double y, const char *s);
+void  draw_text_scaled(double x, double y, const char *s, double xs, double ys);
+void  draw_text_wrap(double x, double y, const char *s, double sep, double w, double xs, double ys);
+void  draw_line(double x1, double y1, double x2, double y2, uint32_t c, double alpha);
+void  draw_triangle(double x1, double y1, double x2, double y2, double x3, double y3,
+                    bool outline, uint32_t c, double alpha);
 void  text_size(const char *s, int *w, int *h);
 void  draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, double py,
                     double x, double y, double xs, double ys, double angle,
@@ -641,6 +654,7 @@ int   fb_write_png(const char *path);
 extern double draw_ox, draw_oy;      /* room -> framebuffer offset */
 
 double gm_random(double n);
+bool  tile_depth_hidden(int depth);
 
 /* audio (audio.c) */
 void  audio_init(void);

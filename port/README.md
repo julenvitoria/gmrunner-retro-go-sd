@@ -19,13 +19,17 @@ and, for the details, [docs/engine.md](../docs/engine.md).
 - **The pack** is cached by the firmware from the SD card into the QSPI flash
   (`odroid_overlay_cache_file_in_flash`) and read in place, as the PC build
   reads a mapped file: nothing of the game is copied to RAM.
-- **Memory.** The core's code (~145 KB at `-O2`) and BSS (~26 KB) are linked
-  into RAM_EMU (724 KB); the rest, ~550 KB, is the runner's heap, with the
-  core's DTCM (~100 KB, no wait states) and part of the firmware's AHB heap
-  (all but 24 KB, ~60 KB) added: ~715 KB. The firmware's own `malloc` alone
-  (AHB, ~56 KB) is far too small and the RAM_EMU pool cannot free, so the
-  core brings TLSF. In a level: Spelunky 616 KB at most (its music converted),
-  Maldita Castilla 342 KB, both with the off-screen frame.
+- **Memory.** The core's code (~208 KB) and BSS (~41 KB) are linked into
+  RAM_EMU (724 KB); the rest is the runner's heap, with the core's DTCM and
+  part of the firmware's AHB heap added (capped at 96 and 44 KB, for save
+  states): 612 KB in all (`gmr_heap_size`). The firmware's own `malloc`
+  alone (AHB, ~56 KB) is far too small and the RAM_EMU pool cannot free, so
+  the core brings TLSF. Most of the code is `-O2`; what a game calls a few
+  times a frame at most -- the data structures, the particles and the
+  second round of engine functions -- is `-Os` (at `-O2` they took ~45 KB
+  more of the heap), and the blend factor modes are out of line (inlined,
+  they made `plot()` and `draw_rect()` 15 KB). Spelunky: 438 KB at most
+  under gwemu, nothing refused.
 - **Screen.** The LCD's buffers are strongly-ordered memory (the firmware's
   MPU: no cache, no write buffer, every access waits for the bus), so the
   runner draws its frame into an off-screen buffer in cached RAM, copied

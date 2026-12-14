@@ -24,6 +24,7 @@ gmr_libc.c \
 ../src/audio.c \
 ../src/vorbis.c \
 ../src/ds.c \
+../src/part.c \
 ../src/fmt.c \
 ../src/keymap.c
 
@@ -76,3 +77,7 @@ all: pack
 
 clean::
 	$(V)rm -f $(PACKED_BIN)
+
+# Data structures and particles are called a few times a frame at most:
+# size over speed (they would take ~25 KB more of the heap's RAM at -O2).
+$(BUILD_DIR)/ds.o $(BUILD_DIR)/part.o: OPT := -Os

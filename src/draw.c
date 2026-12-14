@@ -156,6 +156,44 @@ void draw_clear(uint32_t bgr)
 
 /* blend into an RGB565 pixel: the RGBA arithmetic on the pixel's channels
    widened to 8 bits */
+/* a blend factor (bm_zero 1 .. bm_src_alpha_sat 11) for one channel, 0-255 */
+static inline int bm_factor(int f, int s, int d, int sa, int da)
+{
+    switch (f) {
+    case 2: return 255;
+    case 3: return s;
+    case 4: return 255 - s;
+    case 5: return sa;
+    case 6: return 255 - sa;
+    case 7: return da;
+    case 8: return 255 - da;
+    case 9: return d;
+    case 10: return 255 - d;
+    case 11: return sa < 255 - da ? sa : 255 - da;
+    default: return 0;
+    }
+}
+/* blend mode 5: src * F_src + dst * F_dst, the factors R->bm_src / bm_dst.
+   GameMaker 1.x's bm_subtract is (bm_zero, bm_inv_src_colour) -- the
+   destination darkened by the source, not the source taken from it -- and
+   bm_max (bm_src_alpha, bm_inv_src_colour) */
+static __attribute__((noinline)) int bm_mix(int s, int d, int sa, int da)
+{
+    int v = (s * bm_factor(R->bm_src, s, d, sa, da) + d * bm_factor(R->bm_dst, s, d, sa, da)) / 255;
+    return v > 255 ? 255 : v;
+}
+/* the factor modes out of line: rare, and inlined they made plot() and
+   draw_rect() several KB each */
+static __attribute__((noinline)) void mix_ext(int *dr, int *dg, int *db, int *da,
+                                              int r, int g, int b, int a)
+{
+    int na = bm_mix(a, *da, a, *da);
+    *dr = bm_mix(r, *dr, a, *da); *dg = bm_mix(g, *dg, a, *da); *db = bm_mix(b, *db, a, *da);
+    *da = na;
+}
+
+/* blend into an RGB565 pixel: the RGBA arithmetic on the pixel's channels
+   widened to 8 bits */
 static inline void blend16(uint16_t *d, int r, int g, int b, int a, int mode)
 {
     if (mode == 0 && a >= 255) { *d = to565(r, g, b); return; }
@@ -167,11 +205,9 @@ static inline void blend16(uint16_t *d, int r, int g, int b, int a, int mode)
         if (dr > 255) dr = 255;
         if (dg > 255) dg = 255;
         if (db > 255) db = 255;
-    } else if (mode == 3) {
-        dr -= r * a / 255; dg -= g * a / 255; db -= b * a / 255;
-        if (dr < 0) dr = 0;
-        if (dg < 0) dg = 0;
-        if (db < 0) db = 0;
+    } else if (mode == 5) {
+        int da = 255;
+        mix_ext(&dr, &dg, &db, &da, r, g, b, a);
     } else {
         dr += (r - dr) * a / 255;
         dg += (g - dg) * a / 255;
@@ -202,11 +238,8 @@ static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
         if (dr > 255) dr = 255;
         if (dg > 255) dg = 255;
         if (db > 255) db = 255;
-    } else if (R->blend_mode == 3) {             /* bm_subtract */
-        dr -= r * a / 255; dg -= g * a / 255; db -= b * a / 255;
-        if (dr < 0) dr = 0;
-        if (dg < 0) dg = 0;
-        if (db < 0) db = 0;
+    } else if (R->blend_mode == 5) {             /* factors: bm_subtract, bm_max, _ext */
+        mix_ext(&dr, &dg, &db, &da, r, g, b, a);
     } else if (a >= 255) {
         *d = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u;
         return;
@@ -1007,8 +1040,11 @@ static int glyph_adv(int c)
     return (f->prop ? sprite_frame(R->g, s, fr)->tw : s->w) + f->sep;
 }
 
+static double tsep = -1;          /* draw_text_ext's line separation, -1 the font's */
+
 static int line_height(void)
 {
+    if (tsep >= 0) return (int)tsep;
     const GameFont *a = cur_asset();
     if (a) return a->line_h;
     const Font *f = cur_sprite_font();
@@ -1027,6 +1063,16 @@ void text_size(const char *str, int *w, int *h)
     *h = lines * line_height();
 }
 
+/* draw_text_transformed's scale; the angle is not drawn */
+static double txs = 1, tys = 1;
+
+void draw_text_scaled(double x, double y, const char *str, double xs, double ys)
+{
+    txs = xs; tys = ys;
+    draw_text(x, y, str);
+    txs = tys = 1;
+}
+
 void draw_text(double x, double y, const char *str)
 {
     const GameFont *a = cur_asset();
@@ -1034,14 +1080,14 @@ void draw_text(double x, double y, const char *str)
     if (!a && !f) { unimplemented("draw_text without a font"); return; }
     int tw, th;
     text_size(str, &tw, &th);
-    double cy = R->valign == 1 ? y - th / 2.0 : R->valign == 2 ? y - th : y;
+    double cy = R->valign == 1 ? y - th * tys / 2.0 : R->valign == 2 ? y - th * tys : y;
     const char *line = str;
     for (;;) {
         const char *e = line;
         while (*e && *e != '#') e++;
         int w = 0;
         for (const char *p = line; p < e; p++) w += glyph_adv((unsigned char)*p);
-        double cx = R->halign == 1 ? x - w / 2.0 : R->halign == 2 ? x - w : x;
+        double cx = R->halign == 1 ? x - w * txs / 2.0 : R->halign == 2 ? x - w * txs : x;
         for (const char *p = line; p < e; p++) {
             int c = (unsigned char)*p;
             if (a) {
@@ -1051,7 +1097,7 @@ void draw_text(double x, double y, const char *str)
                     memcpy(&gx, gl + 2, 2); memcpy(&gy, gl + 4, 2);
                     memcpy(&gw, gl + 6, 2); memcpy(&gh, gl + 8, 2);
                     memcpy(&off, gl + 12, 2);
-                    draw_part(a->tpag, gx, gy, gw, gh, cx + off, cy, 1, 1,
+                    draw_part(a->tpag, gx, gy, gw, gh, cx + off * txs, cy, txs, tys,
                               R->draw_color, R->draw_alpha);
                 }
             } else {
@@ -1059,15 +1105,88 @@ void draw_text(double x, double y, const char *str)
                 int fr = font_frame(f, c);
                 if (fr >= 0 && fr < s->nframes && sprite_frame(R->g, s, fr)) {
                     const Tpag *t = sprite_frame(R->g, s, fr);
-                    double gx = f->prop ? cx - t->tx : cx;
-                    draw_part(t, 0, 0, t->bw, t->bh, gx, cy, 1, 1, R->draw_color, R->draw_alpha);
+                    double gx = f->prop ? cx - t->tx * txs : cx;
+                    draw_part(t, 0, 0, t->bw, t->bh, gx, cy, txs, tys, R->draw_color, R->draw_alpha);
                 }
             }
-            cx += glyph_adv(c);
+            cx += glyph_adv(c) * txs;
         }
         if (!*e) break;
         line = e + 1;
-        cy += line_height();
+        cy += line_height() * tys;
+    }
+}
+
+/* draw_text_ext: words wrapped at width w (a space where a line would
+   overflow becomes a line break; w < 0 none), lines sep apart (-1 the font's) */
+void draw_text_wrap(double x, double y, const char *str, double sep, double w,
+                    double xs, double ys)
+{
+    size_t n = strlen(str);
+    char *b = malloc(n + 1);
+    if (!b) return;
+    memcpy(b, str, n + 1);
+    if (w >= 0) {
+        int lw = 0;
+        char *last_space = NULL;
+        int at_space = 0;
+        for (char *p = b; *p; p++) {
+            if (*p == '#' || *p == '\n') { *p = '#'; lw = 0; last_space = NULL; continue; }
+            if (*p == ' ') { last_space = p; at_space = lw; }
+            lw += glyph_adv((unsigned char)*p);
+            if (lw * xs > w && last_space) {
+                *last_space = '#';
+                lw -= at_space + glyph_adv(' ');
+                last_space = NULL;
+            }
+        }
+    }
+    tsep = sep;
+    txs = xs; tys = ys;
+    draw_text(x, y, b);
+    txs = tys = 1;
+    tsep = -1;
+    free(b);
+}
+
+/* a line one pixel wide (Bresenham, ends included), a point, a triangle */
+void draw_line(double x1, double y1, double x2, double y2, uint32_t c, double alpha)
+{
+    if (skipping()) return;
+    int xa = (int)floor(x1), ya = (int)floor(y1), xb = (int)floor(x2), yb = (int)floor(y2);
+    int dx = abs(xb - xa), dy = -abs(yb - ya), sx = xa < xb ? 1 : -1, sy = ya < yb ? 1 : -1;
+    int err = dx + dy;
+    for (int n = 0; n < 4096; n++) {
+        draw_rect(xa, ya, xa, ya, c, alpha);
+        if (xa == xb && ya == yb) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; xa += sx; }
+        if (e2 <= dx) { err += dx; ya += sy; }
+    }
+}
+
+void draw_triangle(double x1, double y1, double x2, double y2, double x3, double y3,
+                   bool outline, uint32_t c, double alpha)
+{
+    if (outline) {
+        draw_line(x1, y1, x2, y2, c, alpha);
+        draw_line(x2, y2, x3, y3, c, alpha);
+        draw_line(x3, y3, x1, y1, c, alpha);
+        return;
+    }
+    double ymin = fmin(y1, fmin(y2, y3)), ymax = fmax(y1, fmax(y2, y3));
+    double px[3] = { x1, x2, x3 }, py[3] = { y1, y2, y3 };
+    for (double y = floor(ymin) + 0.5; y < ymax; y++) {     /* one span a row, at its centre */
+        double lo = 1e30, hi = -1e30;
+        for (int k = 0; k < 3; k++) {
+            int j = (k + 1) % 3;
+            double ya = py[k], yb = py[j];
+            if ((y < ya) == (y < yb)) continue;
+            double x = px[k] + (y - ya) * (px[j] - px[k]) / (yb - ya);
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+        }
+        if (lo <= hi) draw_rect(ceil(lo - 0.5), y - 0.5, ceil(hi - 0.5) - 1, y - 0.5, c, alpha);
     }
 }
 
