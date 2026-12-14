@@ -123,6 +123,25 @@ void room_inst(const Game *g, const Room *rm, int k, RoomInst *ri)
     ri->color = u32(q + 28); ri->rot = f32(q + 32);
 }
 
+void room_bgs(const Game *g, const Room *rm, RoomBg out[8])
+{
+    memset(out, 0, 8 * sizeof(RoomBg));
+    for (int k = 0; k < rm->nbg && k < 8; k++) {
+        uint32_t b; memcpy(&b, &rm->bg_list[k], 4);
+        memcpy(&out[k], g->d + b, sizeof(RoomBg));
+    }
+}
+
+void room_views(const Game *g, const Room *rm, RoomView out[8])
+{
+    if (rm->views_set) { memcpy(out, rm->views_set, 8 * sizeof(RoomView)); return; }
+    memset(out, 0, 8 * sizeof(RoomView));
+    for (int k = 0; k < rm->nview && k < 8; k++) {
+        uint32_t v; memcpy(&v, &rm->view_list[k], 4);
+        memcpy(&out[k], g->d + v, sizeof(RoomView));
+    }
+}
+
 void room_tile(const Game *g, const Room *rm, int k, RoomTile *rt)
 {
     G = (Game *)g;
@@ -408,18 +427,10 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
         rm->bgcolor = u32(r + 24); rm->draw_bgcolor = (int)u32(r + 28);
         rm->code = i32(r + 32); rm->flags = (int)u32(r + 36);
         uint32_t *l;
-        int n = plist(u32(r + 40), &l);
-        for (int k = 0; k < n && k < 8; k++) {
-            uint32_t b; memcpy(&b, &l[k], 4);
-            int32_t *q = (int32_t *)(g->d + b);
-            RoomBg *bg = &rm->bgs[k];
-            memcpy(bg, q, sizeof(RoomBg));
-        }
-        n = plist(u32(r + 44), &l);
-        for (int k = 0; k < n && k < 8; k++) {
-            uint32_t v; memcpy(&v, &l[k], 4);
-            memcpy(&rm->views[k], g->d + v, sizeof(RoomView));
-        }
+        rm->nbg = plist(u32(r + 40), &l);
+        rm->bg_list = l;
+        rm->nview = plist(u32(r + 44), &l);
+        rm->view_list = l;
         rm->ninst = plist(u32(r + 48), &l);
         rm->inst_list = l;
         for (int k = 0; k < rm->ninst; k++) {

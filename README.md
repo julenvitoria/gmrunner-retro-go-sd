@@ -83,6 +83,7 @@ RGB565 framebuffer, which the console takes from the LCD instead.
 | scale, angle, alpha and blend apart, `Inst` 168 -> 144 | 707 KB | 694 KB |
 | `Sprite` 56 -> 36 bytes, 16-bit fields | 690 KB | 677 KB |
 | instance variable names shared by object (up to 4 orders), sized at once | 669 KB | 655 KB |
+| rooms' backgrounds and views read in the file | 654 KB | 643 KB |
 
 Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
 Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,

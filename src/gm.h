@@ -171,13 +171,14 @@ typedef struct Room {
     int w, h, speed, persistent;
     uint32_t bgcolor;
     int draw_bgcolor, code, flags;
-    RoomBg bgs[8];
-    RoomView views[8];
     /* placed instances and tiles stay in the file: pointer lists, read with
        room_inst()/room_tile() when the room loads (a copy of every room's
-       would cost 166 KB of RAM in Super Crate Box) */
-    int ninst, ntiles;
-    const uint32_t *inst_list, *tile_list;
+       would cost 166 KB of RAM in Super Crate Box); so do its backgrounds
+       and views, read with room_bgs()/room_views() (760 bytes a room), but
+       for the views room_set_view() gave it: views_set, 8 of them */
+    int ninst, ntiles, nbg, nview;
+    const uint32_t *inst_list, *tile_list, *bg_list, *view_list;
+    RoomView *views_set;
 } Room;
 
 typedef struct PathPt { float x, y, speed; } PathPt;
@@ -250,6 +251,8 @@ int  game_ref(const Game *g, const uint32_t *ins); /* -1 if none */
 int  game_find_room(const Game *g, const char *name);
 void room_inst(const Game *g, const Room *rm, int k, RoomInst *out);
 void room_tile(const Game *g, const Room *rm, int k, RoomTile *out);
+void room_bgs(const Game *g, const Room *rm, RoomBg out[8]);
+void room_views(const Game *g, const Room *rm, RoomView out[8]);
 
 /* ------------------------------------------------------------ instances */
 

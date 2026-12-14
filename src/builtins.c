@@ -1347,7 +1347,14 @@ FN(room_set_view)
     UNUSED;
     int r = (int)N(0), k = (int)N(1);
     if (r < 0 || r >= R->g->nrooms || k < 0 || k >= VIEWS) return v_real(0);
-    RoomView *v = &R->g->rooms[r].views[k];
+    Room *rm = &R->g->rooms[r];
+    if (!rm->views_set) {                        /* a copy of its own, to edit */
+        RoomView *vs = malloc(8 * sizeof(RoomView));
+        if (!vs) return v_real(0);
+        room_views(R->g, rm, vs);
+        rm->views_set = vs;
+    }
+    RoomView *v = &rm->views_set[k];
     v->enabled = v_truthy(A(2));
     v->xview = (int)N(3); v->yview = (int)N(4); v->wview = (int)N(5); v->hview = (int)N(6);
     v->xport = (int)N(7); v->yport = (int)N(8); v->wport = (int)N(9); v->hport = (int)N(10);

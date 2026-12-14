@@ -665,8 +665,8 @@ static void load_room(int room, bool first)
     R->room_h = rm->h;
     snprintf(R->room_caption, sizeof R->room_caption, "%s", rm->caption);
     R->views_enabled = (rm->flags & 1) != 0;
-    memcpy(R->view, rm->views, sizeof R->view);
-    memcpy(R->bg, rm->bgs, sizeof R->bg);
+    room_views(g, rm, R->view);
+    room_bgs(g, rm, R->bg);
     for (int k = 0; k < BGS; k++) R->bg_alpha[k] = 1;
     free(R->tiles);
     R->ntiles = rm->ntiles;
@@ -1098,11 +1098,13 @@ int runtime_init(Game *g)
     R->fb_h = g->win_h;
     for (int i = 0; i < g->nrooms; i++) {
         Room *rm = &g->rooms[i];
-        if ((rm->flags & 1) && rm->views[0].enabled) {
+        RoomView v[8];
+        room_views(g, rm, v);
+        if ((rm->flags & 1) && v[0].enabled) {
             /* the view, not the port: the game's own resolution (Super
                Crate Box draws 240x160 into a 960x640 port) */
-            R->fb_w = rm->views[0].wview;
-            R->fb_h = rm->views[0].hview;
+            R->fb_w = v[0].wview;
+            R->fb_h = v[0].hview;
             break;
         }
     }
