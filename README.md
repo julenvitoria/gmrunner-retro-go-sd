@@ -87,6 +87,12 @@ RGB565 framebuffer, which the console takes from the LCD instead.
 | code entries and variable/function names read in the file | 624 KB | 617 KB |
 | `room_set_view` keeps only the views it sets | 618 KB | 603 KB |
 
+With the music left Ogg (the default pack) the same run is 722 / 716 KB:
+its decoder. stb_vorbis is built with an 8-bit fast Huffman table and
+without pre-expanded multiplicands, which takes Maldita Castilla's music
+decoder from 174 KB to 98 (its peak 514 -> 438 KB) for 5% more decoding
+work, 0.13% of the run; the mixed output is bit-identical.
+
 Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
 Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,
 pixels and log are unchanged; the effects mix at 33.7 dB SNR, the mono
