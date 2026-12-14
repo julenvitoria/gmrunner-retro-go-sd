@@ -61,6 +61,15 @@ box re-files the instance; `GMR_GRID_CHECK=1` makes the PC build check each
 grid answer against a full scan and abort on a difference (none in the
 Spelunky, Super Crate Box and Maldita Castilla runs).
 
+Then the drawing, half of what was left. An image with no partial alpha
+stores each pixel of its row tokens as it is (the format never puts index 0
+in a token), repeats are filled two pixels a store, and a row that lands
+whole on the screen -- a tile, most sprites -- is walked with no clipping
+per token. A translucent rectangle is one loop with its arithmetic hoisted
+instead of a `plot()` a pixel. In the level: 11.7 M host instructions a
+frame -> 8.9 M (-24%), identical pixels on both targets (the 565
+rectangles mix like the sprites: one step at most, in Super Crate Box).
+
 It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
 which leaves a `with` early (`break`/`exit` inside one); a room's creation
 code running as an instance of its own, whose variables last (it was `self`
@@ -187,8 +196,8 @@ printed: how a runaway value is found without a debugger. `--wav FILE`
 records the mixed sound (44.1 kHz stereo). `--rgb565` draws into an RGB565
 framebuffer, the console's LCD format (the console build always does, into
 the buffer `draw_set_fb16` gives it); the frames written are widened back
-to RGBA. Its translucent pixels are mixed at 1/32 alpha steps, without a
-division, so they may differ from the RGBA run by one 565 step; opaque
+to RGBA. Its translucent pixels (sprites and `draw_rectangle` alike) are
+mixed at 1/32 alpha steps, without a division, so they may differ from the RGBA run by one 565 step; opaque
 pixels and everything else are the same. `--stats` prints, per room, the
 mean and worst per-frame work: bytecode instructions, engine calls, instances
 alive, pixels written -- the numbers the Game & Watch budget is made of.

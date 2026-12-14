@@ -410,6 +410,10 @@ static uint32_t dpal[256];
 static uint16_t dpal16[256];
 static uint32_t dmix[256];
 static uint8_t dinv[256];
+/* every entry but 0 fully opaque: an image's literal and repeat tokens never
+   hold index 0 (tools/pack.py and rle_row send it as a skip), so each of
+   their pixels is a plain store */
+static bool dopaque;
 #define SPREAD 0x07E0F81Fu
 #define MIX_HALF 0x02008010u                    /* 16 in each field: rounded */
 
@@ -423,6 +427,7 @@ static void draw_palette(const Img8 *m, double alpha)
     last = m->pal;
     last_alpha = alpha;
     int n = m->npal < 256 ? m->npal : 256;
+    dopaque = true;
     for (int k = 0; k < n; k++) {
         uint32_t c;
         memcpy(&c, m->pal + 4 * k, 4);
@@ -434,8 +439,20 @@ static void draw_palette(const Img8 *m, double alpha)
         int a5 = (a + 4) >> 3;
         dmix[k] = spread565(dpal16[k]) * (uint32_t)a5;
         dinv[k] = (uint8_t)(32 - a5);
+        if (k && a != 255) dopaque = false;
     }
     dpal[0] &= 0xFFFFFF;                         /* index 0 is always transparent */
+}
+
+/* n copies of v from d on, two pixels a 32-bit store */
+static inline void fill16(uint16_t *d, uint16_t v, int n)
+{
+    if (n < 8) { for (int k = 0; k < n; k++) d[k] = v; return; }
+    if ((uintptr_t)d & 2) { *d++ = v; n--; }
+    uint32_t vv = v | (uint32_t)v << 16;
+    uint32_t *q = (uint32_t *)(void *)d;
+    for (int k = 0; k < n >> 1; k++) q[k] = vv;
+    if (n & 1) d[n - 1] = v;
 }
 
 /* palette entry idx stored at d: the RGB565 target, the RGBA one */
@@ -473,11 +490,12 @@ static int put_mode(const Img8 *m, uint32_t tint, double alpha)
 }
 
 /* n pixels of row Y from X on, X stepping by step (1, or -1 mirrored);
-   pixel k is lit[k] (rep when lit is NULL), 0 transparent. The mode is a
+   pixel k is lit[k] (rep when lit is NULL), 0 transparent; tokens: the
+   pixels come from an IMG8 token, so none is 0. The mode is a
    constant in each caller's copy, so each target gets its own loop. */
 static inline __attribute__((always_inline)) void put_run(
     int mode, const uint8_t *pal, int X, int Y, int step, const uint8_t *lit, int rep,
-    int n, uint32_t tint, double alpha)
+    int n, uint32_t tint, double alpha, bool tokens)
 {
     if (mode == PUT_PLOT) {
         for (int k = 0; k < n; k++, X += step) {
@@ -490,7 +508,23 @@ static inline __attribute__((always_inline)) void put_run(
         return;
     }
     long cnt = 0;
-    if (mode == PUT_565) {
+    if (mode == PUT_565 && tokens && dopaque) {
+        uint16_t *row = &R->tgt16[Y * R->fb16_stride];
+        if (lit) for (int k = 0; k < n; k++, X += step) row[X] = dpal16[lit[k]];
+        else {
+            fill16(step > 0 ? &row[X] : &row[X - n + 1], dpal16[rep], n);
+        }
+        cnt = n;
+    } else if (mode == PUT_32 && tokens && dopaque) {
+        uint32_t *row = &R->tgt[Y * R->tgt_w];
+        if (lit) for (int k = 0; k < n; k++, X += step) row[X] = dpal[lit[k]];
+        else {
+            uint32_t v = dpal[rep];
+            if (step > 0) for (int k = 0; k < n; k++) row[X + k] = v;
+            else for (int k = 0; k < n; k++) row[X - k] = v;
+        }
+        cnt = n;
+    } else if (mode == PUT_565) {
         uint16_t *row = &R->tgt16[Y * R->fb16_stride];
         for (int k = 0; k < n; k++, X += step) {
             int idx = lit ? lit[k] : rep;
@@ -533,6 +567,38 @@ static inline __attribute__((always_inline)) void fast_rows(
         memcpy(&o, m->rowofs + 4 * ty, 4);
         const uint8_t *r = m->rows + o;
         int x = 0;
+        if (mode != PUT_PLOT && dopaque && a == 0 && b == m->w) {
+            /* the whole row lands: every token is stored as it is, with no
+               clipping; pixel x goes to p0 + x (p0 - x mirrored) */
+            int X0 = xs > 0 ? jx0 - cx : cx - jx0;
+            long cnt = 0;
+            if (mode == PUT_565) {
+                uint16_t *p0 = &R->tgt16[Y * R->fb16_stride + X0];
+                while (x < b) {
+                    uint8_t c = *r++;
+                    if (!(c & 0x80)) { x += (c & 0x7F) + 1; continue; }
+                    int n = (c & 0x3F) + 1;
+                    if (c & 0x40) fill16(xs > 0 ? p0 + x : p0 - x - n + 1, dpal16[*r++], n);
+                    else if (xs > 0) { for (int k = 0; k < n; k++) p0[x + k] = dpal16[r[k]]; r += n; }
+                    else { for (int k = 0; k < n; k++) p0[-x - k] = dpal16[r[k]]; r += n; }
+                    x += n;
+                    cnt += n;
+                }
+            } else {
+                uint32_t *p0 = &R->tgt[Y * R->tgt_w + X0];
+                while (x < b) {
+                    uint8_t c = *r++;
+                    if (!(c & 0x80)) { x += (c & 0x7F) + 1; continue; }
+                    int n = (c & 0x3F) + 1, st = xs > 0 ? 1 : -1;
+                    if (c & 0x40) { uint32_t v = dpal[*r++]; for (int k = 0; k < n; k++) p0[st * (x + k)] = v; }
+                    else { for (int k = 0; k < n; k++) p0[st * (x + k)] = dpal[r[k]]; r += n; }
+                    x += n;
+                    cnt += n;
+                }
+            }
+            R->st_pixels += cnt;
+            continue;
+        }
         while (x < b) {
             uint8_t c = *r++;
             int n;
@@ -545,7 +611,7 @@ static inline __attribute__((always_inline)) void fast_rows(
             if (lo < hi) {
                 int jj = lo + jx0;              /* rectangle column */
                 put_run(mode, m->pal, xs > 0 ? jj - cx : cx - jj, Y, xs > 0 ? 1 : -1,
-                        lit ? lit + (lo - x) : NULL, rep, hi - lo, blend, alpha);
+                        lit ? lit + (lo - x) : NULL, rep, hi - lo, blend, alpha, true);
             }
             x += n;
         }
@@ -612,9 +678,9 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
             int tx = colmap[k];
             run[k] = tx < 0 ? 0 : s->idx[tx];
         }
-        if (mode == PUT_565) put_run(PUT_565, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha);
-        else if (mode == PUT_32) put_run(PUT_32, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha);
-        else put_run(PUT_PLOT, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha);
+        if (mode == PUT_565) put_run(PUT_565, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
+        else if (mode == PUT_32) put_run(PUT_32, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
+        else put_run(PUT_PLOT, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
     }
     return true;
 }
@@ -639,8 +705,12 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
         double lx = ((k & 1) ? sw : 0) - px, ly = ((k & 2) ? sh : 0) - py;
         double qx = X0 + ca * lx * xs + sa * ly * ys;
         double qy = Y0 - sa * lx * xs + ca * ly * ys;
-        mnx = fmin(mnx, qx); mxx = fmax(mxx, qx);
-        mny = fmin(mny, qy); mxy = fmax(mxy, qy);
+        /* plain compares, as fmin/fmax (a NaN leaves the bound), without
+           their library calls */
+        if (qx < mnx) mnx = qx;
+        if (qx > mxx) mxx = qx;
+        if (qy < mny) mny = qy;
+        if (qy > mxy) mxy = qy;
     }
     int dx0 = (int)floor(mnx), dx1 = (int)ceil(mxx);
     int dy0 = (int)floor(mny), dy1 = (int)ceil(mxy);
@@ -722,18 +792,47 @@ void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double al
     if (yb >= R->tgt_h) yb = R->tgt_h - 1;
     if (xa > xb || ya > yb) return;
     uint32_t src = (c & 0xFFFFFF) | 0xFF000000u;
-    if (R->blend_mode != 0 || (int)(255 * alpha) < 255) {
+    if (R->blend_mode != 0) {
         for (int y = ya; y <= yb; y++)
             for (int x = xa; x <= xb; x++) plot(x, y, src, 0xFFFFFF, alpha);
         return;
     }
+    int a = (int)(255 * alpha);                 /* plot()'s alpha */
+    if (a <= 0) return;
     R->st_pixels += (long)(xb - xa + 1) * (yb - ya + 1);
-    if (R->tgt16) {
-        uint16_t v = to565(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
-        for (int y = ya; y <= yb; y++) {
-            uint16_t *d = &R->tgt16[y * R->fb16_stride];
-            for (int x = xa; x <= xb; x++) d[x] = v;
+    int r = c & 0xFF, g = (c >> 8) & 0xFF, bl = (c >> 16) & 0xFF;
+    if (a < 255) {
+        if (R->tgt16) {                         /* the 565 mix, as put565 */
+            uint32_t a5 = (uint32_t)(a + 4) >> 3, inv = 32 - a5;
+            uint32_t mix = spread565(to565(r, g, bl)) * a5 + MIX_HALF;
+            for (int y = ya; y <= yb; y++) {
+                uint16_t *d = &R->tgt16[y * R->fb16_stride];
+                for (int x = xa; x <= xb; x++) {
+                    uint32_t m = (spread565(d[x]) * inv + mix) >> 5 & SPREAD;
+                    d[x] = (uint16_t)(m | m >> 16);
+                }
+            }
+            return;
         }
+        uint32_t full = R->tgt == R->fb ? 0xFF000000u : 0;
+        for (int y = ya; y <= yb; y++) {         /* plot()'s arithmetic */
+            uint32_t *d = &R->tgt[y * R->tgt_w];
+            for (int x = xa; x <= xb; x++) {
+                uint32_t p = d[x];
+                int dr = p & 0xFF, dg = (p >> 8) & 0xFF, db = (p >> 16) & 0xFF;
+                int da = (p >> 24) & 0xFF;
+                dr += (r - dr) * a / 255;
+                dg += (g - dg) * a / 255;
+                db += (bl - db) * a / 255;
+                da += (255 - da) * a / 255;
+                d[x] = (uint32_t)dr | dg << 8 | db << 16 | (full ? full : (uint32_t)da << 24);
+            }
+        }
+        return;
+    }
+    if (R->tgt16) {
+        uint16_t v = to565(r, g, bl);
+        for (int y = ya; y <= yb; y++) fill16(&R->tgt16[y * R->fb16_stride + xa], v, xb - xa + 1);
         return;
     }
     for (int y = ya; y <= yb; y++) {
