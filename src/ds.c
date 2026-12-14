@@ -10,17 +10,18 @@
    a ds_list, each stored as its id (a real), as GameMaker does. A JSON
    number is a real, true/false 1/0, null undefined.
 
-   Text files are read whole into memory on open: files_read() is the one
-   place that touches a file system (stdio here; the console gives it its
-   own). A file opened for writing takes the writes and drops them on
-   close -- there is no save directory yet, and every game tested so far
-   falls back to its defaults when its config is missing. Paths are taken
-   as given: working_directory is the data file's directory (main.c). */
+   Files. A path is taken relative to working_directory (the data file's
+   directory). A read looks in the save directory first (--save DIR; the
+   console's own on the SD card), then among a pack's included files (the
+   INCL chunk), then at the path itself. Writes -- text files on close, an
+   ini file on close when it changed -- go to the save directory, or are
+   dropped when there is none. Text files are read whole on open. */
 #include "gm.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* ------------------------------------------------------------------ maps */
 
@@ -252,7 +253,27 @@ static Value js_value(Json *j, int depth)
 
 /* ------------------------------------------------------------------ files */
 
-uint8_t *files_read(const char *path, size_t *size)
+static const char *rel_path(const char *path);
+
+/* A path as the game names it, relative to working_directory: the prefix
+   and any "./" dropped. Included files and saves are both named this way. */
+const char *files_rel(const char *path) { return rel_path(path); }
+
+static const char *rel_path(const char *path)
+{
+    size_t n = strlen(R->work_dir);
+    if (n && !strncmp(path, R->work_dir, n)) path += n;
+    while (path[0] == '.' && path[1] == '/') path += 2;
+    return path;
+}
+
+static bool save_path(const char *path, char *out, size_t cap)
+{
+    if (!R->save_dir[0]) return false;
+    return (size_t)snprintf(out, cap, "%s/%s", R->save_dir, rel_path(path)) < cap;
+}
+
+static uint8_t *disk_read(const char *path, size_t *size)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -268,25 +289,206 @@ uint8_t *files_read(const char *path, size_t *size)
     return buf;
 }
 
-#define TFILES 16
-static struct { bool used, write; uint8_t *buf; size_t len, pos; } tf[TFILES];
+/* A file the game reads: what it saved first, then the pack's included
+   files, then the path itself (a data.win's directory on the PC). The copy
+   is the caller's, NUL-ended. */
+uint8_t *files_read(const char *path, size_t *size)
+{
+    char sp[512];
+    uint8_t *b;
+    if (save_path(path, sp, sizeof sp) && (b = disk_read(sp, size))) return b;
+    uint32_t n;
+    int kind;
+    const uint8_t *in = game_incl(R->g, rel_path(path), &kind, &n);
+    if (in && kind == INCL_RAW) {
+        if (!(b = malloc((size_t)n + 1))) return NULL;
+        memcpy(b, in, n);
+        b[n] = 0;
+        *size = n;
+        return b;
+    }
+    if (path[0] == '/') return disk_read(path, size);
+    char gp[512];                              /* beside the data file */
+    if ((size_t)snprintf(gp, sizeof gp, "%s%s", R->work_dir, rel_path(path)) >= sizeof gp)
+        return NULL;
+    return disk_read(gp, size);
+}
 
-static int tf_open(const char *path, bool write)
+bool files_exist(const char *path)
+{
+    int kind;
+    uint32_t n;
+    if (game_incl(R->g, rel_path(path), &kind, &n)) return true;
+    size_t sz;
+    uint8_t *b = files_read(path, &sz);
+    free(b);
+    return b != NULL;
+}
+
+/* into the save directory, its subdirectories made; false when there is
+   none (the write is dropped) or it fails */
+static bool files_write(const char *path, const void *data, size_t n)
+{
+    char sp[512];
+    if (!save_path(path, sp, sizeof sp)) return false;
+    for (char *q = sp + strlen(R->save_dir) + 1; (q = strchr(q, '/')); q++) {
+        *q = 0;
+        mkdir(sp, 0755);
+        *q = '/';
+    }
+    FILE *f = fopen(sp, "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, n, f) == n;
+    return fclose(f) == 0 && ok;
+}
+
+static void files_delete(const char *path)
+{
+    char sp[512];
+    if (save_path(path, sp, sizeof sp)) remove(sp);
+}
+
+/* text files: a reader holds the whole file, a writer collects what is
+   written and saves it on close */
+#define TFILES 16
+static struct { bool used, write; uint8_t *buf; size_t len, pos, cap; char *path; } tf[TFILES];
+
+static int tf_open(const char *path, bool write, bool append)
 {
     int k = 0;
     while (k < TFILES && tf[k].used) k++;
     if (k == TFILES) return -1;
     size_t n = 0;
     uint8_t *b = NULL;
-    if (!write && !(b = files_read(path, &n))) return -1;
+    if ((!write || append) && !(b = files_read(path, &n)) && !write) return -1;
     tf[k].used = true; tf[k].write = write; tf[k].buf = b; tf[k].len = n; tf[k].pos = 0;
+    tf[k].cap = b ? n : 0;
+    tf[k].path = write ? strdup(path) : NULL;
     return k;
+}
+
+static void tf_put(int k, const char *s, size_t n)
+{
+    if (tf[k].len + n > tf[k].cap) {
+        size_t cap = (tf[k].len + n) * 2 + 64;
+        uint8_t *nb = realloc(tf[k].buf, cap);
+        if (!nb) return;
+        tf[k].buf = nb;
+        tf[k].cap = cap;
+    }
+    memcpy(tf[k].buf + tf[k].len, s, n);
+    tf[k].len += n;
 }
 
 static int tf_id(Value v, bool write)
 {
     int k = (int)v_num(v);
     return k >= 0 && k < TFILES && tf[k].used && tf[k].write == write ? k : -1;
+}
+
+/* -------------------------------------------------------------------- ini */
+
+/* Every ini file opened is kept for the session, read once (save, pack,
+   disk) and written back to the save directory when closed changed.
+   Values are kept as text: [section] key="value" as GameMaker writes. */
+typedef struct { char *sec, *key, *val; } IniKey;
+typedef struct { char *name; IniKey *k; int n, cap; bool dirty; } IniFile;
+static IniFile *inis, *ini_cur;
+static int ninis;
+
+static char *trim(char *s)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    char *e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) *--e = 0;
+    return s;
+}
+
+static void ini_set(IniFile *f, const char *sec, const char *key, const char *val)
+{
+    for (int i = 0; i < f->n; i++)
+        if (!strcmp(f->k[i].sec, sec) && !strcmp(f->k[i].key, key)) {
+            free(f->k[i].val);
+            f->k[i].val = strdup(val);
+            return;
+        }
+    if (f->n == f->cap) {
+        int cap = f->cap ? f->cap * 2 : 16;
+        IniKey *nk = realloc(f->k, sizeof(IniKey) * (size_t)cap);
+        if (!nk) return;
+        f->k = nk;
+        f->cap = cap;
+    }
+    f->k[f->n++] = (IniKey){ strdup(sec), strdup(key), strdup(val) };
+}
+
+static const char *ini_get(const char *sec, const char *key)
+{
+    if (!ini_cur) return NULL;
+    for (int i = 0; i < ini_cur->n; i++)
+        if (!strcmp(ini_cur->k[i].sec, sec) && !strcmp(ini_cur->k[i].key, key))
+            return ini_cur->k[i].val;
+    return NULL;
+}
+
+static IniFile *ini_load(const char *path)
+{
+    const char *name = rel_path(path);
+    for (int i = 0; i < ninis; i++) if (!strcmp(inis[i].name, name)) return &inis[i];
+    IniFile *ni = realloc(inis, sizeof(IniFile) * (size_t)(ninis + 1));
+    if (!ni) return NULL;
+    inis = ni;
+    IniFile *f = &inis[ninis++];
+    *f = (IniFile){ .name = strdup(name) };
+    size_t n;
+    char *b = (char *)files_read(path, &n), sec[128] = "";
+    for (char *line = b, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char *l = trim(line);
+        if (*l == '[') {
+            char *e = strchr(l, ']');
+            if (e) { *e = 0; snprintf(sec, sizeof sec, "%s", trim(l + 1)); }
+            continue;
+        }
+        char *eq = strchr(l, '=');
+        if (!eq || *l == ';' || *l == '#') continue;
+        *eq = 0;
+        char *v = trim(eq + 1);
+        size_t vl = strlen(v);
+        if (vl >= 2 && v[0] == '"' && v[vl - 1] == '"') { v[vl - 1] = 0; v++; }
+        ini_set(f, sec, trim(l), v);
+    }
+    free(b);
+    f->dirty = false;
+    return f;
+}
+
+static void ini_save(IniFile *f)
+{
+    size_t cap = 256, n = 0;
+    char *o = malloc(cap);
+    if (!o) return;
+    for (int pass = 0; pass < f->n; pass++) {          /* sections in first-seen order */
+        const char *sec = f->k[pass].sec;
+        bool seen = false;
+        for (int i = 0; i < pass && !seen; i++) seen = !strcmp(f->k[i].sec, sec);
+        if (seen) continue;
+        for (int i = -1; i < f->n; i++) {
+            if (i >= 0 && strcmp(f->k[i].sec, sec)) continue;
+            size_t need = strlen(sec) + (i >= 0 ? strlen(f->k[i].key) + strlen(f->k[i].val) : 0) + 16;
+            if (n + need > cap) {
+                char *no = realloc(o, cap = (n + need) * 2);
+                if (!no) { free(o); return; }
+                o = no;
+            }
+            n += (size_t)(i < 0 ? sprintf(o + n, "[%s]\r\n", sec)
+                                : sprintf(o + n, "%s=\"%s\"\r\n", f->k[i].key, f->k[i].val));
+        }
+    }
+    files_write(f->name, o, n);
+    free(o);
+    f->dirty = false;
 }
 
 /* ------------------------------------------------------------- functions */
@@ -437,21 +639,20 @@ FN(json_encode)
     return r;
 }
 
-FN(file_exists)
-{
-    UNUSED;
-    size_t n;
-    uint8_t *b = files_read(v_cstr(A(0)), &n);
-    free(b);
-    return v_real(b != NULL);
-}
-FN(file_text_open_read) { UNUSED; return v_real(tf_open(v_cstr(A(0)), false)); }
-FN(file_text_open_write) { UNUSED; return v_real(tf_open(v_cstr(A(0)), true)); }
+FN(file_exists) { UNUSED; return v_real(files_exist(v_cstr(A(0)))); }
+FN(file_delete) { UNUSED; files_delete(v_cstr(A(0))); return v_real(1); }
+FN(file_text_open_read) { UNUSED; return v_real(tf_open(v_cstr(A(0)), false, false)); }
+FN(file_text_open_write) { UNUSED; return v_real(tf_open(v_cstr(A(0)), true, false)); }
+FN(file_text_open_append) { UNUSED; return v_real(tf_open(v_cstr(A(0)), true, true)); }
 FN(file_text_close)
 {
     UNUSED;
     int k = (int)N(0);
-    if (k >= 0 && k < TFILES && tf[k].used) { free(tf[k].buf); tf[k] = (typeof(tf[0])){0}; }
+    if (k < 0 || k >= TFILES || !tf[k].used) return v_real(0);
+    if (tf[k].write) files_write(tf[k].path, tf[k].buf, tf[k].len);
+    free(tf[k].buf);
+    free(tf[k].path);
+    tf[k] = (typeof(tf[0])){0};
     return v_real(0);
 }
 /* end of file; a handle that is not open reads as at its end, so a read
@@ -489,7 +690,63 @@ FN(file_text_readln)
     size_t e = b > a && tf[k].buf[b - 1] == '\r' ? b - 1 : b;
     return v_strn((const char *)tf[k].buf + a, (int)(e - a));
 }
-FN(file_text_write) { UNUSED; return v_real(0); }
+FN(file_text_write_string)
+{
+    UNUSED;
+    int k = tf_id(A(0), true);
+    if (k >= 0) { Value v = v_tostring(A(1)); tf_put(k, v_cstr(v), strlen(v_cstr(v))); v_dec(v); }
+    return v_real(0);
+}
+FN(file_text_write_real)
+{
+    UNUSED;
+    int k = tf_id(A(0), true);
+    char b[40];
+    if (k >= 0) tf_put(k, b, (size_t)snprintf(b, sizeof b, " %f", N(1)));
+    return v_real(0);
+}
+FN(file_text_writeln) { UNUSED; int k = tf_id(A(0), true); if (k >= 0) tf_put(k, "\r\n", 2); return v_real(0); }
+
+FN(ini_open) { UNUSED; ini_cur = ini_load(v_cstr(A(0))); return v_real(0); }
+FN(ini_close)
+{
+    UNUSED;
+    if (ini_cur && ini_cur->dirty) ini_save(ini_cur);
+    ini_cur = NULL;
+    return v_str("");
+}
+FN(ini_read_real)
+{
+    UNUSED;
+    const char *v = ini_get(v_cstr(A(0)), v_cstr(A(1)));
+    char *e;
+    double d = v ? strtod(v, &e) : 0;
+    return v_real(v && e != v ? d : N(2));
+}
+FN(ini_read_string)
+{
+    UNUSED;
+    const char *v = ini_get(v_cstr(A(0)), v_cstr(A(1)));
+    if (v) return v_str(v);
+    return v_tostring(A(2));
+}
+FN(ini_write_real)
+{
+    UNUSED;
+    char b[40];
+    snprintf(b, sizeof b, "%f", N(2));
+    if (ini_cur) { ini_set(ini_cur, v_cstr(A(0)), v_cstr(A(1)), b); ini_cur->dirty = true; }
+    return v_real(0);
+}
+FN(ini_write_string)
+{
+    UNUSED;
+    Value v = v_tostring(A(2));
+    if (ini_cur) { ini_set(ini_cur, v_cstr(A(0)), v_cstr(A(1)), v_cstr(v)); ini_cur->dirty = true; }
+    v_dec(v);
+    return v_real(0);
+}
+FN(ini_key_exists) { UNUSED; return v_real(ini_get(v_cstr(A(0)), v_cstr(A(1))) != NULL); }
 
 static const struct { const char *name; BuiltinFn fn; } table[] = {
 #define E(n) { #n, f_##n }
@@ -500,9 +757,10 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(ds_list_find_value), E(json_decode), E(json_encode),
     E(file_exists), E(file_text_open_read), E(file_text_open_write), E(file_text_close),
     E(file_text_eof), E(file_text_read_string), E(file_text_read_real), E(file_text_readln),
-    { "file_text_open_append", f_file_text_open_write },
-    { "file_text_write_string", f_file_text_write }, { "file_text_write_real", f_file_text_write },
-    { "file_text_writeln", f_file_text_write },
+    E(file_delete), E(file_text_open_append), E(file_text_write_string),
+    E(file_text_write_real), E(file_text_writeln),
+    E(ini_open), E(ini_close), E(ini_read_real), E(ini_read_string), E(ini_write_real),
+    E(ini_write_string), E(ini_key_exists),
 #undef E
 };
 

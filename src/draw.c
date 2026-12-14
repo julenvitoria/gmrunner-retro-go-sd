@@ -79,7 +79,7 @@ int dyn_new(int w, int h, bool surface)
     int k = 0;
     while (k < R->ndyn && R->dyn[k].used) k++;          /* reuse a freed slot */
     if (k == R->ndyn) {
-        if (k >= DYN_PAGE - 1) return -1;
+        if (k >= XIMG_PAGE - 1) return -1;
         R->dyn = realloc(R->dyn, sizeof(*R->dyn) * (size_t)(k + 1));
         R->ndyn++;
     }
@@ -279,6 +279,15 @@ static bool src_open(Src *s, const Tpag *t)
         s->pw = R->dyn[k].w;
         return true;
     }
+    if ((t->page & 0xC000) == XIMG_PAGE) {
+        int k = t->page & 0x3FFF;
+        if (k >= R->nximg) return false;
+        img8_open(R->ximg[k], &s->m);
+        if (s->m.w > (int)sizeof s->idx) return false;
+        s->img8 = true;
+        s->row = -1;
+        return true;
+    }
     if (R->g->packed) {
         int k = (int)(t - R->g->tpags);
         if (k < 0 || k >= R->g->ntpag || R->g->tpag_img[k] < 0) return false;
@@ -309,6 +318,83 @@ static inline bool src_texel(Src *s, int bx, int by, uint32_t *c)
     }
     *c = s->pg[(t->sy + ty * t->sh / t->th) * s->pw + t->sx + tx * t->sw / t->tw];
     return true;
+}
+
+/* one row of indices in IMG8's row encoding (tools/pack.py rle_row) */
+static size_t rle_row(const uint8_t *row, int n, uint8_t *out)
+{
+    size_t o = 0;
+    int i = 0;
+    while (i < n) {
+        int v = row[i], j = i + 1;
+        while (j < n && row[j] == v) j++;
+        int run = j - i;
+        if (v == 0 || run >= 3) {
+            while (run > 0) {
+                int k = run < (v ? 64 : 128) ? run : (v ? 64 : 128);
+                if (v) { out[o++] = (uint8_t)(0xC0 | (k - 1)); out[o++] = (uint8_t)v; }
+                else out[o++] = (uint8_t)(k - 1);
+                run -= k;
+            }
+            i = j;
+            continue;
+        }
+        j = i;
+        while (j < n && row[j] && !(j + 2 < n && row[j] == row[j + 1] && row[j] == row[j + 2])) j++;
+        if (j == i) j = i + 1;
+        for (int s0 = i; s0 < j; s0 += 64) {
+            int k = j - s0 < 64 ? j - s0 : 64;
+            out[o++] = (uint8_t)(0x80 | (k - 1));
+            memcpy(out + o, row + s0, (size_t)k);
+            o += (size_t)k;
+        }
+        i = j;
+    }
+    return o;
+}
+
+int draw_ximg_frames(const uint8_t *img, int n, bool removeback, int *fw_out, int *h_out)
+{
+    Img8 m;
+    img8_open(img, &m);
+    if (m.w <= 0 || m.h <= 0 || m.w > 4096) return -1;
+    if (n < 1 || n > m.w) n = 1;
+    int fw = m.w / n, h = m.h;
+    uint8_t *idx = malloc((size_t)m.w * (size_t)h);
+    uint8_t *enc = malloc((size_t)fw * 2 + 8);
+    uint8_t **nx = realloc(R->ximg, sizeof(uint8_t *) * (size_t)(R->nximg + n));
+    if (!idx || !enc || !nx || R->nximg + n >= XIMG_PAGE) { free(idx); free(enc); return -1; }
+    R->ximg = nx;
+    for (int y = 0; y < h; y++) img8_row(&m, y, idx + (size_t)y * m.w);
+    if (removeback) {
+        uint8_t back = idx[(size_t)(h - 1) * m.w];
+        if (back) for (size_t k = 0; k < (size_t)m.w * h; k++) if (idx[k] == back) idx[k] = 0;
+    }
+    int first = R->nximg;
+    for (int f = 0; f < n; f++) {
+        /* rows first, to size the blob */
+        size_t total = 0;
+        for (int y = 0; y < h; y++) total += rle_row(idx + (size_t)y * m.w + f * fw, fw, enc);
+        size_t head = 8 + 4 * (size_t)m.npal + 4 * (size_t)h;
+        uint8_t *b = malloc(head + total);
+        if (!b) break;
+        uint16_t hdr[4] = { (uint16_t)fw, (uint16_t)h, (uint16_t)m.npal, (uint16_t)m.flags };
+        memcpy(b, hdr, 8);
+        memcpy(b + 8, m.pal, 4 * (size_t)m.npal);
+        uint32_t acc = 0;
+        for (int y = 0; y < h; y++) {
+            size_t len = rle_row(idx + (size_t)y * m.w + f * fw, fw, b + head + acc);
+            memcpy(b + 8 + 4 * (size_t)m.npal + 4 * (size_t)y, &acc, 4);
+            acc += (uint32_t)len;
+        }
+        R->ximg[R->nximg++] = b;
+    }
+    free(idx);
+    free(enc);
+    if (R->nximg - first < n) return -1;
+    *fw_out = fw;
+    *h_out = h;
+    return first;
 }
 
 /* A simple draw's palette, prepared once per image and alpha (the last one

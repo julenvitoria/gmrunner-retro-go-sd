@@ -8,6 +8,7 @@
 #endif
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 
 static Game *G;
@@ -498,6 +499,9 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
     }
 
     /* references: count first, then fill and sort by address */
+    Chunk inc = find("INCL");
+    g->incl = inc.size >= 4 ? g->d + inc.off : NULL;
+    g->incl_size = inc.size;
     Chunk pk = find("PACK");
     g->refs_inline = pk.size >= 8 && u32(pk.off) == 1 && (u32(pk.off + 4) & 1);
     RefTable tv = ref_table(g, "VARI"), tf = ref_table(g, "FUNC");
@@ -524,4 +528,34 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
     for (int i = 0; i < nr; i++) { g->ref_at[i] = refs[i].at; g->ref_idx[i] = refs[i].idx; }
     free(refs);
     return 0;
+}
+
+/* INCL: u32 n, then n entries of u32 name (offset of a NUL-ended path from
+   the chunk's start), u32 kind (INCL_RAW, INCL_IMG8), u32 offset, u32 size */
+/* GameMaker's files were Windows files: case and slash direction do not count */
+static bool incl_name_eq(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int x = *a == '\\' ? '/' : tolower((unsigned char)*a);
+        int y = *b == '\\' ? '/' : tolower((unsigned char)*b);
+        if (x != y) return false;
+        if (!x) return true;
+    }
+}
+
+const uint8_t *game_incl(const Game *g, const char *rel, int *kind, uint32_t *size)
+{
+    if (!g || !g->incl) return NULL;
+    uint32_t n;
+    memcpy(&n, g->incl, 4);
+    for (uint32_t k = 0; k < n && 4 + 16 * (k + 1) <= g->incl_size; k++) {
+        uint32_t e[4];
+        memcpy(e, g->incl + 4 + 16 * k, 16);
+        if (e[0] >= g->incl_size || e[2] + e[3] > g->incl_size) continue;
+        if (!incl_name_eq((const char *)g->incl + e[0], rel)) continue;
+        *kind = (int)e[1];
+        *size = e[3];
+        return g->incl + e[2];
+    }
+    return NULL;
 }

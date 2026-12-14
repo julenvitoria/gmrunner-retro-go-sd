@@ -31,7 +31,7 @@ def fmt(w, code):
             arg = f"{kind}{where}.{opd[1]}"
         elif isinstance(opd, tuple) and opd[0] == "func":
             arg = f"{opd[1]}(argc={low})"
-        elif op in (0xB7, 0xB8, 0xB9, 0xBB, 0xBC):
+        elif op in (0xB7, 0xB8, 0xB9, 0xBB, 0xBC) and isinstance(opd, int):
             arg = f"-> {(opd - code.offset) // 4}"
         elif op == 0x82:
             arg = str(low & 0xFF)

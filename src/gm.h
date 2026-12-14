@@ -200,6 +200,7 @@ typedef struct Game {
     /* a pack (PACK chunk, flag bit 0) has the index in the operand's low 24
        bits instead: no map, no search */
     bool refs_inline;
+    const uint8_t *incl; uint32_t incl_size;   /* a pack's included files (INCL) */
 } Game;
 
 int  game_load(Game *g, const char *path);   /* 0 ok, prints the reason (PC) */
@@ -279,7 +280,9 @@ typedef struct Runtime {
     int keyboard_lastkey;
     char keyboard_string[1024];      /* typed text: letters, digits, space */
     int view_current;                /* 0 while drawing, 7 in Draw GUI (as GMS 1.4) */
-    char work_dir[256];              /* working_directory: the data file's, with a / */
+    char work_dir[256];
+    char save_dir[256];              /* --save: where the game's writes go; "" drops them */
+    int nximg; uint8_t **ximg;       /* images made at run time from INCL (XIMG_PAGE) */              /* working_directory: the data file's, with a / */
     /* drawing state */
     uint32_t draw_color;
     double draw_alpha;
@@ -343,6 +346,10 @@ int   builtin_var_id(const char *name);      /* -1 if not a builtin var */
 typedef Value (*BuiltinFn)(Inst *self, Inst *other, int argc, Value *argv);
 BuiltinFn ds_fn(const char *name);  /* ds.c: ds_map, ds_list, JSON, text files */
 uint8_t *files_read(const char *path, size_t *size);   /* whole file, NUL-ended */
+bool files_exist(const char *path);
+enum { INCL_RAW = 0, INCL_IMG8 = 1 };
+/* an included file of a pack by its path under working_directory */
+const uint8_t *game_incl(const Game *g, const char *rel, int *kind, uint32_t *size);
 uint32_t *draw_load_image(const char *path, int *w, int *h);  /* RGBA, NULL if not */
 BuiltinFn builtin_fn(const char *name);
 void  unimplemented(const char *what);
@@ -369,6 +376,13 @@ void  draw_set_fb16(uint16_t *px, int stride);
 uint32_t *dyn_pixels(int k);                 /* allocates a surface's on first use */
 void  dyn_free(int k);
 #define DYN_PAGE 0x8000
+#define XIMG_PAGE 0x4000                     /* Tpag page: R->ximg[page & 0x3FFF] */
+/* an included IMG8 image cut into n frames side by side, each an IMG8 of
+   its own in RAM (the palette copied, the rows re-encoded): the first's
+   index in R->ximg, -1 if out of memory; removeback makes the bottom-left
+   pixel's index transparent */
+int   draw_ximg_frames(const uint8_t *img, int n, bool removeback, int *fw, int *h);
+const char *files_rel(const char *path);   /* a path relative to working_directory */
 void  draw_circle(double x, double y, double r, bool outline, uint32_t c, double alpha);
 void  draw_rect(double x1, double y1, double x2, double y2, uint32_t c,
                 double alpha);

@@ -740,39 +740,6 @@ FN(audio_is_playing) { UNUSED; return v_real(audio_playing((int)N(0))); }
 FN(audio_pause_all) { UNUSED; audio_pause_all(true); return v_real(0); }
 FN(audio_resume_all) { UNUSED; audio_pause_all(false); return v_real(0); }
 
-/* ini: in memory, one file at a time; entries made as they are written */
-static struct IniEntry { char *key; double v; } *ini;
-static int nini, cap_ini;
-static double *ini_slot(const char *sec, const char *key, bool make)
-{
-    char k[96];
-    snprintf(k, sizeof k, "%s/%s", sec, key);
-    for (int i = 0; i < nini; i++) if (!strcmp(ini[i].key, k)) return &ini[i].v;
-    if (!make) return NULL;
-    if (nini == cap_ini) {
-        cap_ini = cap_ini ? cap_ini * 2 : 16;
-        ini = realloc(ini, sizeof *ini * (size_t)cap_ini);
-    }
-    ini[nini].key = strdup(k);
-    ini[nini].v = 0;
-    return &ini[nini++].v;
-}
-FN(ini_open) { UNUSED; return v_real(0); }
-FN(ini_close) { UNUSED; return v_real(0); }
-FN(ini_read_real)
-{
-    UNUSED;
-    double *p = ini_slot(v_cstr(A(0)), v_cstr(A(1)), false);
-    return v_real(p ? *p : N(2));
-}
-FN(ini_write_real)
-{
-    UNUSED;
-    double *p = ini_slot(v_cstr(A(0)), v_cstr(A(1)), true);
-    if (p) *p = N(2);
-    return v_real(0);
-}
-
 /* window / display */
 FN(display_get_width) { UNUSED; return v_real(R->fb_w); }
 FN(display_get_height) { UNUSED; return v_real(R->fb_h); }
@@ -950,18 +917,13 @@ static void surf_stretch(int s, double x, double y, double w, double h, uint32_t
 FN(draw_surface_stretched) { UNUSED; surf_stretch((int)N(0), N(1), N(2), N(3), N(4), 0xFFFFFF, R->draw_alpha); return v_real(0); }
 FN(draw_surface_stretched_ext) { UNUSED; surf_stretch((int)N(0), N(1), N(2), N(3), N(4), col(A(5)), N(6)); return v_real(0); }
 
-/* A new sprite on dynamic page d, its width split into n frames side by
-   side; removeback makes the bottom-left pixel's colour transparent. Its
+/* A new sprite of n frames fw x h, each a whole page: for a strip on a
+   dynamic page (base DYN_PAGE) frame k is at x = k * fw of page `first`;
+   for images of their own (base XIMG_PAGE) frame k is page first + k. Its
    mask is its bounding box. -1 when out of memory. */
-static int sprite_from_page(int d, int n, bool removeback, int ox, int oy, const char *name)
+static int sprite_from_frames(int base, int first, int n, int fw, int h, int ox, int oy,
+                              const char *name)
 {
-    int w = R->dyn[d].w, h = R->dyn[d].h, fw = w / n;
-    uint32_t *px = R->dyn[d].px;
-    if (removeback) {
-        uint32_t back = px[(h - 1) * w] & 0xFFFFFF;
-        for (int k = 0; k < w * h; k++)
-            if ((px[k] & 0xFFFFFF) == back) px[k] = 0;
-    }
     Game *g = R->g;
     Tpag *t = calloc((size_t)n, sizeof(Tpag));
     const Tpag **frames = calloc((size_t)n, sizeof(Tpag *));
@@ -969,10 +931,11 @@ static int sprite_from_page(int d, int n, bool removeback, int ox, int oy, const
     if (!t || !frames || !ns) { free(t); free(frames); return -1; }
     g->sprites = ns;
     for (int k = 0; k < n; k++) {
-        t[k].sx = (uint16_t)(k * fw);
+        bool dyn = base == DYN_PAGE;
+        t[k].sx = (uint16_t)(dyn ? k * fw : 0);
         t[k].sw = t[k].tw = t[k].bw = (uint16_t)fw;
         t[k].sh = t[k].th = t[k].bh = (uint16_t)h;
-        t[k].page = (uint16_t)(DYN_PAGE | d);
+        t[k].page = (uint16_t)(base | (dyn ? first : first + k));
         frames[k] = &t[k];
     }
     Sprite *sp = &g->sprites[g->nsprites];
@@ -984,6 +947,20 @@ static int sprite_from_page(int d, int n, bool removeback, int ox, int oy, const
     sp->nframes = n;
     sp->frames = frames;
     return g->nsprites++;
+}
+
+/* a strip on dynamic page d, n frames; removeback makes the bottom-left
+   pixel's colour transparent */
+static int sprite_from_page(int d, int n, bool removeback, int ox, int oy, const char *name)
+{
+    int w = R->dyn[d].w, h = R->dyn[d].h;
+    uint32_t *px = R->dyn[d].px;
+    if (removeback) {
+        uint32_t back = px[(h - 1) * w] & 0xFFFFFF;
+        for (int k = 0; k < w * h; k++)
+            if ((px[k] & 0xFFFFFF) == back) px[k] = 0;
+    }
+    return sprite_from_frames(DYN_PAGE, d, n, w / n, h, ox, oy, name);
 }
 
 /* sprite_create_from_surface(surf, x, y, w, h, removeback, smooth, xorig,
@@ -1015,6 +992,15 @@ FN(sprite_add)
 {
     UNUSED;
     int w, h, n = (int)N(1);
+    int kind;
+    uint32_t sz;
+    const uint8_t *in = game_incl(R->g, files_rel(v_cstr(A(0))), &kind, &sz);
+    if (in && kind == INCL_IMG8) {             /* a pack: frames drawn from IMG8 */
+        int first = draw_ximg_frames(in, n, v_truthy(A(2)), &w, &h);
+        if (first < 0) return v_real(-1);
+        if (n < 1) n = 1;
+        return v_real(sprite_from_frames(XIMG_PAGE, first, n, w, h, (int)N(4), (int)N(5), "(included)"));
+    }
     uint32_t *img = draw_load_image(v_cstr(A(0)), &w, &h);
     if (!img) return v_real(-1);
     if (n < 1 || n > w) n = 1;
@@ -1375,8 +1361,8 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(gamepad_button_check), E(gamepad_button_check_pressed), E(gamepad_button_check_released),
     E(gamepad_axis_value), E(gamepad_get_device_count), E(gamepad_is_connected),
     E(audio_play_sound), E(sound_play), E(audio_stop_sound), E(audio_stop_all),
-    E(audio_is_playing), E(audio_pause_all), E(audio_resume_all), E(ini_open), E(ini_close),
-    E(ini_read_real), E(ini_write_real), E(display_get_width), E(display_get_height),
+    E(audio_is_playing), E(audio_pause_all), E(audio_resume_all),
+    E(display_get_width), E(display_get_height),
     E(window_set_fullscreen), E(window_get_fullscreen), E(display_set_gui_size),
     E(texture_set_interpolation), E(application_surface_draw_enable), E(draw_sprite),
     E(draw_sprite_ext), E(draw_sprite_stretched), E(draw_sprite_tiled), E(draw_sprite_tiled_ext),
@@ -1406,10 +1392,10 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     { "action_color", f_nothing }, { "mouse_check_button", f_nothing },
     { "gamepad_button_value", f_nothing }, { "gamepad_get_description", f_empty_string },
     { "gamepad_set_button_threshold", f_nothing }, { "virtual_key_add", f_nothing },
-    { "font_add", f_minus_one }, { "ini_write_string", f_nothing },
+    { "font_add", f_minus_one },
     { "sound_global_volume", f_nothing },
     { "window_center", f_nothing }, { "window_set_size", f_nothing },
-    { "file_delete", f_nothing }, { "file_rename", f_nothing },
+    { "file_rename", f_nothing },
     { "file_find_first", f_empty_string }, { "file_find_next", f_empty_string },
     { "file_find_close", f_nothing },
     /* extensions: none is present, every function of one answers 0 or "" */

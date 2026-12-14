@@ -42,8 +42,9 @@ entries, 137,269 instructions):
 - every function it calls is implemented or stubbed; it reads its included
   files at run time -- the language's texts from JSON (`json_decode` into a
   `ds_map`), the language's font and signs from PNG (`sprite_add`,
-  `font_add_sprite_ext`) -- from `working_directory`, the data file's
-  directory (the APK's `assets/` extracted as it is);
+  `font_add_sprite_ext`), the unlocked shortcuts from `spelunky.ini` -- from
+  `working_directory`, the data file's directory (the APK's `assets/`
+  extracted as it is), or from the pack itself (`--include`, below);
 - the intro, the title room with its signs and doors, the start door into a
   generated level (tiles placed with `tile_add`) with the HUD, the player
   walking, jumping and whipping;
@@ -71,11 +72,16 @@ assets from the FONT chunk draw as well as sprite fonts; additive and
 subtractive blending.
 
 Not yet: real-time audio and video output (the PC build is headless),
-gamepads, precise fidelity of event ordering and of collision edge cases,
-saving (file writes are dropped). The console build has no PNG decoder, so
-`sprite_add` there needs the pack to carry a game's included images
-converted (Spelunky's font is one). No timing claim applies to the Game &
-Watch until the port exists.
+gamepads, precise fidelity of event ordering and of collision edge cases.
+No timing claim applies to the Game & Watch until the port exists.
+
+Files and saving: a game's reads look first in the save directory
+(`--save DIR`), then in the pack's included files, then beside the data file;
+its writes -- text files, ini files (kept in memory while open, written on
+`ini_close`), `file_delete` -- go only to the save directory, and without one
+they are dropped. The console build has no PNG decoder: there `sprite_add`
+takes the images the pack carries converted to IMG8, cut into the sprite's
+frames in RAM.
 
 ## The Game & Watch budget, as measured on Maldita Castilla
 
@@ -92,7 +98,14 @@ Watch until the port exists.
 ```bash
 python3 tools/pack.py /path/to/data.win game.gmr      # needs Pillow, numpy
 build/gmrunner game.gmr --frames 3600 ...
+python3 tools/pack.py assets/game.droid game.gmr --include assets   # + included files
 ```
+
+`--include DIR` carries the game's included files in the pack (an INCL
+chunk): images converted to IMG8, everything else unchanged, the data file
+and old packs skipped. Spelunky: 52 images and 15 other files, 0.23 MB; run
+from a directory holding nothing but the pack, it gives the same pixels and
+log over 1,000 frames as the `game.droid` run from `assets/`.
 
 Maldita Castilla: 1,580 images -> 2.56 MB (2 needed quantizing to 256
 colours), WAV effects 6.19 -> 1.56 MB, Ogg music 39.4 MB copied; the pack is
@@ -182,7 +195,7 @@ to plan for.
 |---|---|
 | `gmwin.py` | reader for `data.win` (bytecode 14 to 16): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
 | `disasm.py` | disassembles a code entry: `tools/disasm.py DATA.WIN gml_Object_obj_player_Step_0`, or `--grep NAME` |
-| `pack.py` | converts a `data.win` into a **pack** (`.gmr`) for the Game & Watch: images become 8-bit with a palette each, row-encoded so they draw in place (IMG8 replaces TXTR); WAV effects become IMA ADPCM (SNDA replaces AUDO); everything else is copied. The runner plays a pack exactly like the `data.win` |
+| `pack.py` | converts a `data.win` into a **pack** (`.gmr`) for the Game & Watch: images become 8-bit with a palette each, row-encoded so they draw in place (IMG8 replaces TXTR); WAV effects become IMA ADPCM (SNDA replaces AUDO); with `--include`, the game's included files go in too (INCL); everything else is copied. The runner plays a pack exactly like the `data.win` |
 | `compare_runs.py` | runs the runner twice with the same arguments (two builds, or a data.win and its pack) and compares the logs and every frame: `tools/compare_runs.py OLD_BIN:DATA NEW_BIN:DATA -- --frames 3000 --every 100 --press 100:z --stats`. Scratch under `build/run/`, deleted afterwards |
 | `render_room.py` | draws a room's INITIAL state (no code runs) to PNG: the check that sprites, tiles and rooms are read right (needs Pillow) |
 
@@ -212,7 +225,7 @@ to plan for.
 | `vm.c` | values (refcounted strings, 2-D arrays) and the interpreter |
 | `inst.c` | instances, events with inheritance, motion, paths, collisions (per-pixel masks), views, rooms, the frame loop |
 | `builtins.c` | built-in variables and functions |
-| `ds.c` | `ds_map`, a minimal `ds_list`, `json_decode`/`json_encode`, text files (read whole on open; writes dropped: no save directory yet) |
+| `ds.c` | `ds_map`, a minimal `ds_list`, `json_decode`/`json_encode`; the game's files: text files, ini files, the save directory, the pack's included files |
 | `draw.c` | software renderer (scale, mirror, rotation, alpha, tint, additive blending; tiled backgrounds; surfaces; font assets and sprite fonts) |
 | `audio.c` | the mixer: 32 voices, WAV and streamed Ogg Vorbis, resampled to the output rate |
 | `vorbis.c` | stb_vorbis compiled on its own (its one-letter macros must not reach the rest) |

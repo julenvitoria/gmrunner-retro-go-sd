@@ -2,8 +2,10 @@
  *
  *   gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]
  *                     [--press FRAME:KEY[:LEN]]... [--room NAME] [-v]
- *                     [--watch OBJECT] [--wav FILE] [--rgb565]
+ *                     [--watch OBJECT] [--wav FILE] [--rgb565] [--save DIR]
  *
+ * --save DIR is where the game's file writes and ini files go (and are
+ * read back from first); without it the game cannot save.
  * --wav writes everything the mixer produced, 44.1 kHz stereo 16-bit.
  * --stats prints, per room, the mean and worst per-frame work: bytecode
  * instructions, engine calls, instances alive, pixels blended.
@@ -35,7 +37,7 @@ static int parse_key(const char *s)
 int main(int argc, char **argv)
 {
     const char *path = NULL, *out = "gmrunner-out", *start_room = NULL;
-    const char *watch = NULL, *wav = NULL;
+    const char *watch = NULL, *wav = NULL, *save = NULL;
     int stats = 0;
     long frames = 600, every = 60;
     int verbose = 0;
@@ -48,6 +50,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--room") && i + 1 < argc) start_room = argv[++i];
         else if (!strcmp(argv[i], "--watch") && i + 1 < argc) watch = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
+        else if (!strcmp(argv[i], "--save") && i + 1 < argc) save = argv[++i];
         else if (!strcmp(argv[i], "--press") && i + 1 < argc && npress < 256) {
             char buf[64];
             snprintf(buf, sizeof buf, "%s", argv[++i]);
@@ -65,7 +68,7 @@ int main(int argc, char **argv)
     }
     if (!path) {
         fprintf(stderr, "usage: gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]"
-                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--rgb565] [--stats] [-v]\n");
+                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--rgb565] [--save DIR] [--stats] [-v]\n");
         return 2;
     }
     Game g;
@@ -81,6 +84,10 @@ int main(int argc, char **argv)
         if (n >= (int)sizeof R->work_dir) n = 0;
         memcpy(R->work_dir, path, (size_t)n);
         R->work_dir[n] = 0;
+    }
+    if (save) {
+        mkdir(save, 0755);
+        snprintf(R->save_dir, sizeof R->save_dir, "%s", save);
     }
     if (start_room) {
         int r = game_find_room(&g, start_room);

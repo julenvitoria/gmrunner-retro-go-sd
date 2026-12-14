@@ -32,11 +32,20 @@ data.win the distance to the next use of the same name, a chain the loader
 must walk and keep as a sorted map, 120 KB in Maldita Castilla -- replaced by
 the VARI/FUNC index itself. The top byte (the variable's access kind) stays.
 
+INCL (with --include DIR, before PACK): the game's included files, which it
+    opens by name -- the font sheets sprite_add loads, the locale text. Each
+    image (.png .gif .jpg .bmp) becomes one IMG8 image as above, so the
+    console, which has no PNG decoder, draws it straight from the pack; every
+    other file is copied unchanged.
+        u32 n, then n x { u32 name, u32 kind (0 raw, 1 IMG8), u32 offset,
+        u32 size }; name and offset count from the chunk start, the name is
+        the path relative to DIR with '/' and a NUL; blobs are 4-aligned.
+
 PACK (appended last): u32 version (1), u32 flags (bit 0: references
 resolved). Its presence is what tells the runner the chains are gone.
 
 Run:
-    python3 tools/pack.py DATA.WIN OUT.gmr
+    python3 tools/pack.py DATA.WIN OUT.gmr [--include DIR]
 needs Pillow and numpy. The pack is the user's own derived copy of their game
 and, like the data.win, is never part of this repository.
 """
@@ -131,6 +140,21 @@ def encode_image(rgba):
     return palette, flags, idx.reshape(h, w).astype(np.uint8), quantized
 
 
+def image_blob(rgba):
+    """one IMG8 image -> (bytes, quantized)"""
+    pal, flags, idx, q = encode_image(rgba)
+    rows = [rle_row(r.tolist()) for r in idx]
+    rowofs, acc = [], 0
+    for r in rows:
+        rowofs.append(acc)
+        acc += len(r)
+    h, wd = idx.shape
+    blob = struct.pack("<HHHH", wd, h, len(pal), flags)
+    blob += struct.pack(f"<{len(pal)}I", *pal)
+    blob += struct.pack(f"<{h}I", *rowofs) + b"".join(rows)
+    return blob, q
+
+
 def pack_images(w):
     pages = [np.array(Image.open(io.BytesIO(w.d[png:])).convert("RGBA"))
              for png, _, _ in w.textures]
@@ -145,17 +169,8 @@ def pack_images(w):
             if (t.src_w, t.src_h) != (t.tgt_w, t.tgt_h) and t.tgt_w and t.tgt_h:
                 crop = np.array(Image.fromarray(crop).resize(
                     (t.tgt_w, t.tgt_h), Image.NEAREST))
-            pal, flags, idx, q = encode_image(crop)
+            blob, q = image_blob(crop)
             nquant += q
-            rows = [rle_row(r.tolist()) for r in idx]
-            rowofs, acc = [], 0
-            for r in rows:
-                rowofs.append(acc)
-                acc += len(r)
-            h, wd = idx.shape
-            blob = struct.pack("<HHHH", wd, h, len(pal), flags)
-            blob += struct.pack(f"<{len(pal)}I", *pal)
-            blob += struct.pack(f"<{h}I", *rowofs) + b"".join(rows)
             key_of[k] = len(images)
             images.append(blob)
         tpag_image.append(key_of[k])
@@ -169,6 +184,43 @@ def pack_images(w):
     body = b"".join(b + b"\0" * (-len(b) % 4) for b in images)
     chunk = head + struct.pack(f"<{len(images)}I", *offs) + body
     return chunk, len(images), nquant
+
+
+SKIP = {"data.win", "game.droid", "game.ios", "game.unx"}
+IMAGE_EXT = (".png", ".gif", ".jpg", ".jpeg", ".bmp")
+
+
+def pack_included(root):
+    """every file under root -> (INCL chunk, images, raw files)"""
+    entries = []
+    for d, dirs, files in os.walk(root):
+        dirs.sort()
+        for f in sorted(files):
+            if f.lower() in SKIP or f.lower().endswith(".gmr"):
+                continue                          # the game itself, an old pack
+            path = os.path.join(d, f)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            data = open(path, "rb").read()
+            if f.lower().endswith(IMAGE_EXT):
+                rgba = np.array(Image.open(io.BytesIO(data)).convert("RGBA"))
+                entries.append((rel, 1, image_blob(rgba)[0]))
+            else:
+                entries.append((rel, 0, data))
+    names = b""
+    name_at = []
+    base = 4 + 16 * len(entries)
+    for rel, _, _ in entries:
+        name_at.append(base + len(names))
+        names += rel.encode() + b"\0"
+    names += b"\0" * (-(base + len(names)) % 4)
+    acc = base + len(names)
+    table, body = b"", b""
+    for (rel, kind, data), na in zip(entries, name_at):
+        table += struct.pack("<IIII", na, kind, acc + len(body), len(data))
+        body += data + b"\0" * (-len(data) % 4)
+    chunk = struct.pack("<I", len(entries)) + table + names + body
+    nimg = sum(1 for e in entries if e[1] == 1)
+    return chunk, nimg, len(entries) - nimg
 
 # ------------------------------------------------------------------- sound
 
@@ -275,6 +327,9 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("data_win")
     p.add_argument("out")
+    p.add_argument("--include", metavar="DIR",
+                   help="the game's included files (the data.win's directory "
+                        "less the data.win itself) to carry in an INCL chunk")
     a = p.parse_args()
     t0 = time.time()
     w = DataWin(a.data_win)
@@ -309,6 +364,10 @@ def main():
         for addr, k in at.items():
             opw = struct.unpack_from("<I", out, addr + 4)[0]
             struct.pack_into("<I", out, addr + 4, (opw & 0xFF000000) | k)
+    if a.include:
+        incl, ni, nr = pack_included(a.include)
+        out += b"INCL" + struct.pack("<I", len(incl)) + incl
+        print(f"included: {ni} images, {nr} other files -> INCL {len(incl) / 1e6:.2f} MB")
     out += b"PACK" + struct.pack("<III", 8, 1, 1)
     struct.pack_into("<I", out, 4, len(out) - 8)
     with open(a.out, "wb") as f:
