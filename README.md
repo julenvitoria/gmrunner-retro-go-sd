@@ -73,6 +73,7 @@ RGB565 framebuffer, which the console takes from the LCD instead.
 | effects to ADPCM (`--ogg-max`, default 10 s) | 1,526 KB | 1,507 KB |
 | music too, mono 22.05 kHz (`--music-rate 22050`) | 1,351 KB | 1,333 KB |
 | `Inst` 384 -> 224 bytes, `Value` 16 -> 12 | 1,107 KB | 1,095 KB |
+| texture entries and strings read in the file, globals only as written | 1,021 KB | 1,009 KB |
 
 Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
 Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,

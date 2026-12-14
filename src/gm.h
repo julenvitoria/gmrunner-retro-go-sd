@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <string.h>
 
 /* ---------------------------------------------------------------- values */
 
@@ -66,6 +67,7 @@ Value v_tostring(Value v);           /* new reference */
 typedef struct Tpag {
     uint16_t sx, sy, sw, sh, tx, ty, tw, th, bw, bh, page;
 } Tpag;
+_Static_assert(sizeof(Tpag) == 22, "Tpag is the file's TPAG entry, used in place");
 
 typedef struct Sprite {
     const char *name;
@@ -171,8 +173,8 @@ typedef struct Game {
     size_t size;
     const char *name;
     int win_w, win_h;
-    int nstrings; const char **strings;
-    int ntpag; Tpag *tpags;
+    int nstrings; const uint32_t *string_list;  /* STRG's offsets, in the file: game_string() */
+    int ntpag; const Tpag *tpags;    /* in the file when its entries are contiguous */
     int ntex; const uint8_t **tex_png; uint32_t *tex_png_len;
     int nsprites; Sprite *sprites;
     int nbgs; Background *bgs;
@@ -291,7 +293,12 @@ typedef struct Runtime {
     double bg_alpha[BGS];
     Room *cur;
     int ntiles; RoomTile *tiles;     /* live copy: tile_layer_* edit it */
+    /* globals: only the variables written as globals get a Value (all
+       names did: 2,480 x 12 bytes for Spelunky); gslot[var] is its index
+       + 1, 0 none (it reads 0) */
     Value *globals;
+    uint16_t *gslot;
+    int nglobals, capglobals;
     double score, lives, health;
     uint64_t frame;
     /* input: keyboard state indexed by vk code */
@@ -375,6 +382,14 @@ uint8_t *files_read(const char *path, size_t *size);   /* whole file, NUL-ended 
 bool files_exist(const char *path);
 enum { INCL_RAW = 0, INCL_IMG8 = 1 };
 /* an included file of a pack by its path under working_directory */
+/* string constant k (STRG points at its length, the text follows) */
+static inline const char *game_string(const Game *g, uint32_t k)
+{
+    if (k >= (uint32_t)g->nstrings) return "";
+    uint32_t v;
+    memcpy(&v, g->string_list + k, 4);
+    return v ? (const char *)g->d + v + 4 : "";
+}
 const uint8_t *game_incl(const Game *g, const char *rel, int *kind, uint32_t *size);
 uint32_t *draw_load_image(const char *path, int *w, int *h);  /* RGBA, NULL if not */
 BuiltinFn builtin_fn(const char *name);

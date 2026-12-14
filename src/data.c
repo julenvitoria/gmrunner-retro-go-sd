@@ -244,17 +244,27 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
 
     uint32_t *p;
     g->nstrings = chunk_list("STRG", &p);
-    g->strings = calloc(g->nstrings, sizeof(char *));
-    for (int i = 0; i < g->nstrings; i++) {
-        uint32_t v; memcpy(&v, &p[i], 4);
-        g->strings[i] = cstr(v + 4);   /* STRG points at the length */
-    }
+    g->string_list = p;               /* resolved on use: 4 bytes a string saved */
 
     ntpag_ptrs = g->ntpag = chunk_list("TPAG", &tpag_ptrs);
-    g->tpags = calloc(g->ntpag, sizeof(Tpag));
-    for (int i = 0; i < g->ntpag; i++) {
+    /* the entries are 22 bytes of u16, the struct's layout, and follow one
+       another (every GMS1 file seen): used where they are, in flash on the
+       console (51 KB of RAM for Spelunky), else copied */
+    bool inplace = g->ntpag > 0;
+    uint32_t first = 0;
+    for (int i = 0; i < g->ntpag && inplace; i++) {
         uint32_t v; memcpy(&v, &tpag_ptrs[i], 4);
-        memcpy(&g->tpags[i], g->d + v, sizeof(Tpag));
+        if (i == 0) first = v;
+        inplace = v == first + (uint32_t)i * sizeof(Tpag) && v % 2 == 0;
+    }
+    if (inplace) g->tpags = (const Tpag *)(const void *)(g->d + first);
+    else {
+        Tpag *t = calloc(g->ntpag > 0 ? (size_t)g->ntpag : 1, sizeof(Tpag));
+        for (int i = 0; i < g->ntpag; i++) {
+            uint32_t v; memcpy(&v, &tpag_ptrs[i], 4);
+            memcpy(&t[i], g->d + v, sizeof(Tpag));
+        }
+        g->tpags = t;
     }
 
     g->ntex = chunk_list("TXTR", &p);

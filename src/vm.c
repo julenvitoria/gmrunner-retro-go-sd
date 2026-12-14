@@ -189,6 +189,27 @@ static Inst *resolve_inst(Frame *f, int it)
     return NULL;
 }
 
+/* global var's Value; NULL when it was never written and create is false
+   (or out of memory). A pointer is good until the next create. */
+static Value *global_slot(int var, bool create)
+{
+    if (var < 0 || var >= R->g->nvars) return NULL;
+    int k = R->gslot[var];
+    if (k) return &R->globals[k - 1];
+    if (!create || R->nglobals >= 0xFFFF) return NULL;
+    if (R->nglobals == R->capglobals) {
+        int cap = R->capglobals ? R->capglobals * 2 : 64;
+        Value *ng = realloc(R->globals, sizeof(Value) * (size_t)cap);
+        if (!ng) return NULL;
+        R->globals = ng;
+        R->capglobals = cap;
+    }
+    Value *v = &R->globals[R->nglobals++];
+    *v = v_real(0);
+    R->gslot[var] = (uint16_t)R->nglobals;
+    return v;
+}
+
 static Value get_var(Frame *f, int var, int it, bool arr, int index)
 {
     Game *g = R->g;
@@ -214,7 +235,8 @@ static Value get_var(Frame *f, int var, int it, bool arr, int index)
             Value v = builtin_get(f->self, var_builtin[var], arr ? index : 0, &h);
             if (h) return v;
         }
-        Value *v = &R->globals[var];
+        Value *v = global_slot(var, false);
+        if (!v) return v_real(0);
         if (arr) { v = arr_slot(v, index, false); if (!v) return v_real(0); }
         v_inc(*v);
         return *v;
@@ -240,7 +262,8 @@ static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
     if (it == -7) {
         slot = local_slot(f, var, true);
     } else if (it == -5 && var_builtin[var] < 0) {
-        slot = &R->globals[var];
+        slot = global_slot(var, true);
+        if (!slot) { v_dec(val); return; }
     } else {
         Inst *i = it == -5 ? f->self : resolve_inst(f, it);
         if (var_builtin[var] >= 0 &&
@@ -248,7 +271,10 @@ static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
             v_dec(val);
             return;
         }
-        if (it == -5) { slot = &R->globals[var]; }
+        if (it == -5) {
+            slot = global_slot(var, true);
+            if (!slot) { v_dec(val); return; }
+        }
         else {
             if (!i) { v_dec(val); return; }
             slot = inst_var(i, var, true);
@@ -499,7 +525,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             case 3: { int64_t v; memcpy(&v, &ins[pc + 1], 8); PUSH(v_real((double)v)); pc += 3; break; }
             case 6: {
                 uint32_t si; memcpy(&si, &ins[pc + 1], 4);
-                PUSH(si < (uint32_t)g->nstrings ? v_str(g->strings[si]) : v_str(""));
+                PUSH(v_str(game_string(g, si)));
                 pc += 2;
                 break;
             }

@@ -951,7 +951,7 @@ int runtime_init(Game *g)
     R->g = g;
     R->next_id = 100000;
     R->pending_room = -1;
-    R->globals = calloc(g->nvars, sizeof(Value));
+    R->gslot = calloc(g->nvars > 0 ? (size_t)g->nvars : 1, sizeof(uint16_t));
     R->lives = 3;
     R->health = 100;
     R->draw_color = 0xFFFFFF;
