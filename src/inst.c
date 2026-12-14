@@ -97,9 +97,66 @@ static void run_event_code(Inst *self, Inst *other, int owner, int type, int sub
     nevstack--;
 }
 
+/* Whether an object (with its ancestors) has the events every instance is
+   asked about every frame -- the steps, the bounds, animation end, the
+   draws, any collision -- one bit each, worked out on the first ask:
+   find_event walked the parents' event lists ~10 times an instance a
+   frame. Events never change at run time. */
+enum { ES_STEP0, ES_STEP1, ES_STEP2, ES_OUT, ES_BOUND, ES_VOUT, ES_VBOUND, ES_ANIM,
+       ES_DRAW, ES_GUI, ES_COLL, ES_N, ES_KNOWN = 15 };
+static uint16_t *evbits;
+
+static int ev_slot(int type, int sub)
+{
+    switch (type) {
+    case EV_STEP: return sub >= 0 && sub <= 2 ? ES_STEP0 + sub : -1;
+    case EV_OTHER:
+        switch (sub) {
+        case 0: return ES_OUT; case 1: return ES_BOUND; case 40: return ES_VOUT;
+        case 50: return ES_VBOUND; case 7: return ES_ANIM; default: return -1;
+        }
+    case EV_DRAW: return sub == 0 ? ES_DRAW : sub == 64 ? ES_GUI : -1;
+    default: return -1;
+    }
+}
+
+static uint16_t obj_evbits(int obj)
+{
+    Game *g = R->g;
+    if (obj < 0 || obj >= g->nobjects) return 1u << ES_KNOWN;
+    if (!evbits) {
+        evbits = calloc((size_t)g->nobjects, sizeof(uint16_t));
+        if (!evbits) return 0;                   /* not known: ask find_event */
+    }
+    uint16_t b = evbits[obj];
+    if (b) return b;
+    static const struct { int type, sub; } q[ES_N] = {
+        [ES_STEP0] = { EV_STEP, 0 }, [ES_STEP1] = { EV_STEP, 1 }, [ES_STEP2] = { EV_STEP, 2 },
+        [ES_OUT] = { EV_OTHER, 0 }, [ES_BOUND] = { EV_OTHER, 1 }, [ES_VOUT] = { EV_OTHER, 40 },
+        [ES_VBOUND] = { EV_OTHER, 50 }, [ES_ANIM] = { EV_OTHER, 7 },
+        [ES_DRAW] = { EV_DRAW, 0 }, [ES_GUI] = { EV_DRAW, 64 },
+    };
+    b = 1u << ES_KNOWN;
+    for (int k = 0; k < ES_N; k++)
+        if (k != ES_COLL && find_event(obj, q[k].type, q[k].sub, NULL) >= 0) b |= 1u << k;
+    for (int o = obj, d = 0; o >= 0 && o < g->nobjects && d < 64; o = g->objects[o].parent, d++)
+        if (obj_nev(&g->objects[o], EV_COLLISION)) { b |= 1u << ES_COLL; break; }
+    return evbits[obj] = b;
+}
+
+/* false only when the object surely has no such event */
+static inline bool may_have(int obj, int type, int sub)
+{
+    int k = ev_slot(type, sub);
+    if (k < 0) return true;
+    uint16_t b = obj_evbits(obj);
+    return !(b >> ES_KNOWN & 1) || (b >> k & 1);
+}
+
 void event_perform(Inst *self, Inst *other, int type, int sub)
 {
     if (!self || self->dead) return;
+    if (!may_have(self->obj, type, sub)) return;
     int owner = -1;
     int code = find_event(self->obj, type, sub, &owner);
     run_event_code(self, other, owner, type, sub, code);
@@ -120,6 +177,9 @@ void event_inherited(Inst *self, Inst *other)
 
 static bool has_event(int obj, int type, int sub)
 {
+    int k = ev_slot(type, sub);
+    uint16_t b = k >= 0 ? obj_evbits(obj) : 0;
+    if (b >> ES_KNOWN & 1) return b >> k & 1;
     return find_event(obj, type, sub, NULL) >= 0;
 }
 
@@ -847,8 +907,61 @@ static void bounds_events(Inst *i)
     }
 }
 
+/* One collision event of a against target, through the grid: the same
+   instances, in the same order, as testing the first n of R->inst. Between
+   two events nothing moves, so the candidates of a's box at the time are
+   all that can hit; after an event (which may move, make or destroy
+   anything) the query is made again and goes on past the last instance
+   tested, in creation order, never past the n that were there. false when
+   the grid cannot answer: the caller scans. */
+static bool collide_grid(Inst *a, int target, int owner, int code, int n)
+{
+    if (n <= 0) return true;
+    uint32_t last = R->inst[n - 1]->seq, done = 0;
+    bool first = true;
+    while (!a->dead) {
+        double l, t, r, b;
+        inst_bbox(a, a->x, a->y, &l, &t, &r, &b);
+        Inst **c;
+        int nc = grid_query(l, t, r, b, target, &c);
+        if (nc < 0) {
+            if (first) return false;
+            /* the grid failed half way (out of memory): finish by scanning */
+            const uint8_t *set = object_set(target);
+            for (int q = 0; q < n && !a->dead; q++) {
+                Inst *o = R->inst[q];
+                if ((!first && o->seq <= done) || o == a || o->dead || !o->active ||
+                    !in_set(set, o->obj, target) || !inst_collide(a, a->x, a->y, o)) continue;
+                if (a->solid || o->solid) { a->x = a->xprev; a->y = a->yprev; inst_moved(a); }
+                run_event_code(a, o, owner, EV_COLLISION, target, code);
+            }
+            return true;
+        }
+        Inst *hit = NULL;
+        for (int k = 0; k < nc; k++) {
+            Inst *o = c[k];
+            if ((!first && o->seq <= done) || o->seq > last) continue;
+            if (o == a || !inst_collide(a, a->x, a->y, o)) continue;
+            hit = o;
+            break;
+        }
+        free(c);
+        if (!hit) return true;
+        if (a->solid || hit->solid) {
+            a->x = a->xprev; a->y = a->yprev;
+            inst_moved(a);
+        }
+        run_event_code(a, hit, owner, EV_COLLISION, target, code);
+        done = hit->seq;
+        first = false;
+    }
+    return true;
+}
+
 static void collisions(Inst *a)
 {
+    uint16_t eb = obj_evbits(a->obj);
+    if ((eb >> ES_KNOWN & 1) && !(eb >> ES_COLL & 1)) return;
     Object *o = &R->g->objects[a->obj];
     (void)o;
     /* every collision event the object (or an ancestor) has */
@@ -864,6 +977,7 @@ static void collisions(Inst *a)
             if (owner != obj) continue;
             int n = R->ninst;
             if (target < 0 || target >= R->g->nobjects) continue;
+            if (collide_grid(a, target, owner, cev[k].code, n)) continue;
             const uint8_t *set = object_set(target);
             for (int q = 0; q < n && !a->dead; q++) {
                 Inst *b = R->inst[q];

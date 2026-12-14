@@ -116,6 +116,16 @@ instead of a `plot()` a pixel. In the level: 11.7 M host instructions a
 frame -> 8.9 M (-24%), identical pixels on both targets (the 565
 rectangles mix like the sprites: one step at most, in Super Crate Box).
 
+Then the frame loop. A collision event tested its instance against every
+instance alive; it now asks the collision grid for the candidates of the
+instance's box, in creation order, and asks again after each event it runs
+(which may move anything), going on past the last one tested -- the same
+hits in the same order. And which of the ~10 events asked of every
+instance every frame (steps, bounds, animation end, draws, collisions) an
+object has, through its parents, is worked out once into a 16-bit mask
+instead of walking the event lists. With the memory work above: 8.9 M ->
+7.09 M host instructions a level frame, identical pixels and logs.
+
 It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
 which leaves a `with` early (`break`/`exit` inside one); a room's creation
 code running as an instance of its own, whose variables last (it was `self`
