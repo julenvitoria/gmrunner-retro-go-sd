@@ -24,7 +24,11 @@ SNDA (replaces AUDO): one entry per AUDO entry.
         entry: u16 codec, u16 channels, u32 rate, u32 frames, u32 bytes, data
     codec 1 = IMA ADPCM, 4 bits a sample, mono, in blocks of 1024 frames,
               each block starting with i16 predictor, u8 step index, u8 0;
-    codec 2 = Ogg Vorbis, copied unchanged.
+    codec 2 = Ogg Vorbis, copied unchanged -- but an Ogg no longer than
+              --ogg-max seconds (default 10: effects, not music) is decoded
+              and stored as codec 1 instead. Every Ogg that plays holds a
+              Vorbis decoder of 30-150 KB in RAM, one per voice; Spelunky's
+              effects are all Ogg, and they were 348 KB at its peak.
 
 References resolved: every instruction that names a variable or a function
 (push/pop of a variable, call) has its operand word's low 24 bits -- in the
@@ -46,7 +50,8 @@ resolved). Its presence is what tells the runner the chains are gone.
 
 Run:
     python3 tools/pack.py DATA.WIN OUT.gmr [--include DIR]
-needs Pillow and numpy. The pack is the user's own derived copy of their game
+needs Pillow and numpy, and soundfile to decode Ogg effects (without it
+they stay Ogg, reported). The pack is the user's own derived copy of their game
 and, like the data.win, is never part of this repository.
 """
 import argparse
@@ -290,9 +295,32 @@ def wav_info(a):
     return ch, rate, bits, b""
 
 
-def pack_sounds(w):
+def ogg_pcm(a):
+    """an Ogg file -> (rate, mono int16 samples), or None without soundfile"""
+    try:
+        import soundfile
+    except ImportError:
+        return None
+    s, rate = soundfile.read(io.BytesIO(a), dtype="int16", always_2d=True)
+    if s.shape[1] > 1:
+        s = s.mean(axis=1).astype(np.int16)        # as the WAV effects
+    else:
+        s = s[:, 0]
+    return rate, np.ascontiguousarray(s)
+
+
+def ogg_seconds(a):
+    try:
+        import soundfile
+    except ImportError:
+        return None
+    return soundfile.info(io.BytesIO(a)).duration
+
+
+def pack_sounds(w, ogg_max=10.0):
     entries = []
-    stats = {"wav_in": 0, "adpcm": 0, "ogg": 0}
+    stats = {"wav_in": 0, "adpcm": 0, "ogg": 0, "ogg_in": 0, "ogg_adpcm": 0,
+             "ogg_kept": 0, "no_decoder": False}
     for p in w.list("AUDO"):
         n = w.u32(p)
         a = w.d[p + 4:p + 4 + n]
@@ -306,8 +334,20 @@ def pack_sounds(w):
             stats["adpcm"] += len(data)
             entries.append(struct.pack("<HHIII", 1, 1, rate, len(s), len(data)) + data)
         elif a[:4] == b"OggS":
-            stats["ogg"] += n
-            entries.append(struct.pack("<HHIII", 2, 0, 0, 0, n) + a)
+            secs = ogg_seconds(a) if ogg_max > 0 else None
+            pcm = ogg_pcm(a) if secs is not None and secs <= ogg_max else None
+            if ogg_max > 0 and secs is None:
+                stats["no_decoder"] = True
+            if pcm:
+                rate, s = pcm
+                data = ima_encode(s)
+                stats["ogg_in"] += n
+                stats["ogg_adpcm"] += len(data)
+                entries.append(struct.pack("<HHIII", 1, 1, rate, len(s), len(data)) + data)
+            else:
+                stats["ogg"] += n
+                stats["ogg_kept"] += 1
+                entries.append(struct.pack("<HHIII", 2, 0, 0, 0, n) + a)
         else:
             entries.append(struct.pack("<HHIII", 0, 0, 0, 0, 0))
     head = struct.pack("<I", len(entries))
@@ -327,6 +367,9 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("data_win")
     p.add_argument("out")
+    p.add_argument("--ogg-max", type=float, default=10.0, metavar="SECONDS",
+                   help="decode Ogg sounds up to this long to IMA ADPCM "
+                        "(0 keeps every Ogg); default 10")
     p.add_argument("--include", metavar="DIR",
                    help="the game's included files (the data.win's directory "
                         "less the data.win itself) to carry in an INCL chunk")
@@ -335,7 +378,7 @@ def main():
     w = DataWin(a.data_win)
     img, nimg, nquant = pack_images(w)
     t1 = time.time()
-    snd, sstats = pack_sounds(w)
+    snd, sstats = pack_sounds(w, a.ogg_max)
     t2 = time.time()
     # every chunk in its original order; TXTR -> IMG8, AUDO -> SNDA. Pointers
     # in the copied chunks are ABSOLUTE file offsets, so a chunk may only be
@@ -375,8 +418,12 @@ def main():
     print(f"{nimg} images ({nquant} quantized) -> IMG8 {len(img) / 1e6:.2f} MB "
           f"(was TXTR {w.chunks['TXTR'][1] / 1e6:.2f} MB of PNG) in {t1 - t0:.0f} s")
     print(f"sounds: WAV {sstats['wav_in'] / 1e6:.2f} MB -> ADPCM "
-          f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg {sstats['ogg'] / 1e6:.2f} MB copied "
-          f"in {t2 - t1:.0f} s")
+          f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg effects {sstats['ogg_in'] / 1e6:.2f} MB -> "
+          f"ADPCM {sstats['ogg_adpcm'] / 1e6:.2f} MB; Ogg {sstats['ogg'] / 1e6:.2f} MB "
+          f"({sstats['ogg_kept']} sounds) copied in {t2 - t1:.0f} s")
+    if sstats["no_decoder"]:
+        print("soundfile is not installed: Ogg effects kept as Ogg "
+              "(each holds a Vorbis decoder in RAM while it plays)")
     print(f"{a.out}: {len(out) / 1e6:.2f} MB (data.win {len(w.d) / 1e6:.2f} MB)")
 
 

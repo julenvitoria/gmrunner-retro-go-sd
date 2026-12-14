@@ -61,6 +61,18 @@ box re-files the instance; `GMR_GRID_CHECK=1` makes the PC build check each
 grid answer against a full scan and abort on a difference (none in the
 Spelunky, Super Crate Box and Maldita Castilla runs).
 
+Memory, measured with massif on a 32-bit PC build (4-byte pointers, as on
+the console; the pack is mapped, as flash will be), over the same run into
+the level: about 1.38 MB of heap in the level, 150 KB of it the RGB565
+framebuffer the console takes from the LCD. The instances are 270 KB (384
+bytes each on ARM, 96 of them alarms), their variables 213 KB, the tables
+copied out of the pack about 230 KB. Spelunky's effects are Ogg, and every
+Ogg that plays holds a Vorbis decoder: 348 KB at the peak. `pack.py` now
+decodes Ogg sounds of up to 10 s (`--ogg-max`) to IMA ADPCM: the peak went
+from 1,571 to 1,393 KB, with the same pixels and log and the mix at 33.7 dB
+SNR. The music's one decoder is still 174 KB; `--ogg-max 1000` converts it
+too (1,217 KB peak) at the price of a 12.8 MB pack instead of 7.1.
+
 Then the drawing, half of what was left. An image with no partial alpha
 stores each pixel of its row tokens as it is (the format never puts index 0
 in a token), repeats are filled two pixels a store, and a row that lands
