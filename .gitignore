@@ -2,3 +2,6 @@ build/
 *.win
 *.png
 __pycache__/
+port/build/
+port/gmr.bin
+!port/assets/*.png

@@ -224,6 +224,7 @@ static uint32_t next_seq;
 static Inst *inst_new(int obj, double x, double y, int id)
 {
     Game *g = R->g;
+    if ((R->ninst & 63) == 0) gmr_poll();      /* a room's creation makes hundreds */
     Inst *i = calloc(1, sizeof(Inst));
     i->id = id > 0 ? id : R->next_id++;
     if (i->id >= R->next_id) R->next_id = i->id + 1;
@@ -1317,6 +1318,24 @@ void runtime_frame(void)
     }
 }
 
+void game_fb_size(const Game *g, int *w, int *h)
+{
+    *w = g->win_w;
+    *h = g->win_h;
+    for (int i = 0; i < g->nrooms; i++) {
+        const Room *rm = &g->rooms[i];
+        RoomView v[8];
+        room_views(g, rm, v);
+        if ((rm->flags & 1) && v[0].enabled) {
+            /* the view, not the port: the game's own resolution (Super
+               Crate Box draws 240x160 into a 960x640 port) */
+            *w = v[0].wview;
+            *h = v[0].hview;
+            return;
+        }
+    }
+}
+
 int runtime_init(Game *g)
 {
     R = calloc(1, sizeof(Runtime));
@@ -1332,20 +1351,7 @@ int runtime_init(Game *g)
     R->draw_alpha = 1;
     R->font = -1;
     R->rng = 0x9E3779B97F4A7C15ull;
-    R->fb_w = g->win_w;
-    R->fb_h = g->win_h;
-    for (int i = 0; i < g->nrooms; i++) {
-        Room *rm = &g->rooms[i];
-        RoomView v[8];
-        room_views(g, rm, v);
-        if ((rm->flags & 1) && v[0].enabled) {
-            /* the view, not the port: the game's own resolution (Super
-               Crate Box draws 240x160 into a 960x640 port) */
-            R->fb_w = v[0].wview;
-            R->fb_h = v[0].hview;
-            break;
-        }
-    }
+    game_fb_size(g, &R->fb_w, &R->fb_h);
     draw_init();
     audio_init();
     /* the first room's instances keep their ids above the placed ones */

@@ -688,6 +688,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_da: {                              /* call */
         int ref = game_ref(g, &ins[pc]);
+        if ((++R->st_calls & 255) == 0) gmr_poll();
         int argn = (uint16_t)LOW;
         Value args[16];
         for (int k = 0; k < argn; k++) {
@@ -696,7 +697,6 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         }
         if (argn > 16) argn = 16;
         Value r = v_real(0);
-        R->st_calls++;
         vtop = base + sp;                     /* a nested vm_run starts above */
         if (ref >= 0) {
             int fi = ref & 0x3FFFFFFF;

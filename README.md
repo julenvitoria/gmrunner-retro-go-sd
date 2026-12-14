@@ -162,7 +162,12 @@ subtractive blending.
 
 Not yet: real-time audio and video output (the PC build is headless),
 gamepads, precise fidelity of event ordering and of collision edge cases.
-No timing claim applies to the Game & Watch until the port exists.
+No timing claim applies to the Game & Watch until it runs on one.
+
+**The console port** is in [`port/`](port/README.md): `make -C port` builds
+`gmr.bin`, a Retro-Go SD external core. Under gwemu, with the real firmware,
+Spelunky's pack is cached into the QSPI flash, its intro scene draws and the
+game runs at its 30 frames a second; not yet tried on hardware.
 
 Files and saving: a game's reads look first in the save directory
 (`--save DIR`), then in the pack's included files, then beside the data file;

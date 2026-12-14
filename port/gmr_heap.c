@@ -1,0 +1,93 @@
+/* The runner's heap on the console: TLSF (third_party/tlsf) over what is
+   left of RAM_EMU after the core's code and BSS.
+
+   The SDK's malloc is the firmware's AHB newlib heap, ~56 KB; the runner
+   keeps several hundred KB of instances, variables, strings and decoders,
+   and frees as it goes (a `with` list, a string, a destroyed instance every
+   frame), which the RAM_EMU bump pool (ram_malloc, no free) cannot serve.
+   TLSF: O(1) malloc and free, 4 bytes a block, low fragmentation.
+
+   The names malloc/calloc/realloc/free defined here are renamed to core_*
+   by the SDK's objcopy step like every call to them, so they meet; the
+   Makefile sets GW_CORE_BRIDGE_DISABLE_SDK_MALLOC so the bridge defines
+   neither. Blocks are 4-byte aligned on a 32-bit build, which is all a
+   Cortex-M7 needs for a double (VLDR/LDRD take any word address). */
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define tlsf_assert(x) ((void)0)
+#include "../third_party/tlsf/tlsf.c"
+
+#include "gmr_heap.h"
+
+static tlsf_t heap;
+static size_t heap_size, heap_used, heap_peak;
+
+bool gmr_heap_init(void *mem, size_t size)
+{
+    heap = tlsf_create_with_pool(mem, size);
+    heap_size = heap ? size : 0;
+    heap_used = heap_peak = 0;
+    return heap != NULL;
+}
+
+static void count(void *p, int sign)
+{
+    if (!p) return;
+    size_t n = tlsf_block_size(p);
+    if (sign > 0) {
+        heap_used += n;
+        if (heap_used > heap_peak) heap_peak = heap_used;
+    } else heap_used -= n;
+}
+
+void *malloc(size_t n)
+{
+    if (!heap) return NULL;
+    void *p = tlsf_malloc(heap, n ? n : 1);
+    count(p, 1);
+    return p;
+}
+
+void free(void *p)
+{
+    if (!p || !heap) return;
+    count(p, -1);
+    tlsf_free(heap, p);
+}
+
+/* tlsf_malloc, not malloc: GCC turns malloc + memset(0) into a call to
+   calloc, which here is this function -- an endless tail call */
+void *calloc(size_t a, size_t b)
+{
+    if (!heap || (b && a > SIZE_MAX / b)) return NULL;
+    size_t n = a * b;
+    void *p = tlsf_malloc(heap, n ? n : 1);
+    if (p) {
+        count(p, 1);
+        memset(p, 0, n);
+    }
+    return p;
+}
+
+void *realloc(void *p, size_t n)
+{
+    if (!heap) return NULL;
+    if (!p) return malloc(n);
+    if (!n) { free(p); return NULL; }
+    size_t old = tlsf_block_size(p);
+    void *q = tlsf_realloc(heap, p, n);
+    if (q) {                                 /* moved or resized: count the new block */
+        heap_used -= old;
+        count(q, 1);
+    }
+    return q;
+}
+
+void gmr_heap_stats(size_t *size, size_t *used, size_t *peak)
+{
+    *size = heap_size;
+    *used = heap_used;
+    *peak = heap_peak;
+}

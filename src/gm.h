@@ -422,6 +422,16 @@ void  inst_sync_polar(Inst *i);         /* speed/dir from hspeed/vspeed */
 void  room_goto(int room);
 void  runtime_frame(void);
 int   runtime_init(Game *g);
+/* the drawing size runtime_init() will pick: the first room with views on
+   gives its view 0's, else the window's (so the console can place it) */
+void  game_fb_size(const Game *g, int *w, int *h);
+
+/* What the platform provides (the PC's main.c, the console's port):
+   making a directory for the game's saves, and a call now and then during a
+   long frame (instance creation, script calls) -- the console feeds its
+   watchdog there, as a room's creation can outlast it. */
+int   gmr_mkdir(const char *path);
+void  gmr_poll(void);
 
 /* targets of `with`, `instance_number` and friends: an instance id, an
    object index (with descendants), or all (-3) */

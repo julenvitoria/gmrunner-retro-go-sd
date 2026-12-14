@@ -34,6 +34,9 @@ static int parse_key(const char *s)
     return atoi(s);
 }
 
+int gmr_mkdir(const char *path) { return mkdir(path, 0755); }
+void gmr_poll(void) {}
+
 int main(int argc, char **argv)
 {
     const char *path = NULL, *out = "gmrunner-out", *start_room = NULL;

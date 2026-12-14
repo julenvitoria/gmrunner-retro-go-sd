@@ -1,0 +1,279 @@
+/* gmrunner on the Game & Watch: the Retro-Go SD external core.
+
+   The firmware loads this core into RAM_EMU and calls app_main(); the game is
+   the selected .gmr pack (tools/pack.py), which the firmware caches into the
+   QSPI flash and maps, so the runner reads it in place as it reads a mapped
+   file on the PC (Game.d is const). What lives here: the heap, the frame
+   loop, and the three things the PC's main.c does with files instead --
+   the screen, the sound and the keys.
+
+   Screen: the runner draws RGB565 straight into the LCD's back buffer
+   (draw_set_fb16), its frame centred on the 320x240 panel, and the buffers
+   swap at the end of the frame. Every frame is cleared by the runner
+   (draw_frame), so nothing relies on the previous frame being there.
+   Sound: the runner's stereo mix at SAMPLE_RATE, summed to mono, scaled by
+   the menu volume, one DMA half-buffer per game frame. Pacing: the
+   firmware's frame loop at the room's speed, and the audio DMA. */
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdio.h>
+
+#include "common.h"
+#include "gw_lcd.h"
+#include "gw_audio.h"
+#include "rom_manager.h"
+#include "odroid_system.h"
+#include "odroid_overlay.h"
+#include "odroid_settings.h"
+#include "odroid_sdcard.h"
+#include "gw_malloc.h"
+#include "gw_core_bridge.h"
+
+#include "gm.h"
+#include "gmr_heap.h"
+
+#define APP_ID          1           /* APPID_CORE */
+#define SAMPLE_RATE     22050
+#define LCD_W           GW_LCD_WIDTH
+#define LCD_H           GW_LCD_HEIGHT
+/* RAM_EMU left free for the firmware's own ram_malloc callers (none run
+   while a core does, but the overlay's file cache can) */
+#define RAM_RESERVE     (8 * 1024)
+
+/* Read by a probe (probe.py --watch): how far start-up got, frames run */
+volatile uint32_t gmr_stage, gmr_frames, gmr_heap_used, gmr_heap_peak;
+enum { ST_ENTRY = 1, ST_HEAP, ST_CACHED, ST_LOADED, ST_RUNNING, ST_FAILED = 0xDEAD };
+
+static Game game;
+static int fb_x, fb_y;              /* the game's frame on the panel */
+static int speed;                   /* frames a second, the room's */
+static uint16_t *drawn;             /* the buffer the last frame went into */
+static int16_t mix[2 * AUDIO_BUFFER_LENGTH];
+
+/* ---------------------------------------------------------------- platform */
+
+int gmr_mkdir(const char *path) { return odroid_sdcard_mkdir(path); }
+
+void gmr_poll(void) { wdog_refresh(); }
+
+/* ------------------------------------------------------------------- input */
+
+/* GameMaker key codes */
+enum { VK_ENTER = 13, VK_SHIFT = 16, VK_ESCAPE = 27, VK_SPACE = 32,
+       VK_LEFT = 37, VK_UP = 38, VK_RIGHT = 39, VK_DOWN = 40 };
+
+/* The buttons the game sees, as keys. Mario's console has GAME and TIME
+   (ODROID_INPUT_START / _SELECT); Zelda's also START and SELECT (_X / _Y).
+   PAUSE/SET stays the firmware's menu. A default for now: a game's own
+   controls are a per-game setting still to come. */
+static const struct { int button, key; } keymap[] = {
+    { ODROID_INPUT_UP, VK_UP }, { ODROID_INPUT_DOWN, VK_DOWN },
+    { ODROID_INPUT_LEFT, VK_LEFT }, { ODROID_INPUT_RIGHT, VK_RIGHT },
+    { ODROID_INPUT_A, 'Z' }, { ODROID_INPUT_B, 'X' },
+    { ODROID_INPUT_START, VK_ENTER }, { ODROID_INPUT_SELECT, VK_ESCAPE },
+    { ODROID_INPUT_X, VK_SPACE }, { ODROID_INPUT_Y, VK_SHIFT },
+};
+
+static void input_read(const odroid_gamepad_state_t *joy)
+{
+    memset(R->key, 0, sizeof R->key);
+    for (size_t k = 0; k < sizeof keymap / sizeof keymap[0]; k++)
+        if (joy->values[keymap[k].button]) {
+            R->key[keymap[k].key] = 1;
+            R->keyboard_lastkey = keymap[k].key;
+        }
+}
+
+/* ------------------------------------------------------------------- video */
+
+/* point the runner at this frame's back buffer */
+static void target_back_buffer(void)
+{
+    uint16_t *fb = lcd_get_active_buffer();
+    draw_set_fb16(fb + fb_y * LCD_W + fb_x, LCD_W);
+    drawn = fb;
+}
+
+/* the pause menu repaints over the last frame: put it in the back buffer */
+static void repaint(void)
+{
+    uint16_t *fb = lcd_get_active_buffer();
+    if (drawn && drawn != fb) memcpy(fb, drawn, LCD_W * LCD_H * sizeof(uint16_t));
+}
+
+/* ------------------------------------------------------------------- sound */
+
+static int room_speed(void)
+{
+    int s = R->room >= 0 && R->room < game.nrooms ? game.rooms[R->room].speed : 0;
+    return s > 0 ? s : 30;
+}
+
+static void audio_restart(void)
+{
+    int n = SAMPLE_RATE / speed;
+    if (n > AUDIO_BUFFER_LENGTH) n = AUDIO_BUFFER_LENGTH;
+    common_emu_state.frame_time_10us = (int16_t)(100000 / speed);
+    audio_stop_playing();
+    audio_clear_buffers();
+    audio_start_playing((uint16_t)n);
+}
+
+static void audio_submit(void)
+{
+    int n = audio_get_buffer_length();
+    if (n > AUDIO_BUFFER_LENGTH) n = AUDIO_BUFFER_LENGTH;
+    audio_mix(mix, n, SAMPLE_RATE);          /* always: voices advance with the game */
+    int16_t *out = audio_get_active_buffer();
+    if (!out) return;
+    if (common_emu_sound_loop_is_muted()) {
+        memset(out, 0, (size_t)n * sizeof(int16_t));
+        return;
+    }
+    int vol = common_emu_sound_get_volume();  /* 0..255 */
+    for (int k = 0; k < n; k++) {
+        int s = (mix[2 * k] + mix[2 * k + 1]) * vol >> 9;
+        out[k] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
+    }
+}
+
+/* ------------------------------------------------------- firmware callbacks */
+
+static bool load_state(const char *path) { (void)path; return false; }
+static bool save_state(const char *path) { (void)path; return false; }
+
+static void *screenshot(void)
+{
+    repaint();
+    return lcd_get_active_buffer();
+}
+
+static void sleep_wake(void)
+{
+    odroid_audio_init(SAMPLE_RATE);
+    audio_restart();
+}
+
+/* ------------------------------------------------------------------ errors */
+
+static void fail(const char *what, const char *detail)
+{
+    gmr_stage = ST_FAILED;
+    printf("gmrunner: %s %s\n", what, detail ? detail : "");
+    gw_firmware_abi()->draw_error_screen("gmrunner", what, detail ? detail : "");
+    lcd_swap();
+    for (;;) {
+        wdog_refresh();
+        odroid_gamepad_state_t joy;
+        odroid_input_read_gamepad(&joy);
+        if (joy.values[ODROID_INPUT_B] || joy.values[ODROID_INPUT_POWER])
+            odroid_system_switch_app(0);
+        HAL_Delay(20);
+    }
+}
+
+/* the save directory: /data/gmr/<pack's name without extension> */
+static void set_paths(const char *rom)
+{
+    const char *base = strrchr(rom, '/');
+    base = base ? base + 1 : rom;
+    size_t dir = (size_t)(base - rom);
+    if (dir < sizeof R->work_dir) {
+        memcpy(R->work_dir, rom, dir);
+        R->work_dir[dir] = 0;
+    }
+    char stem[96];
+    snprintf(stem, sizeof stem, "%.95s", base);
+    char *dot = strrchr(stem, '.');
+    if (dot) *dot = 0;
+    gmr_mkdir("/data");
+    gmr_mkdir("/data/gmr");
+    snprintf(R->save_dir, sizeof R->save_dir, "/data/gmr/%s", stem);
+    gmr_mkdir(R->save_dir);
+}
+
+/* -------------------------------------------------------------------- main */
+
+void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
+{
+    /* The launcher resumes the last game at boot with load and start_paused
+       set: paused so a restored save state does not run off at once. This
+       core has no save states yet, so there is nothing to hold still for:
+       it starts running (as DosAT does). */
+    (void)load; (void)save_slot;
+    start_paused = 0;
+    gw_core_bridge_init();
+    gmr_stage = ST_ENTRY;
+
+    /* the heap: RAM_EMU after the core's BSS, all of it but a reserve */
+    ram_start = (uint32_t)&__CORE_BSS_END__;
+    size_t avail = ram_get_free_size();
+    size_t heap_n = avail > RAM_RESERVE ? avail - RAM_RESERVE : 0;
+    void *heap_mem = heap_n ? ram_malloc(heap_n) : NULL;
+
+    common_emu_state.pause_after_frames = start_paused ? 2 : 0;
+    odroid_system_init(APP_ID, SAMPLE_RATE);
+    odroid_system_emu_init(&load_state, &save_state, &screenshot, NULL, &sleep_wake, NULL, NULL);
+    if (start_paused) odroid_audio_mute(true);
+    lcd_clear_buffers();
+
+    if (!heap_mem || !gmr_heap_init(heap_mem, heap_n)) fail("no memory for the heap", NULL);
+    printf("gmrunner: heap %u KB at %p\n", (unsigned)(heap_n >> 10), heap_mem);
+    gmr_stage = ST_HEAP;
+
+    if (!ACTIVE_FILE || !ACTIVE_FILE->path[0]) fail("no game selected", NULL);
+    uint32_t size = ACTIVE_FILE->size;
+    const uint8_t *data = odroid_overlay_cache_file_in_flash(ACTIVE_FILE->path, &size, false);
+    if (!data || size < 16) fail("cannot read", ACTIVE_FILE->path);
+    gmr_stage = ST_CACHED;
+    if (game_load_mem(&game, data, size)) fail("not a pack this runner reads", ACTIVE_FILE->name);
+
+    int w, h;
+    game_fb_size(&game, &w, &h);
+    if (w <= 0 || h <= 0 || w > LCD_W || h > LCD_H) {
+        char d[48];
+        snprintf(d, sizeof d, "%dx%d is larger than the screen", w, h);
+        fail("resolution not supported yet", d);
+    }
+    gmr_stage = ST_LOADED;
+    fb_x = (LCD_W - w) / 2;
+    fb_y = (LCD_H - h) / 2;
+
+    target_back_buffer();                    /* runtime_init draws into it */
+    if (runtime_init(&game)) fail("the game did not start", NULL);
+    set_paths(ACTIVE_FILE->path);
+    speed = room_speed();
+    audio_restart();
+
+    odroid_dialog_choice_t options[] = { ODROID_DIALOG_CHOICE_LAST };
+    gmr_stage = ST_RUNNING;
+    for (;;) {
+        wdog_refresh();
+        bool draw = common_emu_frame_loop();
+        odroid_gamepad_state_t joy;
+        odroid_input_read_gamepad(&joy);
+        common_emu_input_loop(&joy, options, &repaint);
+        input_read(&joy);
+
+        target_back_buffer();
+        runtime_frame();
+        if (R->quit) odroid_system_switch_app(0);
+        gmr_frames++;
+        if ((gmr_frames & 31) == 0) {
+            size_t hs;
+            gmr_heap_stats(&hs, (size_t *)&gmr_heap_used, (size_t *)&gmr_heap_peak);
+        }
+        if (draw) {
+            common_ingame_overlay();
+            lcd_swap();
+        }
+
+        if (room_speed() != speed) {
+            speed = room_speed();
+            audio_restart();
+        }
+        audio_submit();
+        common_emu_sound_sync(false);
+    }
+}

@@ -333,7 +333,7 @@ static bool files_write(const char *path, const void *data, size_t n)
     if (!save_path(path, sp, sizeof sp)) return false;
     for (char *q = sp + strlen(R->save_dir) + 1; (q = strchr(q, '/')); q++) {
         *q = 0;
-        mkdir(sp, 0755);
+        gmr_mkdir(sp);
         *q = '/';
     }
     FILE *f = fopen(sp, "wb");
