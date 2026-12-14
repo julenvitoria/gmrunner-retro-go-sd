@@ -78,6 +78,7 @@ pages and write PNGs.
 
 ## License
 
-MIT, see `LICENSE`. `third_party/` keeps its own terms (stb: public domain or
-MIT, at your choice). Games run with this program are their authors' and are
-not covered by it.
+GPL v2, see `COPYING` -- the licence of retro-go, which this core is meant to
+run inside, and of DosAT-retro-go-sd. `third_party/` keeps its own terms
+(stb: public domain or MIT, at your choice), both compatible with the GPL.
+Games run with this program are their authors' and are not covered by it.
