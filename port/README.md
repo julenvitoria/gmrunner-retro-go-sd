@@ -161,6 +161,22 @@ BUSY. To run that measurement without re-caching a large pack under icount,
 boot once normally with `--keep-temp` and start the icount run from the
 kept `extflash.bin` (a `--firmware-dir` holding it) and `sdcard.img`.
 
+**Where the console's time goes** -- not where the PC's does. Sampling the
+PC of the console's binary under gwemu (`probe.py --icount 2 --samples 900
+--interval 0.08 --reg lr`, the samples in level 1-1 mapped to source lines
+with `arm-none-eabi-addr2line` on a `make OPT="-O2 -g"` build, whose binary
+is the same) found, besides drawing: `memcpy` calls for every file word the
+VM read (`-mno-unaligned-access`: see gm.h's `ld32`/`rd32`), string
+constants made and freed every frame with a `strlen` over the external
+flash, `strcmp`/`strlen` through the firmware's table, per-pixel mask tests
+for boxes, and a scan of every instance for each `obj.var`. With those gone
+(and tighter translucent loops), the work a frame in level 1-1, in units of
+1024 DWT cycles (`gmr_work_k`, `gmr_work_drawn_k` and `gmr_drawn` summed
+over the level's ~5,800 frames): drawn 4,835 -> 4,121, not drawn 682 ->
+430. What is left of a drawn frame is mostly blending: the old-TV overlay
+(62 K pixels, ~15 instructions each) and the storm clouds drawn at alpha
+0.9 (~60 K, ~11 each).
+
 Two things the console's C library does differently: it has no floating
 point in printf (numbers are written by `src/fmt.c`, on both builds, checked
 against printf by `make test`), and GCC turns a `malloc` + `memset` into a

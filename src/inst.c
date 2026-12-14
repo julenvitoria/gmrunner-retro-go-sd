@@ -507,12 +507,18 @@ void inst_set_active(Inst *i, bool on)
 
 void inst_set_obj(Inst *i, int obj)
 {
+    inst_epoch++;
     if (!i->dead && i->active && counted(i)) { R->live[i->obj]--; R->live[obj]++; }
     i->obj = obj;
 }
 
 static void grid_flush(void);
 static void grid_remove(Inst *i);
+
+/* raised whenever the instance list loses an entry or one changes its
+   object: the first instance of an object can change only then (new ones
+   go at the end), so vm.c's resolve_inst keeps what it found until it does */
+uint32_t inst_epoch;
 
 static void compact(void)
 {
@@ -524,6 +530,7 @@ static void compact(void)
         if (R->inst[k]->dead) inst_free(R->inst[k]);
         else R->inst[n++] = R->inst[k];
     }
+    if (n != R->ninst) inst_epoch++;
     R->ninst = n;
 }
 

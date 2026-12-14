@@ -452,6 +452,7 @@ void  inst_set_obj(Inst *i, int obj);
 void  event_perform(Inst *self, Inst *other, int type, int sub);
 void  event_inherited(Inst *self, Inst *other);
 bool  object_is(int obj, int ancestor);  /* obj == ancestor or descends */
+extern uint32_t inst_epoch;              /* inst.c: see compact() */
 const Sprite *inst_mask_sprite(const Inst *i);
 void  inst_bbox(const Inst *i, double x, double y,
                 double *l, double *t, double *r, double *b);

@@ -256,9 +256,23 @@ static Inst *resolve_inst(Frame *f, int it)
     if (it == -2) return f->other;
     if (it >= 100000) return inst_by_id(it);
     if (it >= 0) {
+        /* obj.var names the object's first instance: a scan of every
+           instance with object_is each, for obj_player.y read by every
+           platform in a with (5% of a Maldita Castilla level frame). The
+           answer stands until the list loses an entry or one changes its
+           object (inst_epoch) or it dies; none is ever inserted before it. */
+        static struct { int obj; uint32_t epoch; Inst *i; } memo[32];
+        unsigned m = (unsigned)it & 31;
+        if (memo[m].obj == it && memo[m].epoch == inst_epoch && memo[m].i && !memo[m].i->dead)
+            return memo[m].i;
         for (int k = 0; k < R->ninst; k++) {
             Inst *i = R->inst[k];
-            if (!i->dead && object_is(i->obj, it)) return i;
+            if (!i->dead && object_is(i->obj, it)) {
+                memo[m].obj = it;
+                memo[m].epoch = inst_epoch;
+                memo[m].i = i;
+                return i;
+            }
         }
     }
     return NULL;
