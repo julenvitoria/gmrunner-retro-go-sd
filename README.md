@@ -124,7 +124,13 @@ hits in the same order. And which of the ~10 events asked of every
 instance every frame (steps, bounds, animation end, draws, collisions) an
 object has, through its parents, is worked out once into a 16-bit mask
 instead of walking the event lists. With the memory work above: 8.9 M ->
-7.09 M host instructions a level frame, identical pixels and logs.
+7.09 M host instructions a level frame, identical pixels and logs. The
+per-ancestor object sets that `with` and collisions test against had one
+slot per ancestor number and rebuilt each other ~70 times a frame: four
+ways now, and an object nothing inherits from needs no set at all. And
+`instance_exists` reads a count per object of live, active instances
+(kept by the few writes of `dead`, `active` and `obj`) instead of
+scanning: 6.24 M.
 
 It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
 which leaves a `with` early (`break`/`exit` inside one); a room's creation

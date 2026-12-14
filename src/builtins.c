@@ -295,7 +295,7 @@ FN(instance_change)
     if (v_truthy(A(1))) event_perform(self, self, EV_DESTROY, 0);
     Object *o = &R->g->objects[obj];
     if (!inst_unshare(self)) return v_real(0);   /* its names were its old object's */
-    self->obj = obj;
+    inst_set_obj(self, obj);
     self->sprite = o->sprite;
     self->mask = o->mask;
     inst_moved(self);
@@ -546,7 +546,7 @@ FN(instance_activate_object)
     for (int k = 0; k < R->ninst; k++) {
         Inst *i = R->inst[k];
         if (!i->dead && (obj == -3 || (obj >= 100000 ? i->id == obj : object_is(i->obj, obj))))
-            i->active = true;
+            inst_set_active(i, true);
     }
     return v_real(0);
 }
@@ -558,7 +558,7 @@ FN(instance_deactivate_object)
     for (int k = 0; k < R->ninst; k++) {
         Inst *i = R->inst[k];
         if (!i->dead && (obj == -3 || (obj >= 100000 ? i->id == obj : object_is(i->obj, obj))))
-            i->active = false;
+            inst_set_active(i, false);
     }
     return v_real(0);
 }
@@ -566,7 +566,7 @@ FN(instance_deactivate_object)
 FN(instance_activate_all)
 {
     UNUSED;
-    for (int k = 0; k < R->ninst; k++) R->inst[k]->active = true;
+    for (int k = 0; k < R->ninst; k++) inst_set_active(R->inst[k], true);
     return v_real(0);
 }
 
@@ -575,7 +575,7 @@ FN(instance_deactivate_all)
     UNUSED;
     bool notme = v_truthy(A(0));
     for (int k = 0; k < R->ninst; k++)
-        if (!(notme && R->inst[k] == self)) R->inst[k]->active = false;
+        if (!(notme && R->inst[k] == self)) inst_set_active(R->inst[k], false);
     return v_real(0);
 }
 
@@ -587,7 +587,7 @@ FN(instance_activate_region)
     for (int k = 0; k < R->ninst; k++) {
         Inst *i = R->inst[k];
         bool in = i->x >= l && i->x < r && i->y >= t && i->y < b;
-        if (in == inside) i->active = true;
+        if (in == inside) inst_set_active(i, true);
     }
     return v_real(0);
 }

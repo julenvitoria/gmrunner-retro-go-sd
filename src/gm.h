@@ -357,6 +357,7 @@ typedef struct Runtime {
     Value *globals;
     uint16_t *gslot;
     struct ObjShapes **shapes;       /* per object, made on demand (inst.c) */
+    int *live;                       /* per object: instances neither dead nor inactive */
     int nglobals, capglobals;
     double score, lives, health;
     uint64_t frame;
@@ -405,6 +406,10 @@ extern Runtime *R;
 Inst *inst_create(int obj, double x, double y, bool run_create);
 Inst *inst_by_id(int id);
 void  inst_destroy(Inst *i, bool run_event);
+/* every write of active, dead or obj goes through these: they keep the
+   count of live, active instances per object that target_any() reads */
+void  inst_set_active(Inst *i, bool on);
+void  inst_set_obj(Inst *i, int obj);
 void  event_perform(Inst *self, Inst *other, int type, int sub);
 void  event_inherited(Inst *self, Inst *other);
 bool  object_is(int obj, int ancestor);  /* obj == ancestor or descends */

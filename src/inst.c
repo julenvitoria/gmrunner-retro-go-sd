@@ -26,35 +26,55 @@ static bool object_is_walk(int obj, int ancestor)
 
 /* The hierarchy never changes, and a with or a collision test asks the
    same question of every instance: so the answer for every object is kept
-   as a bit set per ancestor, in IS_SLOTS slots picked by the ancestor's
-   number (Spelunky: 461 objects, 58 bytes a set). */
+   as a bit set per ancestor, in IS_SLOTS slots (Spelunky: 461 objects, 58
+   bytes a set), IS_WAYS for each ancestor % (IS_SLOTS / IS_WAYS), replaced
+   in turn. An object no other has as parent needs no set: only itself is
+   one of it (LEAF). With one slot an ancestor, those that shared one
+   rebuilt each other's set ~70 times a Spelunky level frame. */
 #define IS_SLOTS 64
+#define IS_WAYS 4
+static const uint8_t LEAF[1];
 static const uint8_t *object_set(int ancestor)    /* NULL: out of memory */
 {
-    static uint8_t *sets;
+    static uint8_t *sets, *kids;                 /* kids: a bit per object that is a parent */
     static int tag[IS_SLOTS], nbytes, nobj;
+    static uint8_t next[IS_SLOTS / IS_WAYS];
     Game *g = R->g;
     if (nobj != g->nobjects) {
         free(sets);
         nbytes = (g->nobjects + 7) / 8;
-        sets = malloc((size_t)nbytes * IS_SLOTS);
+        sets = malloc((size_t)nbytes * (IS_SLOTS + 1));
         nobj = sets ? g->nobjects : 0;
         for (int k = 0; k < IS_SLOTS; k++) tag[k] = -1;
         if (!sets) return NULL;
+        kids = sets + (size_t)nbytes * IS_SLOTS;
+        memset(kids, 0, (size_t)nbytes);
+        for (int o = 0; o < nobj; o++) {
+            int p = g->objects[o].parent;
+            if (p >= 0 && p < nobj) kids[p >> 3] |= (uint8_t)(1 << (p & 7));
+        }
     }
-    int k = ancestor % IS_SLOTS;
-    uint8_t *set = sets + (size_t)k * nbytes;
-    if (tag[k] != ancestor) {
+    if (ancestor >= 0 && ancestor < nobj && !(kids[ancestor >> 3] >> (ancestor & 7) & 1))
+        return LEAF;
+    int w = ancestor % (IS_SLOTS / IS_WAYS), k = -1;
+    for (int j = 0; j < IS_WAYS; j++)
+        if (tag[w * IS_WAYS + j] == ancestor) { k = w * IS_WAYS + j; break; }
+    uint8_t *set;
+    if (k < 0) {
+        k = w * IS_WAYS + next[w];
+        next[w] = (uint8_t)((next[w] + 1) % IS_WAYS);
+        set = sets + (size_t)k * nbytes;
         memset(set, 0, (size_t)nbytes);
         for (int o = 0; o < nobj; o++)
             if (object_is_walk(o, ancestor)) set[o >> 3] |= (uint8_t)(1 << (o & 7));
         tag[k] = ancestor;
-    }
+    } else set = sets + (size_t)k * nbytes;
     return set;
 }
 
 static inline bool in_set(const uint8_t *set, int obj, int ancestor)
 {
+    if (set == LEAF) return obj == ancestor;
     return set ? set[obj >> 3] >> (obj & 7) & 1 : object_is_walk(obj, ancestor);
 }
 
@@ -120,7 +140,7 @@ static int ev_slot(int type, int sub)
     }
 }
 
-static uint16_t obj_evbits(int obj)
+static uint16_t obj_evbits_make(int obj)
 {
     Game *g = R->g;
     if (obj < 0 || obj >= g->nobjects) return 1u << ES_KNOWN;
@@ -142,6 +162,13 @@ static uint16_t obj_evbits(int obj)
     for (int o = obj, d = 0; o >= 0 && o < g->nobjects && d < 64; o = g->objects[o].parent, d++)
         if (obj_nev(&g->objects[o], EV_COLLISION)) { b |= 1u << ES_COLL; break; }
     return evbits[obj] = b;
+}
+
+static inline uint16_t obj_evbits(int obj)
+{
+    uint16_t b;
+    if (evbits && obj >= 0 && obj < R->g->nobjects && (b = evbits[obj])) return b;
+    return obj_evbits_make(obj);
 }
 
 /* false only when the object surely has no such event */
@@ -202,6 +229,7 @@ static Inst *inst_new(int obj, double x, double y, int id)
     if (i->id >= R->next_id) R->next_id = i->id + 1;
     i->obj = obj;
     i->active = true;
+    if (R->live) R->live[obj]++;
     i->x = i->xprev = i->xstart = x;
     i->y = i->yprev = i->ystart = y;
     Object *o = &g->objects[obj];
@@ -393,11 +421,35 @@ static void inst_free(Inst *i)
     free(i);
 }
 
+/* a room's creation code runs as an instance that is not in R->inst
+   (id -1): it is in no count */
+static inline bool counted(const Inst *i) { return i->id >= 0; }
+
+static void inst_kill(Inst *i)
+{
+    if (i->dead) return;
+    if (i->active && counted(i)) R->live[i->obj]--;
+    i->dead = true;
+}
+
 void inst_destroy(Inst *i, bool run_event)
 {
     if (!i || i->dead) return;
     if (run_event) event_perform(i, i, EV_DESTROY, 0);
-    i->dead = true;
+    inst_kill(i);
+}
+
+void inst_set_active(Inst *i, bool on)
+{
+    if (i->active == on) return;
+    if (!i->dead && counted(i)) R->live[i->obj] += on ? 1 : -1;
+    i->active = on;
+}
+
+void inst_set_obj(Inst *i, int obj)
+{
+    if (!i->dead && i->active && counted(i)) { R->live[i->obj]--; R->live[obj]++; }
+    i->obj = obj;
 }
 
 static void grid_flush(void);
@@ -425,6 +477,27 @@ bool target_any(int target, Inst *self, Inst *other)
     if (target != -3 && target < 0) return false;
     const uint8_t *set = target >= 0 && target < R->g->nobjects ? object_set(target) : NULL;
     if (target >= R->g->nobjects) return false;
+    if (set) {
+        bool any = false;
+        if (set == LEAF) any = R->live[target] > 0;
+        else {                                   /* any object of the set with one live */
+            int nb = (R->g->nobjects + 7) / 8;
+            for (int j = 0; j < nb && !any; j++)
+                for (unsigned m = set[j]; m && !any; m &= m - 1)
+                    any = R->live[8 * j + __builtin_ctz(m)] > 0;
+        }
+#ifndef GMR_CONSOLE
+        static int check = -1;
+        if (check < 0) check = getenv("GMR_GRID_CHECK") != NULL;
+        if (check) {
+            bool scan = false;
+            for (int k = 0; k < R->ninst && !scan; k++)
+                scan = !R->inst[k]->dead && R->inst[k]->active && in_set(set, R->inst[k]->obj, target);
+            if (scan != any) fprintf(stderr, "live count: target %d says %d, scan %d\n", target, any, scan);
+        }
+#endif
+        return any;
+    }
     for (int k = 0; k < R->ninst; k++) {
         Inst *i = R->inst[k];
         if (i->dead || !i->active) continue;
@@ -469,7 +542,8 @@ int target_list(int target, Inst *self, Inst *other, Inst ***out)
    target_list's order, so "the first that hits" is the same instance.
    Staleness is the one risk: every write that can move a box calls
    inst_moved, which queues the instance; a query first re-files the queue.
-   GMR_GRID_CHECK=1 (PC build) compares every grid answer with a full scan. */
+   GMR_GRID_CHECK=1 (PC build) compares every grid answer, and every
+   target_any() answered from the live counts, with a full scan. */
 
 typedef struct { Inst **v; int n, cap; } Cell;
 static struct {
@@ -793,7 +867,7 @@ static void change_room(void)
     int n = R->ninst;
     for (int k = 0; k < n; k++) event_perform(R->inst[k], R->inst[k], EV_OTHER, 5);
     for (int k = 0; k < R->ninst; k++)
-        if (!R->inst[k]->persistent) R->inst[k]->dead = true;
+        if (!R->inst[k]->persistent) inst_kill(R->inst[k]);
     compact();
     grid_drop();
     int room = R->pending_room;
@@ -1187,7 +1261,7 @@ void runtime_frame(void)
     R->frame++;
     if (R->restart) {
         R->restart = false;
-        for (int k = 0; k < R->ninst; k++) R->inst[k]->dead = true;
+        for (int k = 0; k < R->ninst; k++) inst_kill(R->inst[k]);
         compact();
         load_room(0, true);
     } else if (R->pending_room >= 0) {
@@ -1202,6 +1276,8 @@ int runtime_init(Game *g)
     R->next_id = 100000;
     R->pending_room = -1;
     R->gslot = calloc(g->nvars > 0 ? (size_t)g->nvars : 1, sizeof(uint16_t));
+    R->live = calloc(g->nobjects > 0 ? (size_t)g->nobjects : 1, sizeof(int));
+    if (!R->gslot || !R->live) return 1;
     R->lives = 3;
     R->health = 100;
     R->draw_color = 0xFFFFFF;
