@@ -87,6 +87,15 @@ int main(int argc, char **argv)
         static const uint8_t hdr[44] = { 0 };
         fwrite(hdr, 1, 44, wf);                 /* rewritten at the end */
     }
+    /* --stats: per room, printed when the room changes and at the end */
+    int sroom = -1;
+    long sn = 0;
+    double s_ops = 0, s_pix = 0, s_calls = 0, s_inst = 0, m_ops = 0, m_pix = 0, m_inst = 0;
+#define STATS_LINE() \
+    printf("stats %-24s %5ld frames: ops %7.0f (max %7.0f)  calls %6.0f  " \
+           "instances %4.0f (max %4.0f)  pixels %6.0f (max %6.0f)\n", \
+           g.rooms[sroom].name, sn, s_ops / sn, m_ops, s_calls / sn, \
+           s_inst / sn, m_inst, s_pix / sn, m_pix)
     for (long f = 0; f < frames && !R->quit; f++) {
         memset(R->key, 0, sizeof R->key);
         for (int k = 0; k < npress; k++)
@@ -98,14 +107,8 @@ int main(int argc, char **argv)
         R->st_ops = R->st_pixels = R->st_calls = 0;
         runtime_frame();
         if (stats) {
-            static int sroom = -1;
-            static long sn;
-            static double s_ops, s_pix, s_calls, s_inst, m_ops, m_pix, m_inst;
             if (sroom != room_before && sroom >= 0 && sn > 0)
-                printf("stats %-24s %5ld frames: ops %7.0f (max %7.0f)  calls %6.0f  "
-                       "instances %4.0f (max %4.0f)  pixels %6.0f (max %6.0f)\n",
-                       g.rooms[sroom].name, sn, s_ops / sn, m_ops, s_calls / sn,
-                       s_inst / sn, m_inst, s_pix / sn, m_pix);
+                STATS_LINE();
             if (sroom != room_before) {
                 sroom = room_before; sn = 0;
                 s_ops = s_pix = s_calls = s_inst = m_ops = m_pix = m_inst = 0;
@@ -160,7 +163,16 @@ int main(int argc, char **argv)
         fwrite(h, 1, 44, wf);
         fclose(wf);
     }
+    if (stats && sroom >= 0 && sn > 0) STATS_LINE();
     printf("ran %llu frames, ended in room %s with %d instances\n",
            (unsigned long long)R->frame, g.rooms[R->room].name, R->ninst);
+    if (verbose) {                               /* what the instances are */
+        int *cnt = calloc(g.nobjects ? g.nobjects : 1, sizeof(int));
+        for (int k = 0; k < R->ninst; k++)
+            if (R->inst[k]->obj >= 0 && R->inst[k]->obj < g.nobjects) cnt[R->inst[k]->obj]++;
+        for (int o = 0; o < g.nobjects; o++)
+            if (cnt[o]) printf("  %4d %s\n", cnt[o], g.objects[o].name);
+        free(cnt);
+    }
     return 0;
 }

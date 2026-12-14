@@ -1,7 +1,7 @@
 # gmrunner — a GameMaker Studio 1.x runner (PC prototype)
 
 Plays a GameMaker Studio 1.x game from **its own `data.win`** (bytecode
-version 14). The goal is a Retro-Go core for the Game & Watch; this repository
+versions 14 and 15). The goal is a Retro-Go core for the Game & Watch; this repository
 is the PC prototype that proves the engine first. It started as a folder of
 DosAT-retro-go-sd and moved here with its history.
 
@@ -25,9 +25,31 @@ build, 288×216, 435 objects, 71 rooms, 1,779 code entries):
   chunk at a time (stb_vorbis), never unpacked whole; `--wav FILE` records
   the mix.
 
-Not yet: real-time audio and video output (the PC build is headless), rotated sprites,
-`draw_surface_*` (the application surface is the framebuffer), gamepads,
-precise fidelity of event ordering and of collision edge cases. No timing
+And against *Super Crate Box* (Vlambeer, 2010; the YoYo Games build,
+**bytecode 15**, 240×160 drawn into a 960×640 window, 97 objects, 23 rooms,
+374 code entries):
+
+- all 18,635 instructions decode; every function it calls is implemented or
+  stubbed as the console has it (no files, network, joysticks, Steam or DLLs);
+- the name prompt, the Vlambeer logo, the menu, the tutorial, and the arcade
+  levels with enemies, weapons, crates, game over and restart;
+- 726-818 instructions and 106-167 K pixels a frame in levels 1-3, at 50 fps.
+
+Bytecode 15 differs from 14 in three places, all handled at load: the
+opcodes are renumbered (a 256-byte table maps them back, and its single `cmp`
+carries the comparison in bits 8-15), VARI/FUNC gained headers and VARI
+20-byte entries, and a CODE entry points at its bytecode instead of holding
+it. Branch offsets are 23-bit signed in both: bytecode 15 leaves bit 23 clear
+on `popenv`'s backward jump.
+
+The framebuffer is the first view's size, the game's own resolution, not the
+window's. Surfaces (`surface_set_target`, `draw_surface*`) and sprites made
+from them at run time are RGBA pages of their own; sprites rotate; font
+assets from the FONT chunk draw as well as sprite fonts; additive and
+subtractive blending.
+
+Not yet: real-time audio and video output (the PC build is headless),
+gamepads, precise fidelity of event ordering and of collision edge cases. No timing
 claim applies to the Game & Watch until the port exists.
 
 ## The Game & Watch budget, as measured on Maldita Castilla
@@ -55,6 +77,11 @@ the pack gives the same rooms on the same frames, the same `--stats`, and
 **identical pixels in all 90 frames compared**; the sound mix keeps 84% of
 its samples identical and 32.5 dB SNR where ADPCM effects play.
 
+Super Crate Box: 395 images -> 0.18 MB, its 22.8 MB of WAV (music too) ->
+5.75 MB of ADPCM; the pack is 6.45 MB against 23.5. Two scripted runs (boot
+to the tutorial; level 1 played) give identical logs and pixels on the
+data.win and on the pack.
+
 ## Build and run
 
 ```bash
@@ -64,7 +91,9 @@ build/gmrunner /path/to/data.win --frames 3600 --every 300 \
 ```
 
 `--press FRAME:KEY[:LEN]` holds a key for LEN frames (default 6); KEY is
-`left/right/up/down/enter/esc/space`, a letter, or a vk code. Every
+`left/right/up/down/enter/esc/space`, a letter, or a vk code; letters,
+digits and space also type into `keyboard_string`. `--room NAME` starts in
+that room. Every
 `--every` frames the framebuffer is written as `frameNNNNN.png`, and with
 `--watch OBJECT` the position, speed and sprite of that object's instances are
 printed: how a runaway value is found without a debugger. `--wav FILE`
@@ -82,7 +111,7 @@ to plan for.
 
 | script | what it does |
 |---|---|
-| `gmwin.py` | reader for `data.win` (bytecode 14): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
+| `gmwin.py` | reader for `data.win` (bytecode 14 and 15): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
 | `disasm.py` | disassembles a code entry: `tools/disasm.py DATA.WIN gml_Object_obj_player_Step_0`, or `--grep NAME` |
 | `pack.py` | converts a `data.win` into a **pack** (`.gmr`) for the Game & Watch: images become 8-bit with a palette each, row-encoded so they draw in place (IMG8 replaces TXTR); WAV effects become IMA ADPCM (SNDA replaces AUDO); everything else is copied. The runner plays a pack exactly like the `data.win` |
 | `render_room.py` | draws a room's INITIAL state (no code runs) to PNG: the check that sprites, tiles and rooms are read right (needs Pillow) |
@@ -113,7 +142,7 @@ to plan for.
 | `vm.c` | values (refcounted strings, 2-D arrays) and the interpreter |
 | `inst.c` | instances, events with inheritance, motion, paths, collisions (per-pixel masks), views, rooms, the frame loop |
 | `builtins.c` | built-in variables and functions |
-| `draw.c` | software renderer (scale, mirror, alpha, tint; tiled backgrounds; sprite fonts) |
+| `draw.c` | software renderer (scale, mirror, rotation, alpha, tint, additive blending; tiled backgrounds; surfaces; font assets and sprite fonts) |
 | `audio.c` | the mixer: 32 voices, WAV and streamed Ogg Vorbis, resampled to the output rate |
 | `vorbis.c` | stb_vorbis compiled on its own (its one-letter macros must not reach the rest) |
 | `main.c` | headless CLI |

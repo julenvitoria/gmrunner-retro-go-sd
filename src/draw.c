@@ -1,10 +1,10 @@
-/* Software renderer into an RGBA framebuffer of the view's size.
+/* Software renderer into an RGBA framebuffer of the first view's size (the
+ * game's own resolution, not the window's).
  *
  * The PC prototype decodes the game's texture pages with stb_image and keeps
- * them whole; the Game & Watch port will read pre-converted sprites instead.
+ * them whole; a pack (tools/pack.py) gives 8-bit images instead, read in
+ * place. Surfaces and sprites made at run time are RGBA "dynamic pages".
  * Pixels are packed R | G<<8 | B<<16 | A<<24, the byte order stb uses.
- * Rotation is not implemented yet: a rotated sprite draws unrotated and is
- * reported once.
  */
 #include "gm.h"
 #include <math.h>
@@ -25,6 +25,7 @@ void draw_init(void)
 {
     Game *g = R->g;
     R->fb = calloc((size_t)R->fb_w * R->fb_h, 4);
+    R->tgt = R->fb; R->tgt_w = R->fb_w; R->tgt_h = R->fb_h; R->tgt_surface = -1;
     R->pages = calloc(g->ntex ? g->ntex : 1, sizeof(uint32_t *));
     R->page_w = calloc(g->ntex ? g->ntex : 1, sizeof(int));
     R->page_h = calloc(g->ntex ? g->ntex : 1, sizeof(int));
@@ -38,17 +39,35 @@ void draw_init(void)
     }
 }
 
+int dyn_new(int w, int h, bool surface)
+{
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return -1;
+    int k = 0;
+    while (k < R->ndyn && R->dyn[k].px) k++;            /* reuse a freed slot */
+    if (k == R->ndyn) {
+        if (k >= DYN_PAGE - 1) return -1;
+        R->dyn = realloc(R->dyn, sizeof(*R->dyn) * (size_t)(k + 1));
+        R->ndyn++;
+    }
+    R->dyn[k].w = w;
+    R->dyn[k].h = h;
+    R->dyn[k].surface = surface;
+    R->dyn[k].px = calloc((size_t)w * h, 4);
+    return R->dyn[k].px ? k : -1;
+}
+
 void draw_clear(uint32_t bgr)
 {
     uint32_t c = (bgr & 0xFFFFFF) | 0xFF000000u;
-    for (int k = 0; k < R->fb_w * R->fb_h; k++) R->fb[k] = c;
+    for (int k = 0; k < R->tgt_w * R->tgt_h; k++) R->tgt[k] = c;
 }
 
 static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
 {
-    if ((unsigned)x >= (unsigned)R->fb_w || (unsigned)y >= (unsigned)R->fb_h) return;
+    if ((unsigned)x >= (unsigned)R->tgt_w || (unsigned)y >= (unsigned)R->tgt_h) return;
     int a = (int)(((src >> 24) & 0xFF) * alpha);
     if (a <= 0) return;
+    if (a > 255) a = 255;
     int r = src & 0xFF, g = (src >> 8) & 0xFF, b = (src >> 16) & 0xFF;
     if ((tint & 0xFFFFFF) != 0xFFFFFF) {
         r = r * (tint & 0xFF) / 255;
@@ -56,13 +75,29 @@ static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
         b = b * ((tint >> 16) & 0xFF) / 255;
     }
     R->st_pixels++;
-    uint32_t *d = &R->fb[y * R->fb_w + x];
-    if (a >= 255) { *d = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u; return; }
+    uint32_t *d = &R->tgt[y * R->tgt_w + x];
     int dr = *d & 0xFF, dg = (*d >> 8) & 0xFF, db = (*d >> 16) & 0xFF;
-    dr += (r - dr) * a / 255;
-    dg += (g - dg) * a / 255;
-    db += (b - db) * a / 255;
-    *d = (uint32_t)dr | dg << 8 | db << 16 | 0xFF000000u;
+    int da = (*d >> 24) & 0xFF;
+    if (R->blend_mode == 1) {                    /* bm_add */
+        dr += r * a / 255; dg += g * a / 255; db += b * a / 255;
+        if (dr > 255) dr = 255;
+        if (dg > 255) dg = 255;
+        if (db > 255) db = 255;
+    } else if (R->blend_mode == 3) {             /* bm_subtract */
+        dr -= r * a / 255; dg -= g * a / 255; db -= b * a / 255;
+        if (dr < 0) dr = 0;
+        if (dg < 0) dg = 0;
+        if (db < 0) db = 0;
+    } else if (a >= 255) {
+        *d = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u;
+        return;
+    } else {
+        dr += (r - dr) * a / 255;
+        dg += (g - dg) * a / 255;
+        db += (b - db) * a / 255;
+        da += (255 - da) * a / 255;              /* surfaces keep coverage */
+    }
+    *d = (uint32_t)dr | dg << 8 | db << 16 | (uint32_t)(R->tgt == R->fb ? 255 : da) << 24;
 }
 
 /* ---- a pack's images (IMG8): 8-bit rows with an RGBA palette ---------- */
@@ -110,83 +145,103 @@ static void img8_row(const Img8 *m, int y, uint8_t *idx)
     }
 }
 
-static void draw_part_img8(const Tpag *t, const uint8_t *img, int sx, int sy, int sw, int sh,
-                           double x, double y, double xs, double ys, uint32_t blend,
-                           double alpha)
+/* ---- sampling one texture entry, in its full-bounds coordinates ------- */
+
+typedef struct {
+    const Tpag *t;
+    const uint32_t *pg; int pw;      /* RGBA: a texture page or a dynamic page */
+    bool img8; Img8 m; int row; uint8_t idx[4096];
+} Src;
+
+static bool src_open(Src *s, const Tpag *t)
 {
-    Img8 m;
-    img8_open(img, &m);
-    static uint8_t idx[4096];
-    if (m.w > (int)sizeof idx) return;
+    s->t = t;
+    s->img8 = false;
+    if (t->page & DYN_PAGE) {
+        int k = t->page & 0x7FFF;
+        if (k >= R->ndyn || !R->dyn[k].px) return false;
+        s->pg = R->dyn[k].px;
+        s->pw = R->dyn[k].w;
+        return true;
+    }
+    if (R->g->packed) {
+        int k = (int)(t - R->g->tpags);
+        if (k < 0 || k >= R->g->ntpag || R->g->tpag_img[k] < 0) return false;
+        img8_open(R->g->img[R->g->tpag_img[k]], &s->m);
+        if (s->m.w > (int)sizeof s->idx) return false;
+        s->img8 = true;
+        s->row = -1;
+        return true;
+    }
+    if (t->page >= R->g->ntex || !R->pages[t->page]) return false;
+    s->pg = R->pages[t->page];
+    s->pw = R->page_w[t->page];
+    return true;
+}
+
+/* texel at bounds position (bx, by); false where nothing is stored */
+static inline bool src_texel(Src *s, int bx, int by, uint32_t *c)
+{
+    const Tpag *t = s->t;
+    int tx = bx - t->tx, ty = by - t->ty;
+    if (tx < 0 || ty < 0 || tx >= t->tw || ty >= t->th) return false;
+    if (s->img8) {
+        if (tx >= s->m.w || ty >= s->m.h) return false;
+        if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
+        if (!s->idx[tx]) return false;
+        memcpy(c, s->m.pal + 4 * s->idx[tx], 4);
+        return true;
+    }
+    *c = s->pg[(t->sy + ty * t->sh / t->th) * s->pw + t->sx + tx * t->sw / t->tw];
+    return true;
+}
+
+/* Draw the rectangle (sx,sy,sw,sh) of a texture entry's FULL bounds (bw x
+   bh, of which only tw x th at tx,ty is stored). The rectangle's point
+   (px,py), relative to its corner, lands at room position (x,y); it is
+   scaled by xs,ys and rotated by angle degrees counter-clockwise about it. */
+void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, double py,
+                   double x, double y, double xs, double ys, double angle,
+                   uint32_t blend, double alpha)
+{
+    if (!t || xs == 0 || ys == 0 || sw <= 0 || sh <= 0) return;
+    static Src s;
+    if (!src_open(&s, t)) return;
+    double a = fmod(angle, 360) * M_PI / 180;
+    double ca = a ? cos(a) : 1, sa = a ? sin(a) : 0;
     double X0 = x + draw_ox, Y0 = y + draw_oy;
-    double X1 = X0 + sw * xs, Y1 = Y0 + sh * ys;
-    int dx0 = (int)floor(fmin(X0, X1)), dx1 = (int)ceil(fmax(X0, X1));
-    int dy0 = (int)floor(fmin(Y0, Y1)), dy1 = (int)ceil(fmax(Y0, Y1));
+    /* destination bounds: the four corners, forward-mapped */
+    double mnx = 1e30, mny = 1e30, mxx = -1e30, mxy = -1e30;
+    for (int k = 0; k < 4; k++) {
+        double lx = ((k & 1) ? sw : 0) - px, ly = ((k & 2) ? sh : 0) - py;
+        double qx = X0 + ca * lx * xs + sa * ly * ys;
+        double qy = Y0 - sa * lx * xs + ca * ly * ys;
+        mnx = fmin(mnx, qx); mxx = fmax(mxx, qx);
+        mny = fmin(mny, qy); mxy = fmax(mxy, qy);
+    }
+    int dx0 = (int)floor(mnx), dx1 = (int)ceil(mxx);
+    int dy0 = (int)floor(mny), dy1 = (int)ceil(mxy);
     if (dx0 < 0) dx0 = 0;
     if (dy0 < 0) dy0 = 0;
-    if (dx1 > R->fb_w) dx1 = R->fb_w;
-    if (dy1 > R->fb_h) dy1 = R->fb_h;
-    int last = -1;
+    if (dx1 > R->tgt_w) dx1 = R->tgt_w;
+    if (dy1 > R->tgt_h) dy1 = R->tgt_h;
     for (int Y = dy0; Y < dy1; Y++) {
-        double v = (Y + 0.5 - Y0) / ys;
-        if (v < 0 || v >= sh) continue;
-        int ty = sy + (int)v - t->ty;
-        if (ty < 0 || ty >= m.h) continue;
-        if (ty != last) { img8_row(&m, ty, idx); last = ty; }
+        double dy = Y + 0.5 - Y0;
         for (int X = dx0; X < dx1; X++) {
-            double u = (X + 0.5 - X0) / xs;
-            if (u < 0 || u >= sw) continue;
-            int tx = sx + (int)u - t->tx;
-            if (tx < 0 || tx >= m.w || !idx[tx]) continue;
+            double dx = X + 0.5 - X0;
+            double u = (ca * dx - sa * dy) / xs + px;     /* inverse map */
+            double v = (sa * dx + ca * dy) / ys + py;
+            if (u < 0 || v < 0 || u >= sw || v >= sh) continue;
             uint32_t c;
-            memcpy(&c, m.pal + 4 * idx[tx], 4);
-            plot(X, Y, c, blend, alpha);
+            if (src_texel(&s, sx + (int)u, sy + (int)v, &c)) plot(X, Y, c, blend, alpha);
         }
     }
 }
 
-/* Draw the rectangle (sx,sy,sw,sh) of a texture-page entry's FULL bounds
-   (bw x bh, of which only tw x th at tx,ty is stored) at room position x,y,
-   scaled. The caller has already applied the sprite origin. */
 void draw_part(const Tpag *t, int sx, int sy, int sw, int sh, double x, double y,
                double xs, double ys, uint32_t blend, double alpha)
 {
-    if (!t || xs == 0 || ys == 0) return;
-    if (R->g->packed) {
-        int k = (int)(t - R->g->tpags);
-        if (k < 0 || k >= R->g->ntpag || R->g->tpag_img[k] < 0) return;
-        draw_part_img8(t, R->g->img[R->g->tpag_img[k]], sx, sy, sw, sh, x, y, xs, ys,
-                       blend, alpha);
-        return;
-    }
-    if (t->page >= R->g->ntex || !R->pages[t->page]) return;
-    const uint32_t *pg = R->pages[t->page];
-    int pw = R->page_w[t->page];
-    double X0 = x + draw_ox, Y0 = y + draw_oy;
-    double X1 = X0 + sw * xs, Y1 = Y0 + sh * ys;
-    int dx0 = (int)floor(fmin(X0, X1)), dx1 = (int)ceil(fmax(X0, X1));
-    int dy0 = (int)floor(fmin(Y0, Y1)), dy1 = (int)ceil(fmax(Y0, Y1));
-    if (dx0 < 0) dx0 = 0;
-    if (dy0 < 0) dy0 = 0;
-    if (dx1 > R->fb_w) dx1 = R->fb_w;
-    if (dy1 > R->fb_h) dy1 = R->fb_h;
-    for (int Y = dy0; Y < dy1; Y++) {
-        double v = (Y + 0.5 - Y0) / ys;
-        if (v < 0 || v >= sh) continue;
-        int by = sy + (int)v;                     /* in the bounds */
-        int ty = by - t->ty;
-        if (ty < 0 || ty >= t->th) continue;
-        int py = t->sy + ty * t->sh / t->th;
-        for (int X = dx0; X < dx1; X++) {
-            double u = (X + 0.5 - X0) / xs;
-            if (u < 0 || u >= sw) continue;
-            int bx = sx + (int)u;
-            int tx = bx - t->tx;
-            if (tx < 0 || tx >= t->tw) continue;
-            int px = t->sx + tx * t->sw / t->tw;
-            plot(X, Y, pg[py * pw + px], blend, alpha);
-        }
-    }
+    draw_part_rot(t, sx, sy, sw, sh, 0, 0, x, y, xs, ys, 0, blend, alpha);
 }
 
 void draw_sprite(int spr, int frame, double x, double y, double xs, double ys,
@@ -197,11 +252,10 @@ void draw_sprite(int spr, int frame, double x, double y, double xs, double ys,
     const Sprite *s = &g->sprites[spr];
     if (s->nframes <= 0) return;
     frame = ((frame % s->nframes) + s->nframes) % s->nframes;
-    if (angle != 0 && fmod(angle, 360) != 0) unimplemented("rotated sprites");
     const Tpag *t = s->frames[frame];
     if (!t) return;
-    draw_part(t, 0, 0, t->bw, t->bh, x - s->ox * xs, y - s->oy * ys, xs, ys,
-              blend, alpha * R->draw_alpha);
+    draw_part_rot(t, 0, 0, t->bw, t->bh, s->ox, s->oy, x, y, xs, ys, angle,
+                  blend, alpha * R->draw_alpha);
 }
 
 void draw_background(int bg, double x, double y, bool htile, bool vtile, double alpha)
@@ -213,8 +267,8 @@ void draw_background(int bg, double x, double y, bool htile, bool vtile, double 
     if (w <= 0 || h <= 0) return;
     double vx = -draw_ox, vy = -draw_oy;
     double x0 = x, y0 = y, x1 = x + 1, y1 = y + 1;
-    if (htile) { x0 = x - ceil((x - vx) / w) * w; x1 = vx + R->fb_w; }
-    if (vtile) { y0 = y - ceil((y - vy) / h) * h; y1 = vy + R->fb_h; }
+    if (htile) { x0 = x - ceil((x - vx) / w) * w; x1 = vx + R->tgt_w; }
+    if (vtile) { y0 = y - ceil((y - vy) / h) * h; y1 = vy + R->tgt_h; }
     for (double yy = y0; yy < y1; yy += h)
         for (double xx = x0; xx < x1; xx += w)
             draw_part(t, 0, 0, w, h, xx, yy, 1, 1, 0xFFFFFF, alpha);
@@ -227,44 +281,107 @@ void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double al
             plot(x, y, (c & 0xFFFFFF) | 0xFF000000u, 0xFFFFFF, alpha);
 }
 
-/* Sprite fonts (font_add_sprite): character c is frame c - first. '#' is a
-   line break in GMS1 strings. A proportional font advances by the stored
-   width of the glyph's image, a monospaced one by the sprite width. */
-static int glyph_adv(const Font *f, const Sprite *s, int c)
+/* ---- text ------------------------------------------------------------- */
+
+/* Two kinds of font: an asset (FONT chunk, glyph rectangles in one texture
+   entry) and a sprite font (font_add_sprite: character c is frame c -
+   first; a proportional one advances by the stored width of the glyph's
+   image, a monospaced one by the sprite width). '#' is a line break in GMS1
+   strings. */
+static const GameFont *cur_asset(void)
 {
+    int f = R->font;
+    return f >= 0 && f < R->g->nfonts ? &R->g->fonts[f] : NULL;
+}
+
+static const Font *cur_sprite_font(void)
+{
+    int f = R->font - R->g->nfonts;
+    if (f < 0 || f >= R->nfonts) return NULL;
+    const Font *ft = &R->fonts[f];
+    return ft->sprite >= 0 && ft->sprite < R->g->nsprites ? ft : NULL;
+}
+
+static int glyph_adv(int c)
+{
+    const GameFont *a = cur_asset();
+    if (a) {
+        const uint8_t *gl = a->glyph[c & 255];
+        int16_t shift;
+        if (!gl) return 0;
+        memcpy(&shift, gl + 10, 2);
+        return shift;
+    }
+    const Font *f = cur_sprite_font();
+    if (!f) return 0;
+    const Sprite *s = &R->g->sprites[f->sprite];
     int fr = c - f->first;
     if (c == ' ' && f->prop) return s->w / 2 + f->sep;
     if (fr < 0 || fr >= s->nframes || !s->frames[fr]) return s->w + f->sep;
     return (f->prop ? s->frames[fr]->tw : s->w) + f->sep;
 }
 
+static int line_height(void)
+{
+    const GameFont *a = cur_asset();
+    if (a) return a->line_h;
+    const Font *f = cur_sprite_font();
+    return f ? R->g->sprites[f->sprite].h : 0;
+}
+
+void text_size(const char *str, int *w, int *h)
+{
+    int lines = 1, lw = 0;
+    *w = 0;
+    for (const char *p = str; *p; p++) {
+        if (*p == '#') { lines++; lw = 0; continue; }
+        lw += glyph_adv((unsigned char)*p);
+        if (lw > *w) *w = lw;
+    }
+    *h = lines * line_height();
+}
+
 void draw_text(double x, double y, const char *str)
 {
-    if (R->font < 0 || R->font >= R->nfonts) { unimplemented("draw_text without a sprite font"); return; }
-    const Font *f = &R->fonts[R->font];
-    if (f->sprite < 0 || f->sprite >= R->g->nsprites) return;
-    const Sprite *s = &R->g->sprites[f->sprite];
+    const GameFont *a = cur_asset();
+    const Font *f = cur_sprite_font();
+    if (!a && !f) { unimplemented("draw_text without a font"); return; }
+    int tw, th;
+    text_size(str, &tw, &th);
+    double cy = R->valign == 1 ? y - th / 2.0 : R->valign == 2 ? y - th : y;
     const char *line = str;
-    double cy = y;
     for (;;) {
         const char *e = line;
         while (*e && *e != '#') e++;
         int w = 0;
-        for (const char *p = line; p < e; p++) w += glyph_adv(f, s, (unsigned char)*p);
+        for (const char *p = line; p < e; p++) w += glyph_adv((unsigned char)*p);
         double cx = R->halign == 1 ? x - w / 2.0 : R->halign == 2 ? x - w : x;
         for (const char *p = line; p < e; p++) {
             int c = (unsigned char)*p;
-            int fr = c - f->first;
-            if (fr >= 0 && fr < s->nframes && s->frames[fr]) {
-                const Tpag *t = s->frames[fr];
-                double gx = f->prop ? cx - t->tx : cx;
-                draw_part(t, 0, 0, t->bw, t->bh, gx, cy, 1, 1, R->draw_color, R->draw_alpha);
+            if (a) {
+                const uint8_t *gl = a->glyph[c];
+                if (gl && a->tpag) {
+                    uint16_t gx, gy, gw, gh; int16_t off;
+                    memcpy(&gx, gl + 2, 2); memcpy(&gy, gl + 4, 2);
+                    memcpy(&gw, gl + 6, 2); memcpy(&gh, gl + 8, 2);
+                    memcpy(&off, gl + 12, 2);
+                    draw_part(a->tpag, gx, gy, gw, gh, cx + off, cy, 1, 1,
+                              R->draw_color, R->draw_alpha);
+                }
+            } else {
+                const Sprite *s = &R->g->sprites[f->sprite];
+                int fr = c - f->first;
+                if (fr >= 0 && fr < s->nframes && s->frames[fr]) {
+                    const Tpag *t = s->frames[fr];
+                    double gx = f->prop ? cx - t->tx : cx;
+                    draw_part(t, 0, 0, t->bw, t->bh, gx, cy, 1, 1, R->draw_color, R->draw_alpha);
+                }
             }
-            cx += glyph_adv(f, s, c);
+            cx += glyph_adv(c);
         }
         if (!*e) break;
         line = e + 1;
-        cy += s->h;
+        cy += line_height();
     }
 }
 

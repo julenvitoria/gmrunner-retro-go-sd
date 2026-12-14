@@ -286,10 +286,13 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         uint32_t w;
         memcpy(&w, &ins[pc], 4);
         R->st_ops++;
-        int op = (int)(w >> 24);
+        int op = g->op14[w >> 24];
+        if (op == 0) op = 0x10 + (int)((w >> 8) & 0xFF);   /* bytecode 15 cmp */
         int t1 = (int)((w >> 16) & 0xF);
         int16_t low = (int16_t)(w & 0xFFFF);
-        int32_t boff = (int32_t)(w << 8) >> 8;   /* branches: signed words */
+        /* branches: signed words in 23 bits (bytecode 15 leaves bit 23
+           clear on popenv's backward jump; 14 never needs it) */
+        int32_t boff = (int32_t)(w << 9) >> 9;
         switch (op) {
         case 0x03: {                              /* conv t1 -> t2 */
             int t2 = (int)((w >> 20) & 0xF);
@@ -495,9 +498,13 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             Value r = v_real(0);
             R->st_calls++;
             if (ref >= 0) {
-                const char *fn = g->func_names[ref & 0x3FFFFFFF];
-                BuiltinFn b = builtin_fn(fn);
-                if (b) r = b(f.self, f.other, argn, args);
+                int fi = ref & 0x3FFFFFFF;
+                const char *fn = g->func_names[fi];
+                BuiltinFn b;
+                if (g->func_script[fi] >= 0)        /* one of the game's scripts */
+                    r = vm_run(g->script_code[g->func_script[fi]], f.self, f.other, argn, args);
+                else if ((b = builtin_fn(fn)))
+                    r = b(f.self, f.other, argn, args);
                 else unimplemented(fn);
             }
             for (int k = 0; k < argn; k++) v_dec(args[k]);

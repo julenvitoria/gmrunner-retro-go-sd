@@ -237,6 +237,15 @@ void audio_stop(int which)
             voice_free(&voices[k]);
 }
 
+/* sound_volume: the sound's own volume, for what plays now and later */
+void audio_set_volume(int sound, double vol)
+{
+    if (sound < 0 || sound >= R->g->nsounds) return;
+    R->g->sounds[sound].volume = (float)vol;
+    for (int k = 0; k < VOICES; k++)
+        if (voices[k].used && voices[k].sound == sound) voices[k].gain = vol;
+}
+
 bool audio_playing(int which)
 {
     for (int k = 0; k < VOICES; k++)

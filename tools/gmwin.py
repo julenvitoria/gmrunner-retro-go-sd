@@ -1,4 +1,4 @@
-"""Reader for GameMaker Studio 1.x `data.win` files (bytecode version 14).
+"""Reader for GameMaker Studio 1.x `data.win` files (bytecode versions 14, 15).
 
 The prototype runner (this repository) is validated against this module: it is the
 reference for what each chunk holds. Layouts follow the public reverse-
@@ -23,6 +23,17 @@ OPS = {
     0x16: "cgt", 0x41: "pop", 0x82: "dup", 0x9D: "ret", 0x9E: "exit",
     0x9F: "popz", 0xB7: "b", 0xB8: "bt", 0xB9: "bf", 0xBB: "pushenv",
     0xBC: "popenv", 0xC0: "push", 0xDA: "call", 0xFF: "break",
+}
+# bytecode 15 renumbered them; instructions() reports bytecode-14 numbers.
+# Its single cmp (0x15) carries the kind 1..6 (lt..gt) in bits 8-15, which
+# becomes 0x10 + kind. pushloc/pushglb/pushbltn and pushi become push.
+OP15_TO_14 = {
+    0x07: 0x03, 0x08: 0x04, 0x09: 0x05, 0x0A: 0x06, 0x0B: 0x07, 0x0C: 0x08,
+    0x0D: 0x09, 0x0E: 0x0A, 0x0F: 0x0B, 0x10: 0x0C, 0x11: 0x0D, 0x12: 0x0E,
+    0x13: 0x0F, 0x14: 0x10, 0x45: 0x41, 0x86: 0x82, 0x9C: 0x9D, 0x9D: 0x9E,
+    0x9E: 0x9F, 0xB6: 0xB7, 0xB7: 0xB8, 0xB8: 0xB9, 0xBA: 0xBB, 0xBB: 0xBC,
+    0xC0: 0xC0, 0xC1: 0xC0, 0xC2: 0xC0, 0xC3: 0xC0, 0x84: 0xC0, 0xD9: 0xDA,
+    0xFF: 0xFF,
 }
 # operand data types (low nibble = type1, high nibble = type2)
 T_DOUBLE, T_FLOAT, T_INT32, T_INT64, T_BOOL, T_VAR, T_STRING, T_INST, T_INT16 = \
@@ -205,9 +216,9 @@ class DataWin:
             o += 8 + size
         gen = self.chunks["GEN8"][0]
         self.bytecode_version = d[gen + 1]
-        if self.bytecode_version != 14:
+        if self.bytecode_version not in (14, 15):
             raise ValueError(f"bytecode version {self.bytecode_version}; "
-                             f"this reader is for 14")
+                             f"this reader is for 14 and 15")
         self.game_name = self.cstr(self.u32(gen + 0x28))
         self.window_w = self.u32(gen + 0x3C)
         self.window_h = self.u32(gen + 0x40)
@@ -221,8 +232,14 @@ class DataWin:
         self.backgrounds = [self._background(p) for p in self.list("BGND")]
         self.objects = [self._object(p) for p in self.list("OBJT")]
         self.rooms = [self._room(p) for p in self.list("ROOM")]
-        self.codes = [Code(self.cstr(self.u32(p)), p + 8, self.u32(p + 4))
-                      for p in self.list("CODE")]
+        if self.bytecode_version >= 15:
+            # locals u16, args u16, then a pointer relative to itself
+            self.codes = [Code(self.cstr(self.u32(p)),
+                               p + 12 + self.i32(p + 12) + self.u32(p + 16),
+                               self.u32(p + 4)) for p in self.list("CODE")]
+        else:
+            self.codes = [Code(self.cstr(self.u32(p)), p + 8, self.u32(p + 4))
+                          for p in self.list("CODE")]
         self.scripts = [(self.cstr(self.u32(p)), self.i32(p + 4))
                         for p in self.list("SCPT")]
         self.var_names, self.var_at = self._refs("VARI")
@@ -342,15 +359,24 @@ class DataWin:
         return r
 
     def _refs(self, chunk):
-        """VARI/FUNC (bytecode 14): 12-byte entries (name, occurrences, first
-        address). The operand words of the referencing instructions form a
-        chain: the low 24 bits of each are the distance to the next one."""
+        """VARI/FUNC entries: name, occurrences, first address. The operand
+        words of the referencing instructions form a chain: the low 24 bits
+        of each are the distance to the next one. Bytecode 14: bare arrays of
+        12-byte entries. Bytecode 15: VARI has a 12-byte header and 20-byte
+        entries (name, instance type, id, occ, first); FUNC starts with its
+        count (the code locals follow the entries)."""
         o, size = self.chunks[chunk]
+        if self.bytecode_version < 15:
+            n, stride, occ_at = size // 12, 12, 4
+        elif chunk == "VARI":
+            o, n, stride, occ_at = o + 12, max(size - 12, 0) // 20, 20, 12
+        else:
+            o, n, stride, occ_at = o + 4, self.u32(o) if size else 0, 12, 4
         names, at = [], {}
-        for k in range(size // 12):
-            e = o + 12 * k
+        for k in range(n):
+            e = o + stride * k
             names.append(self.cstr(self.u32(e)))
-            occ, addr = self.u32(e + 4), self.u32(e + 8)
+            occ, addr = self.u32(e + occ_at), self.u32(e + occ_at + 4)
             for _ in range(occ):
                 at[addr] = k
                 addr += self.u32(addr + 4) & 0x00FFFFFF
@@ -366,14 +392,17 @@ class DataWin:
         while a < end:
             w = self.u32(a)
             op = w >> 24
+            if self.bytecode_version >= 15:
+                op = 0x10 + ((w >> 8) & 0xFF) if op == 0x15 \
+                    else OP15_TO_14.get(op, 0x100 + op)
             t1, t2 = (w >> 16) & 0xF, (w >> 20) & 0xF
             low = w & 0xFFFF
             operand = None
             size = 4
             if op in (0xB7, 0xB8, 0xB9, 0xBB, 0xBC):
-                off = w & 0x00FFFFFF
-                if off & 0x800000:
-                    off -= 0x1000000
+                off = w & 0x007FFFFF          # 23-bit signed (see vm.c)
+                if off & 0x400000:
+                    off -= 0x800000
                 operand = a + off * 4
             elif op == 0xC0:
                 size += EXTRA_BYTES.get(t1, 0)

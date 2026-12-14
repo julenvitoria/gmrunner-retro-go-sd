@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disassemble the bytecode of a GameMaker Studio 1.x data.win (bytecode 14).
+"""Disassemble the bytecode of a GameMaker Studio 1.x data.win (bytecode 14 or 15).
 
     python3 tools/disasm.py DATA.WIN gml_Object_obj_player_Create_0
     python3 tools/disasm.py DATA.WIN --grep alarm      # names only

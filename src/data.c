@@ -113,19 +113,31 @@ static int ref_cmp(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-/* VARI/FUNC: 12-byte entries (name, occurrences, first address); each
-   referencing instruction's operand holds the distance to the next one in
-   its low 24 bits. FUNC references are stored with bit 30 set. */
-static int load_refs(const char *tag, const char ***names, Ref *refs, int nref,
-                     uint32_t flag)
+/* VARI/FUNC entries: name, occurrences, first address; each referencing
+   instruction's operand holds the distance to the next one in its low 24
+   bits. FUNC references are stored with bit 30 set.
+   Bytecode 14: both are bare arrays of 12-byte entries. Bytecode 15: VARI
+   has a 12-byte header and 20-byte entries (name, instance type, id, occ,
+   first); FUNC starts with its count and is followed by the code locals. */
+typedef struct { size_t off; int n, stride, occ; } RefTable;
+static RefTable ref_table(const Game *g, const char *tag)
 {
     Chunk c = find(tag);
-    int n = (int)(c.size / 12);
-    *names = calloc(n, sizeof(char *));
-    for (int k = 0; k < n; k++) {
-        size_t e = c.off + 12 * k;
+    if (g->bytecode < 15) return (RefTable){ c.off, (int)(c.size / 12), 12, 4 };
+    if (!strcmp(tag, "VARI"))
+        return (RefTable){ c.off + 12, c.size >= 12 ? (int)((c.size - 12) / 20) : 0, 20, 12 };
+    return (RefTable){ c.off + 4, c.size >= 4 ? (int)u32(c.off) : 0, 12, 4 };
+}
+
+static int load_refs(const Game *g, const char *tag, const char ***names,
+                     Ref *refs, int nref, uint32_t flag)
+{
+    RefTable t = ref_table(g, tag);
+    *names = calloc(t.n ? t.n : 1, sizeof(char *));
+    for (int k = 0; k < t.n; k++) {
+        size_t e = t.off + (size_t)t.stride * k;
         (*names)[k] = cstr(u32(e));
-        uint32_t occ = u32(e + 4), addr = u32(e + 8);
+        uint32_t occ = u32(e + t.occ), addr = u32(e + t.occ + 4);
         for (uint32_t j = 0; j < occ; j++) {
             refs[nref].at = addr;
             refs[nref].idx = (int32_t)(k | flag);
@@ -157,9 +169,28 @@ int game_load(Game *g, const char *path)
         nchunk++;
     }
     size_t gen = find("GEN8").off;
-    if (g->d[gen + 1] != 14) {
-        fprintf(stderr, "bytecode version %d, this runner reads 14\n", g->d[gen + 1]);
+    g->bytecode = g->d[gen + 1];
+    if (g->bytecode != 14 && g->bytecode != 15) {
+        fprintf(stderr, "bytecode version %d, this runner reads 14 and 15\n", g->bytecode);
         return -1;
+    }
+    memset(g->op14, 0xFE, sizeof g->op14);       /* 0xFE: unknown opcode */
+    if (g->bytecode == 14) {
+        for (int i = 0; i < 256; i++) g->op14[i] = (uint8_t)i;
+    } else {
+        static const uint8_t map15[][2] = {
+            {0x07, 0x03}, {0x08, 0x04}, {0x09, 0x05}, {0x0A, 0x06},  /* conv mul div rem */
+            {0x0B, 0x07}, {0x0C, 0x08}, {0x0D, 0x09}, {0x0E, 0x0A},  /* mod add sub and */
+            {0x0F, 0x0B}, {0x10, 0x0C}, {0x11, 0x0D}, {0x12, 0x0E},  /* or xor neg not */
+            {0x13, 0x0F}, {0x14, 0x10}, {0x15, 0x00},                /* shl shr cmp */
+            {0x45, 0x41}, {0x86, 0x82}, {0x9C, 0x9D}, {0x9D, 0x9E},  /* pop dup ret exit */
+            {0x9E, 0x9F}, {0xB6, 0xB7}, {0xB7, 0xB8}, {0xB8, 0xB9},  /* popz b bt bf */
+            {0xBA, 0xBB}, {0xBB, 0xBC},                              /* pushenv popenv */
+            {0xC0, 0xC0}, {0xC1, 0xC0}, {0xC2, 0xC0}, {0xC3, 0xC0},  /* push loc glb bltn */
+            {0x84, 0xC0}, {0xD9, 0xDA}, {0xFF, 0xFF},                /* pushi call break */
+        };
+        for (size_t i = 0; i < sizeof map15 / sizeof map15[0]; i++)
+            g->op14[map15[i][0]] = map15[i][1];
     }
     g->name = cstr(u32(gen + 0x28));
     g->win_w = (int)u32(gen + 0x3C);
@@ -225,6 +256,28 @@ int game_load(Game *g, const char *path)
         uint32_t b; memcpy(&b, &p[i], 4);
         g->bgs[i].name = cstr(u32(b));
         g->bgs[i].tpag = tpag_at(u32(b + 16));
+    }
+
+    /* FONT: name, display name, size, bold, italic, first u16, charset u8,
+       aa u8, last u32, tpag, scale x, scale y, then a pointer list of
+       16-byte glyphs. Line height: the tallest glyph. */
+    g->nfonts = chunk_list("FONT", &p);
+    g->fonts = calloc(g->nfonts ? g->nfonts : 1, sizeof(GameFont));
+    for (int i = 0; i < g->nfonts; i++) {
+        uint32_t f; memcpy(&f, &p[i], 4);
+        GameFont *gf = &g->fonts[i];
+        gf->name = cstr(u32(f));
+        gf->size = (int)u32(f + 8);
+        gf->tpag = tpag_at(u32(f + 28));
+        uint32_t ng = u32(f + 40);
+        for (uint32_t k = 0; k < ng; k++) {
+            const uint8_t *gl = g->d + u32(f + 44 + 4 * k);
+            uint16_t c, gh;
+            memcpy(&c, gl, 2);
+            memcpy(&gh, gl + 8, 2);
+            if (c < 256) gf->glyph[c] = gl;
+            if (gh > gf->line_h) gf->line_h = gh;
+        }
     }
 
     g->nobjects = chunk_list("OBJT", &p);
@@ -335,7 +388,10 @@ int game_load(Game *g, const char *path)
         uint32_t c; memcpy(&c, &p[i], 4);
         g->codes[i].name = cstr(u32(c));
         g->codes[i].nwords = (int)(u32(c + 4) / 4);
-        g->codes[i].ins = (const uint32_t *)(g->d + c + 8);
+        if (g->bytecode >= 15)   /* locals u16, args u16, then a relative pointer */
+            g->codes[i].ins = (const uint32_t *)(g->d + c + 12 + i32(c + 12) + u32(c + 16));
+        else
+            g->codes[i].ins = (const uint32_t *)(g->d + c + 8);
     }
 
     g->nscripts = chunk_list("SCPT", &p);
@@ -411,15 +467,21 @@ int game_load(Game *g, const char *path)
     }
 
     /* references: count first, then fill and sort by address */
-    Chunk cv = find("VARI"), cf = find("FUNC");
+    RefTable tv = ref_table(g, "VARI"), tf = ref_table(g, "FUNC");
     int total = 0;
-    for (size_t e = cv.off; e < cv.off + cv.size; e += 12) total += (int)u32(e + 4);
-    for (size_t e = cf.off; e < cf.off + cf.size; e += 12) total += (int)u32(e + 4);
+    for (int k = 0; k < tv.n; k++) total += (int)u32(tv.off + (size_t)tv.stride * k + tv.occ);
+    for (int k = 0; k < tf.n; k++) total += (int)u32(tf.off + (size_t)tf.stride * k + tf.occ);
     Ref *refs = calloc(total ? total : 1, sizeof(Ref));
-    int nr = load_refs("VARI", &g->var_names, refs, 0, 0);
-    g->nvars = (int)(cv.size / 12);
-    nr = load_refs("FUNC", &g->func_names, refs, nr, 0x40000000u);
-    g->nfuncs = (int)(cf.size / 12);
+    int nr = load_refs(g, "VARI", &g->var_names, refs, 0, 0);
+    g->nvars = tv.n;
+    nr = load_refs(g, "FUNC", &g->func_names, refs, nr, 0x40000000u);
+    g->nfuncs = tf.n;
+    g->func_script = calloc(tf.n > 0 ? (size_t)tf.n : 1, sizeof(int));
+    for (int k = 0; k < tf.n; k++) {
+        g->func_script[k] = -1;
+        for (int s = 0; s < g->nscripts; s++)
+            if (!strcmp(g->func_names[k], g->script_names[s])) { g->func_script[k] = s; break; }
+    }
     qsort(refs, nr, sizeof(Ref), ref_cmp);
     g->nrefs = nr;
     g->ref_at = calloc(nr ? nr : 1, sizeof(uint32_t));

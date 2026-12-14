@@ -1,4 +1,4 @@
-/* gmrunner -- a GameMaker Studio 1.x (bytecode 14) runner, PC prototype.
+/* gmrunner -- a GameMaker Studio 1.x (bytecode 14 and 15) runner, PC prototype.
  *
  * Plays a game from its own data.win. Nothing of the game is in this tree:
  * the user brings the file. The reference for every layout read here is
@@ -72,6 +72,14 @@ typedef struct Sprite {
     int nmasks;
     const uint8_t **masks;           /* 1 bit per pixel, rows padded */
 } Sprite;
+
+/* a font asset (FONT chunk): glyphs are rectangles of one texture entry */
+typedef struct GameFont {
+    const char *name;
+    const Tpag *tpag;
+    int size, line_h;
+    const uint8_t *glyph[256];       /* 16 bytes: char x y w h shift offset pad */
+} GameFont;
 
 typedef struct Background {
     const char *name;
@@ -174,8 +182,15 @@ typedef struct Game {
     bool packed;
     int nimg; const uint8_t **img; int32_t *tpag_img;
     uint8_t *audio_codec; uint32_t *audio_rate, *audio_frames;
+    /* bytecode 15 renumbered the opcodes; the VM switches on bytecode-14
+       numbers, so every word's top byte goes through op14[]. 0 marks
+       bytecode 15's single cmp, whose kind (1..6 = lt..gt) is in bits 8-15
+       and becomes 0x10 + kind, which is exactly bytecode 14's clt..cgt. */
+    int bytecode; uint8_t op14[256];
     int nvars; const char **var_names;
+    int nfonts; GameFont *fonts;
     int nfuncs; const char **func_names;
+    int *func_script;                /* FUNC index -> SCPT index, or -1 */
     /* the patched reference of each Push/Pop/Call: instruction word index
        within the file -> VARI/FUNC index (kept as a sorted map) */
     int nrefs; uint32_t *ref_at; int32_t *ref_idx;
@@ -252,11 +267,21 @@ typedef struct Runtime {
     /* input: keyboard state indexed by vk code */
     uint8_t key[256], key_prev[256];
     int keyboard_lastkey;
+    char keyboard_string[1024];      /* typed text: letters, digits, space */
     /* drawing state */
     uint32_t draw_color;
     double draw_alpha;
-    int halign, valign, font;
-    int nfonts; Font fonts[16];
+    int halign, valign, font;        /* font: assets first, then added ones */
+    int blend_mode;                  /* 0 normal, 1 add, 3 subtract */
+    int nfonts; Font fonts[16];      /* font_add_sprite: index g->nfonts + k */
+    /* render target: the framebuffer, or a surface between
+       surface_set_target and surface_reset_target */
+    uint32_t *tgt; int tgt_w, tgt_h, tgt_surface;
+    double tgt_ox, tgt_oy;           /* draw_ox/oy to restore */
+    /* RGBA images made at run time: surfaces and sprite_create_from_surface.
+       A Tpag whose page has DYN_PAGE set reads dyn[page & 0x7FFF]. */
+    int ndyn;
+    struct DynPage { int w, h; uint32_t *px; bool surface; } *dyn;
     /* ini */
     char ini_path[256];
     /* framebuffer of the first view's size, RGBA */
@@ -310,6 +335,12 @@ void  draw_part(const Tpag *t, int sx, int sy, int sw, int sh, double x,
 void  draw_background(int bg, double x, double y, bool htile, bool vtile,
                       double alpha);
 void  draw_text(double x, double y, const char *s);
+void  text_size(const char *s, int *w, int *h);
+void  draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, double py,
+                    double x, double y, double xs, double ys, double angle,
+                    uint32_t blend, double alpha);
+int   dyn_new(int w, int h, bool surface);   /* index, -1 if out of memory */
+#define DYN_PAGE 0x8000
 void  draw_rect(double x1, double y1, double x2, double y2, uint32_t c,
                 double alpha);
 int   fb_write_png(const char *path);
@@ -322,6 +353,7 @@ void  audio_init(void);
 int   audio_play(int sound, bool loop);      /* handle, -1 if not played */
 void  audio_stop(int which);                 /* handle or sound; -1 all */
 bool  audio_playing(int which);
+void  audio_set_volume(int sound, double vol);
 void  audio_pause_all(bool pause);
 void  audio_mix(int16_t *out, int frames, int out_rate);  /* stereo */
 

@@ -560,6 +560,8 @@ static void draw_frame(void)
     Room *rm = R->cur;
     RoomView *v = &R->view[0];
     bool use_view = R->views_enabled && v->enabled;
+    /* a surface target left set by the game ends with the frame */
+    R->tgt = R->fb; R->tgt_w = R->fb_w; R->tgt_h = R->fb_h; R->tgt_surface = -1;
     draw_ox = use_view ? -v->xview : 0;
     draw_oy = use_view ? -v->yview : 0;
     draw_clear(rm && rm->draw_bgcolor ? rm->bgcolor : 0);
@@ -612,8 +614,23 @@ static void ev_alarms(Inst *i)
     }
 }
 
+/* keyboard_string: what a key press types (lower case; backspace deletes) */
+static void type_keys(void)
+{
+    char *s = R->keyboard_string;
+    for (int k = 0; k < 256; k++) {
+        if (!R->key[k] || R->key_prev[k]) continue;
+        size_t n = strlen(s);
+        char c = k >= 'A' && k <= 'Z' ? (char)(k - 'A' + 'a')
+               : (k >= '0' && k <= '9') || k == ' ' ? (char)k : 0;
+        if (k == 8 && n) s[n - 1] = 0;
+        else if (c && n + 1 < sizeof R->keyboard_string) { s[n] = c; s[n + 1] = 0; }
+    }
+}
+
 void runtime_frame(void)
 {
+    type_keys();
     each(ev_begin);
     each(ev_alarms);
     each(ev_step);
@@ -659,8 +676,10 @@ int runtime_init(Game *g)
     for (int i = 0; i < g->nrooms; i++) {
         Room *rm = &g->rooms[i];
         if ((rm->flags & 1) && rm->views[0].enabled) {
-            R->fb_w = rm->views[0].wport;
-            R->fb_h = rm->views[0].hport;
+            /* the view, not the port: the game's own resolution (Super
+               Crate Box draws 240x160 into a 960x640 port) */
+            R->fb_w = rm->views[0].wview;
+            R->fb_h = rm->views[0].hview;
             break;
         }
     }

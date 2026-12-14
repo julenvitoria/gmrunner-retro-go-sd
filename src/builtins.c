@@ -20,7 +20,7 @@ enum {
     B_YPORT, B_WPORT, B_HPORT, B_VOBJECT, B_HBORDER, B_VBORDER,
     B_BG_INDEX, B_BG_X, B_BG_Y, B_BG_HSPEED, B_BG_VSPEED, B_BG_VISIBLE,
     B_BG_HTILED, B_BG_ALPHA, B_LASTKEY, B_APP_SURFACE, B_SPRITE_W,
-    B_SPRITE_H, B_N
+    B_SPRITE_H, B_KBD_STRING, B_N
 };
 
 static const char *bnames[B_N] = {
@@ -38,7 +38,7 @@ static const char *bnames[B_N] = {
     "background_index", "background_x", "background_y", "background_hspeed",
     "background_vspeed", "background_visible", "background_htiled",
     "background_alpha", "keyboard_lastkey", "application_surface",
-    "sprite_width", "sprite_height",
+    "sprite_width", "sprite_height", "keyboard_string",
 };
 
 int builtin_var_id(const char *name)
@@ -88,6 +88,7 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_BG_HTILED: return v_real(bg->htiled);
     case B_BG_ALPHA: return v_real(R->bg_alpha[ix >= 0 && ix < BGS ? ix : 0]);
     case B_LASTKEY: return v_real(R->keyboard_lastkey);
+    case B_KBD_STRING: return v_str(R->keyboard_string);
     case B_APP_SURFACE: return v_real(-1);
     }
     if (!i) return v_real(0);
@@ -191,6 +192,10 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_BG_HTILED: bg->htiled = (int)x; return true;
     case B_BG_ALPHA: R->bg_alpha[ix >= 0 && ix < BGS ? ix : 0] = x; return true;
     case B_LASTKEY: R->keyboard_lastkey = (int)x; return true;
+    case B_KBD_STRING:
+        if (val.t == V_STR) snprintf(R->keyboard_string, sizeof R->keyboard_string, "%s", v_cstr(val));
+        else R->keyboard_string[0] = 0;
+        return true;
     case B_ROOM_W: case B_ROOM_H: case B_APP_SURFACE: return true;
     }
     if (!i) return b <= B_SPRITE_H;
@@ -344,21 +349,40 @@ static bool meeting(Inst *self, double x, double y, int obj, bool solid_only)
 FN(place_meeting) { UNUSED; return v_real(meeting(self, N(0), N(1), (int)N(2), false)); }
 FN(place_free) { UNUSED; return v_real(!meeting(self, N(0), N(1), -3, true)); }
 
-FN(move_contact_solid)
+/* move up to max pixels in a direction, stopping before a collision with
+   a solid (or with anything, for move_contact_all) */
+static void move_contact(Inst *self, double deg, double max, bool solid_only)
 {
-    UNUSED;
-    if (!self) return v_real(0);
-    double dir = N(0) * M_PI / 180, max = N(1);
+    if (!self) return;
+    double dir = deg * M_PI / 180;
     if (max <= 0) max = 1000;
     double dx = cos(dir), dy = -sin(dir);
-    if (meeting(self, self->x, self->y, -3, true)) return v_real(0);
+    if (meeting(self, self->x, self->y, -3, solid_only)) return;
     for (int k = 0; k < (int)max; k++) {
-        if (meeting(self, self->x + dx, self->y + dy, -3, true)) break;
+        if (meeting(self, self->x + dx, self->y + dy, -3, solid_only)) break;
         self->x += dx;
         self->y += dy;
     }
+}
+FN(move_contact_solid) { UNUSED; move_contact(self, N(0), N(1), true); return v_real(0); }
+/* move_bounce_solid: reverse the speed along each axis whose next step
+   would hit a solid; both when only the diagonal step does */
+FN(move_bounce_solid)
+{
+    UNUSED;
+    if (!self) return v_real(0);
+    double x = self->x, y = self->y, hs = self->hspeed, vs = self->vspeed;
+    bool hx = meeting(self, x + hs, y, -3, true), hy = meeting(self, x, y + vs, -3, true);
+    if (hx) self->hspeed = -hs;
+    if (hy) self->vspeed = -vs;
+    if (!hx && !hy && meeting(self, x + hs, y + vs, -3, true)) {
+        self->hspeed = -hs;
+        self->vspeed = -vs;
+    }
+    inst_sync_polar(self);
     return v_real(0);
 }
+FN(move_contact_all) { UNUSED; move_contact(self, N(0), N(1), false); return v_real(0); }
 
 FN(move_outside_solid)
 {
@@ -560,6 +584,94 @@ FN(game_end) { UNUSED; R->quit = true; return v_real(0); }
 FN(game_restart) { UNUSED; R->restart = true; return v_real(0); }
 
 /* math */
+FN(choose)
+{
+    UNUSED;
+    if (argc <= 0) return v_real(0);
+    int k = (int)gm_random(argc);
+    if (k >= argc) k = argc - 1;
+    v_inc(argv[k]);
+    return argv[k];
+}
+FN(sin) { UNUSED; return v_real(sin(N(0))); }
+FN(cos) { UNUSED; return v_real(cos(N(0))); }
+FN(instance_exists)
+{
+    UNUSED;
+    Inst **l;
+    int n = target_list((int)N(0), self, other, &l);
+    free(l);
+    return v_real(n > 0);
+}
+/* asset_get_index: the first asset of any kind with that name */
+FN(asset_get_index)
+{
+    UNUSED;
+    const char *s = v_cstr(A(0));
+    Game *g = R->g;
+    for (int i = 0; i < g->nobjects; i++) if (!strcmp(g->objects[i].name, s)) return v_real(i);
+    for (int i = 0; i < g->nsprites; i++) if (!strcmp(g->sprites[i].name, s)) return v_real(i);
+    for (int i = 0; i < g->nsounds; i++) if (!strcmp(g->sounds[i].name, s)) return v_real(i);
+    for (int i = 0; i < g->nrooms; i++) if (!strcmp(g->rooms[i].name, s)) return v_real(i);
+    for (int i = 0; i < g->nbgs; i++) if (!strcmp(g->bgs[i].name, s)) return v_real(i);
+    for (int i = 0; i < g->npaths; i++) if (!strcmp(g->paths[i].name, s)) return v_real(i);
+    for (int i = 0; i < g->nscripts; i++) if (!strcmp(g->script_names[i], s)) return v_real(i);
+    for (int i = 0; i < g->nfonts; i++) if (!strcmp(g->fonts[i].name, s)) return v_real(i);
+    return v_real(-1);
+}
+FN(room_restart) { UNUSED; room_goto(R->room); return v_real(0); }
+FN(motion_add)
+{
+    UNUSED;
+    if (!self) return v_real(0);
+    double d = N(0) * M_PI / 180;
+    self->hspeed += N(1) * cos(d);
+    self->vspeed -= N(1) * sin(d);
+    inst_sync_polar(self);
+    return v_real(0);
+}
+/* action_wrap(0 horizontal, 1 vertical, 2 both): back in from the other side */
+FN(action_wrap)
+{
+    UNUSED;
+    if (!self) return v_real(0);
+    int d = (int)N(0);
+    if (d != 1) {
+        if (self->x < 0) self->x += R->room_w;
+        else if (self->x >= R->room_w) self->x -= R->room_w;
+    }
+    if (d != 0) {
+        if (self->y < 0) self->y += R->room_h;
+        else if (self->y >= R->room_h) self->y -= R->room_h;
+    }
+    return v_real(0);
+}
+FN(string_lettersdigits)
+{
+    UNUSED;
+    const char *s = v_cstr(A(0));
+    char *o = malloc(strlen(s) + 1);
+    int n = 0;
+    for (; *s; s++)
+        if ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9'))
+            o[n++] = *s;
+    Value r = v_strn(o, n);
+    free(o);
+    return r;
+}
+FN(sound_loop) { UNUSED; return v_real(audio_play((int)N(0), true)); }
+FN(sound_stop) { UNUSED; audio_stop((int)N(0)); return v_real(0); }
+FN(sound_stop_all) { UNUSED; audio_stop(-1); return v_real(0); }
+FN(sound_volume) { UNUSED; audio_set_volume((int)N(0), N(1)); return v_real(0); }
+FN(io_clear) { UNUSED; memset(R->key, 0, sizeof R->key); memset(R->key_prev, 0, sizeof R->key_prev); return v_real(0); }
+FN(show_error) { UNUSED; fprintf(stderr, "show_error: %s\n", v_cstr(A(0))); return v_real(0); }
+FN(window_get_width) { UNUSED; return v_real(R->fb_w); }
+FN(window_get_height) { UNUSED; return v_real(R->fb_h); }
+/* nothing on the console: no files, network, joysticks, Steam or DLLs */
+FN(nothing) { UNUSED; return v_real(0); }
+FN(minus_one) { UNUSED; return v_real(-1); }
+FN(empty_string) { UNUSED; return v_str(""); }
+
 FN(random) { UNUSED; return v_real(gm_random(N(0))); }
 FN(floor) { UNUSED; return v_real(floor(N(0))); }
 FN(ceil) { UNUSED; return v_real(ceil(N(0))); }
@@ -740,7 +852,7 @@ FN(draw_text)
     return v_real(0);
 }
 FN(make_color_rgb) { UNUSED; return v_real((double)(((int)N(0) & 255) | (((int)N(1) & 255) << 8) | (((int)N(2) & 255) << 16))); }
-FN(font_add_sprite)
+FN(font_add_sprite)    /* numbered after the font assets */
 {
     UNUSED;
     if (R->nfonts >= 16) return v_real(-1);
@@ -749,10 +861,141 @@ FN(font_add_sprite)
     f->first = (int)N(1);
     f->prop = v_truthy(A(2));
     f->sep = (int)N(3);
-    return v_real(R->nfonts++);
+    return v_real(R->g->nfonts + R->nfonts++);
 }
-FN(draw_surface_stretched) { UNUSED; return v_real(0); }
-FN(draw_surface_stretched_ext) { UNUSED; return v_real(0); }
+
+/* surfaces: dynamic pages; drawn through a texture entry made on the spot */
+static bool surf_ok(int s) { return s >= 0 && s < R->ndyn && R->dyn[s].px && R->dyn[s].surface; }
+static Tpag surf_tpag(int s)
+{
+    Tpag t = {0};
+    t.sw = t.tw = t.bw = (uint16_t)R->dyn[s].w;
+    t.sh = t.th = t.bh = (uint16_t)R->dyn[s].h;
+    t.page = (uint16_t)(DYN_PAGE | s);
+    return t;
+}
+static void surf_draw(int s, double x, double y, double xs, double ys, double rot,
+                      uint32_t c, double a)
+{
+    if (!surf_ok(s)) return;
+    if (R->tgt_surface == s) return;              /* onto itself */
+    Tpag t = surf_tpag(s);
+    draw_part_rot(&t, 0, 0, t.bw, t.bh, 0, 0, x, y, xs, ys, rot, c, a);
+}
+FN(surface_create) { UNUSED; return v_real(dyn_new((int)N(0), (int)N(1), true)); }
+FN(surface_exists) { UNUSED; return v_real(surf_ok((int)N(0))); }
+FN(surface_free)
+{
+    UNUSED;
+    int s = (int)N(0);
+    if (surf_ok(s) && R->tgt_surface != s) { free(R->dyn[s].px); R->dyn[s].px = NULL; }
+    return v_real(0);
+}
+FN(surface_get_width) { UNUSED; int s = (int)N(0); return v_real(surf_ok(s) ? R->dyn[s].w : -1); }
+FN(surface_get_height) { UNUSED; int s = (int)N(0); return v_real(surf_ok(s) ? R->dyn[s].h : -1); }
+FN(surface_set_target)
+{
+    UNUSED;
+    int s = (int)N(0);
+    if (!surf_ok(s)) return v_real(0);
+    if (R->tgt_surface < 0) { R->tgt_ox = draw_ox; R->tgt_oy = draw_oy; }
+    R->tgt = R->dyn[s].px; R->tgt_w = R->dyn[s].w; R->tgt_h = R->dyn[s].h;
+    R->tgt_surface = s;
+    draw_ox = draw_oy = 0;                        /* surface coordinates */
+    return v_real(1);
+}
+FN(surface_reset_target)
+{
+    UNUSED;
+    if (R->tgt_surface < 0) return v_real(0);
+    R->tgt = R->fb; R->tgt_w = R->fb_w; R->tgt_h = R->fb_h; R->tgt_surface = -1;
+    draw_ox = R->tgt_ox; draw_oy = R->tgt_oy;
+    return v_real(0);
+}
+FN(draw_surface) { UNUSED; surf_draw((int)N(0), N(1), N(2), 1, 1, 0, 0xFFFFFF, R->draw_alpha); return v_real(0); }
+FN(draw_surface_ext)
+{
+    UNUSED;
+    surf_draw((int)N(0), N(1), N(2), N(3), N(4), N(5), col(A(6)), N(7));
+    return v_real(0);
+}
+static void surf_stretch(int s, double x, double y, double w, double h, uint32_t c, double a)
+{
+    if (!surf_ok(s)) return;
+    surf_draw(s, x, y, w / R->dyn[s].w, h / R->dyn[s].h, 0, c, a);
+}
+FN(draw_surface_stretched) { UNUSED; surf_stretch((int)N(0), N(1), N(2), N(3), N(4), 0xFFFFFF, R->draw_alpha); return v_real(0); }
+FN(draw_surface_stretched_ext) { UNUSED; surf_stretch((int)N(0), N(1), N(2), N(3), N(4), col(A(5)), N(6)); return v_real(0); }
+
+/* sprite_create_from_surface(surf, x, y, w, h, removeback, smooth, xorig,
+   yorig): a new one-frame sprite with its own copy of the pixels;
+   removeback makes the bottom-left pixel's colour transparent. Its mask is
+   its bounding box. */
+FN(sprite_create_from_surface)
+{
+    UNUSED;
+    int s = (int)N(0), x = (int)N(1), y = (int)N(2), w = (int)N(3), h = (int)N(4);
+    if (!surf_ok(s) || w <= 0 || h <= 0) return v_real(-1);
+    int d = dyn_new(w, h, false);
+    if (d < 0) return v_real(-1);
+    const struct DynPage *sp = &R->dyn[s];
+    uint32_t *px = R->dyn[d].px;
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) {
+            int sx = x + i, sy = y + j;
+            px[j * w + i] = (sx >= 0 && sy >= 0 && sx < sp->w && sy < sp->h)
+                          ? sp->px[sy * sp->w + sx] : 0;
+        }
+    if (v_truthy(A(5))) {
+        uint32_t back = px[(h - 1) * w] & 0xFFFFFF;
+        for (int k = 0; k < w * h; k++)
+            if ((px[k] & 0xFFFFFF) == back) px[k] = 0;
+    }
+    Game *g = R->g;
+    Tpag *t = calloc(1, sizeof(Tpag));
+    const Tpag **frames = calloc(1, sizeof(Tpag *));
+    Sprite *ns = realloc(g->sprites, sizeof(Sprite) * (size_t)(g->nsprites + 1));
+    if (!t || !frames || !ns) { free(t); free(frames); return v_real(-1); }
+    g->sprites = ns;
+    t->sw = t->tw = t->bw = (uint16_t)w;
+    t->sh = t->th = t->bh = (uint16_t)h;
+    t->page = (uint16_t)(DYN_PAGE | d);
+    frames[0] = t;
+    Sprite *sp2 = &g->sprites[g->nsprites];
+    memset(sp2, 0, sizeof *sp2);
+    sp2->name = "(surface)";
+    sp2->w = w; sp2->h = h;
+    sp2->bl = 0; sp2->br = w - 1; sp2->bt = 0; sp2->bb = h - 1;
+    sp2->ox = (int)N(7); sp2->oy = (int)N(8);
+    sp2->nframes = 1;
+    sp2->frames = frames;
+    return v_real(g->nsprites++);
+}
+
+FN(draw_set_alpha) { UNUSED; R->draw_alpha = N(0); return v_real(0); }
+FN(draw_set_valign) { UNUSED; R->valign = (int)N(0); return v_real(0); }
+/* bm_normal 0, bm_add 1, bm_max 2, bm_subtract 3; the _ext factor pairs
+   draw as normal */
+FN(draw_set_blend_mode) { UNUSED; int m = (int)N(0); R->blend_mode = m == 1 || m == 3 ? m : 0; return v_real(0); }
+FN(draw_set_blend_mode_ext) { UNUSED; R->blend_mode = 0; return v_real(0); }
+FN(draw_clear) { UNUSED; draw_clear(col(A(0))); return v_real(0); }
+FN(draw_rectangle)
+{
+    UNUSED;
+    double x1 = fmin(N(0), N(2)), x2 = fmax(N(0), N(2));
+    double y1 = fmin(N(1), N(3)), y2 = fmax(N(1), N(3));
+    uint32_t c = R->draw_color;
+    if (!v_truthy(A(4))) { draw_rect(x1, y1, x2, y2, c, R->draw_alpha); return v_real(0); }
+    draw_rect(x1, y1, x2, y1, c, R->draw_alpha);
+    draw_rect(x1, y2, x2, y2, c, R->draw_alpha);
+    if (y2 - y1 >= 2) {
+        draw_rect(x1, y1 + 1, x1, y2 - 1, c, R->draw_alpha);
+        draw_rect(x2, y1 + 1, x2, y2 - 1, c, R->draw_alpha);
+    }
+    return v_real(0);
+}
+FN(string_width) { UNUSED; Value s = v_tostring(A(0)); int w, h; text_size(v_cstr(s), &w, &h); v_dec(s); return v_real(w); }
+FN(string_height) { UNUSED; Value s = v_tostring(A(0)); int w, h; text_size(v_cstr(s), &w, &h); v_dec(s); return v_real(h); }
 
 /* tiles */
 FN(tile_layer_delete)
@@ -821,6 +1064,26 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(draw_set_color), E(draw_set_halign), E(draw_set_font), E(draw_text), E(make_color_rgb),
     E(font_add_sprite), E(draw_surface_stretched), E(draw_surface_stretched_ext),
     E(tile_layer_delete), E(tile_layer_depth), E(tile_layer_shift), E(tile_layer_delete_at),
+    E(choose), E(move_contact_all), E(move_bounce_solid), E(sin), E(cos), E(instance_exists), E(asset_get_index), E(room_restart),
+    E(motion_add), E(action_wrap), E(string_lettersdigits), E(sound_loop), E(sound_stop),
+    E(sound_stop_all), E(sound_volume), E(io_clear), E(show_error), E(window_get_width),
+    E(window_get_height), E(surface_create), E(surface_exists), E(surface_free),
+    E(surface_get_width), E(surface_get_height), E(surface_set_target),
+    E(surface_reset_target), E(draw_surface), E(draw_surface_ext),
+    E(sprite_create_from_surface), E(draw_set_alpha), E(draw_set_valign),
+    E(draw_set_blend_mode), E(draw_set_blend_mode_ext), E(draw_clear), E(draw_rectangle),
+    E(string_width), E(string_height),
+    { "window_center", f_nothing }, { "window_set_size", f_nothing },
+    { "file_exists", f_nothing }, { "file_delete", f_nothing }, { "file_rename", f_nothing },
+    { "file_text_open_read", f_minus_one }, { "file_text_close", f_nothing },
+    { "file_text_read_real", f_nothing }, { "file_text_read_string", f_empty_string },
+    { "game_save", f_nothing }, { "game_load", f_nothing }, { "screen_save", f_nothing },
+    { "http_get_file", f_minus_one }, { "joystick_exists", f_nothing },
+    { "joystick_check_button", f_nothing }, { "joystick_xpos", f_nothing },
+    { "joystick_ypos", f_nothing }, { "joystick_pov", f_minus_one },
+    { "steam_is_screenshot_requested", f_nothing }, { "steam_send_screenshot", f_nothing },
+    { "external_define", f_minus_one }, { "external_call", f_nothing },
+    { "external_free", f_nothing },
 #undef E
 };
 
