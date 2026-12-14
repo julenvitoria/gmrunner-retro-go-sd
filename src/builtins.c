@@ -204,8 +204,8 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     }
     if (!i) return b <= B_SPRITE_H;
     switch (b) {
-    case B_X: i->x = x; return true;
-    case B_Y: i->y = x; return true;
+    case B_X: i->x = x; inst_moved(i); return true;
+    case B_Y: i->y = x; inst_moved(i); return true;
     case B_XPREV: i->xprev = x; return true;
     case B_YPREV: i->yprev = x; return true;
     case B_XSTART: i->xstart = x; return true;
@@ -220,11 +220,12 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_SPRITE:
         if ((int)x != i->sprite) i->image_index = 0;
         i->sprite = (int)x;
+        inst_moved(i);
         return true;
     case B_IMAGE_INDEX: i->image_index = x; return true;
     case B_IMAGE_SPEED: i->image_speed = x; return true;
-    case B_XSCALE: i->xscale = x; return true;
-    case B_YSCALE: i->yscale = x; return true;
+    case B_XSCALE: i->xscale = x; inst_moved(i); return true;
+    case B_YSCALE: i->yscale = x; inst_moved(i); return true;
     case B_ANGLE: i->angle = x; return true;
     case B_ALPHA: i->alpha = x; return true;
     case B_BLEND: i->blend = (int)x; return true;
@@ -236,7 +237,7 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_VISIBLE: i->visible = v_truthy(val); return true;
     case B_SOLID: i->solid = v_truthy(val); return true;
     case B_PERSISTENT: i->persistent = v_truthy(val); return true;
-    case B_MASK: i->mask = (int)x; return true;
+    case B_MASK: i->mask = (int)x; inst_moved(i); return true;
     case B_ALARM: if (ix >= 0 && ix < NALARM) i->alarm[ix] = x; return true;
     case B_PATH_POS: i->path_pos = x; return true;
     case B_PATH_SPEED: i->path_speed = x; return true;
@@ -277,6 +278,7 @@ FN(instance_change)
     self->obj = obj;
     self->sprite = o->sprite;
     self->mask = o->mask;
+    inst_moved(self);
     self->depth = o->depth;
     self->visible = o->visible;
     self->solid = o->solid;
@@ -323,31 +325,72 @@ FN(instance_furthest)
     return v_real(i ? i->id : -4);
 }
 
-FN(instance_position)
+
+/* The first instance of obj -- in target_list's order, skipping `skip`, and
+   only solid ones when solid_only -- that hit() accepts; -4 if none. box is
+   a box every accepted instance's bounding box meets: with it the collision
+   grid (inst.c) supplies the candidates instead of every instance. */
+typedef bool (*HitFn)(Inst *self, Inst *i, const double *a);
+
+static int scan_first(Inst **l, int n, Inst *self, Inst *skip, bool solid_only,
+                      HitFn hit, const double *a)
 {
-    UNUSED;
+    for (int k = 0; k < n; k++) {
+        if (l[k] == skip || (solid_only && !l[k]->solid)) continue;
+        if (hit(self, l[k], a)) return l[k]->id;
+    }
+    return -4;
+}
+
+static int find_first(Inst *self, Inst *other, int obj, Inst *skip, bool solid_only,
+                      HitFn hit, const double *a, const double *box)
+{
     Inst **l;
-    int n = target_list((int)N(2), self, other, &l);
-    int r = -4;
-    for (int k = 0; k < n && r == -4; k++)
-        if (inst_point(l[k], N(0), N(1))) r = l[k]->id;
+    int n = R->ninst >= 32 ? grid_query(box[0], box[1], box[2], box[3], obj, &l) : -1;
+    bool grid = n >= 0;
+    if (!grid) n = target_list(obj, self, other, &l);
+    int r = scan_first(l, n, self, skip, solid_only, hit, a);
     free(l);
-    return v_real(r);
+#ifndef GMR_CONSOLE
+    static int check = -1;
+    if (check < 0) check = getenv("GMR_GRID_CHECK") != NULL;
+    if (check && grid) {
+        n = target_list(obj, self, other, &l);
+        int want = scan_first(l, n, self, skip, solid_only, hit, a);
+        free(l);
+        if (want != r) {
+            fprintf(stderr, "grid check: object %d box %g,%g..%g,%g gave %d, a scan %d\n",
+                    obj, box[0], box[1], box[2], box[3], r, want);
+            abort();
+        }
+    }
+#endif
+    return r;
+}
+
+static bool hit_collide(Inst *self, Inst *i, const double *a) { return inst_collide(self, a[0], a[1], i); }
+
+/* self at x, y meets an instance of obj (not itself) */
+static int place_find(Inst *self, double x, double y, int obj, bool solid_only)
+{
+    if (!self || !inst_mask_sprite(self)) return -4;   /* inst_collide: no mask, no hit */
+    double a[2] = { x, y }, box[4];
+    inst_bbox(self, x, y, &box[0], &box[1], &box[2], &box[3]);
+    return find_first(self, NULL, obj, self, solid_only, hit_collide, a, box);
 }
 
 static bool meeting(Inst *self, double x, double y, int obj, bool solid_only)
 {
-    if (!self) return false;
-    Inst **l;
-    int n = target_list(obj, self, NULL, &l);
-    bool hit = false;
-    for (int k = 0; k < n && !hit; k++) {
-        if (l[k] == self) continue;
-        if (solid_only && !l[k]->solid) continue;
-        hit = inst_collide(self, x, y, l[k]);
-    }
-    free(l);
-    return hit;
+    return place_find(self, x, y, obj, solid_only) != -4;
+}
+
+static bool hit_point(Inst *self, Inst *i, const double *a) { return inst_point(i, a[0], a[1]); }
+
+FN(instance_position)
+{
+    UNUSED;
+    double a[4] = { N(0), N(1), N(0), N(1) };
+    return v_real(find_first(self, other, (int)N(2), NULL, false, hit_point, a, a));
 }
 
 FN(place_meeting) { UNUSED; return v_real(meeting(self, N(0), N(1), (int)N(2), false)); }
@@ -366,6 +409,7 @@ static void move_contact(Inst *self, double deg, double max, bool solid_only)
         if (meeting(self, self->x + dx, self->y + dy, -3, solid_only)) break;
         self->x += dx;
         self->y += dy;
+        inst_moved(self);
     }
 }
 FN(move_contact_solid) { UNUSED; move_contact(self, N(0), N(1), true); return v_real(0); }
@@ -398,6 +442,7 @@ FN(move_outside_solid)
     for (int k = 0; k < (int)max && meeting(self, self->x, self->y, -3, true); k++) {
         self->x += dx;
         self->y += dy;
+        inst_moved(self);
     }
     return v_real(0);
 }
@@ -633,6 +678,7 @@ FN(action_wrap)
     UNUSED;
     if (!self) return v_real(0);
     int d = (int)N(0);
+    inst_moved(self);
     if (d != 1) {
         if (self->x < 0) self->x += R->room_w;
         else if (self->x >= R->room_w) self->x -= R->room_w;
@@ -1194,35 +1240,17 @@ FN(instance_find)
 FN(instance_place)
 {
     UNUSED;
-    if (!self) return v_real(-4);
-    Inst **l;
-    int n = target_list((int)N(2), self, NULL, &l), r = -4;
-    for (int k = 0; k < n && r == -4; k++)
-        if (l[k] != self && inst_collide(self, N(0), N(1), l[k])) r = l[k]->id;
-    free(l);
-    return v_real(r);
+    return v_real(place_find(self, N(0), N(1), (int)N(2), false));
 }
-/* the first instance of obj (not self when notme) that a test accepts */
-static int collision_find(Inst *self, Inst *other, int obj, bool notme,
-                          bool (*hit)(Inst *, const double *), const double *a)
-{
-    Inst **l;
-    int n = target_list(obj, self, other, &l), r = -4;
-    for (int k = 0; k < n && r == -4; k++)
-        if (!(notme && l[k] == self) && hit(l[k], a)) r = l[k]->id;
-    free(l);
-    return r;
-}
-static bool hit_point(Inst *i, const double *a) { return inst_point(i, a[0], a[1]); }
 /* a: left, top, right, bottom, already ordered */
-static bool hit_rect(Inst *i, const double *a)
+static bool hit_rect(Inst *self, Inst *i, const double *a)
 {
     double l, t, r, b;
     inst_bbox(i, i->x, i->y, &l, &t, &r, &b);
     return l <= a[2] && r > a[0] && t <= a[3] && b > a[1];
 }
 /* segment against the bounding box (Liang-Barsky) */
-static bool hit_line(Inst *i, const double *a)
+static bool hit_line(Inst *self, Inst *i, const double *a)
 {
     double l, t, r, b;
     inst_bbox(i, i->x, i->y, &l, &t, &r, &b);
@@ -1239,31 +1267,36 @@ static bool hit_line(Inst *i, const double *a)
 FN(collision_point)
 {
     UNUSED;
-    double a[2] = { N(0), N(1) };
-    return v_real(collision_find(self, other, (int)N(2), v_truthy(A(4)), hit_point, a));
+    double a[4] = { N(0), N(1), N(0), N(1) };
+    return v_real(find_first(self, other, (int)N(2), v_truthy(A(4)) ? self : NULL, false,
+                             hit_point, a, a));
 }
 FN(collision_rectangle)
 {
     UNUSED;
     double x1 = N(0), y1 = N(1), x2 = N(2), y2 = N(3);
     double a[4] = { x1 < x2 ? x1 : x2, y1 < y2 ? y1 : y2, x1 < x2 ? x2 : x1, y1 < y2 ? y2 : y1 };
-    return v_real(collision_find(self, other, (int)N(4), v_truthy(A(6)), hit_rect, a));
+    return v_real(find_first(self, other, (int)N(4), v_truthy(A(6)) ? self : NULL, false,
+                             hit_rect, a, a));
 }
 FN(collision_line)
 {
     UNUSED;
     double a[4] = { N(0), N(1), N(2), N(3) };
-    return v_real(collision_find(self, other, (int)N(4), v_truthy(A(6)), hit_line, a));
+    double box[4] = { fmin(a[0], a[2]), fmin(a[1], a[3]), fmax(a[0], a[2]), fmax(a[1], a[3]) };
+    return v_real(find_first(self, other, (int)N(4), v_truthy(A(6)) ? self : NULL, false,
+                             hit_line, a, box));
 }
 FN(move_snap)
 {
     UNUSED;
     double h = N(0), v = N(1);
+    if (self) inst_moved(self);
     if (self && h > 0) self->x = nearbyint(self->x / h) * h;
     if (self && v > 0) self->y = nearbyint(self->y / v) * v;
     return v_real(0);
 }
-FN(action_move_to) { UNUSED; if (self) { self->x = N(0); self->y = N(1); } return v_real(0); }
+FN(action_move_to) { UNUSED; if (self) { self->x = N(0); self->y = N(1); inst_moved(self); } return v_real(0); }
 FN(object_get_parent)
 {
     UNUSED;

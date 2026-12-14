@@ -131,6 +131,8 @@ Inst *inst_by_id(int id)
     return NULL;
 }
 
+static uint32_t next_seq;
+
 static Inst *inst_new(int obj, double x, double y, int id)
 {
     Game *g = R->g;
@@ -161,6 +163,8 @@ static Inst *inst_new(int obj, double x, double y, int id)
         R->inst = realloc(R->inst, R->cap * sizeof(Inst *));
     }
     R->inst[R->ninst++] = i;
+    i->seq = next_seq++;
+    inst_moved(i);
     return i;
 }
 
@@ -201,9 +205,15 @@ void inst_destroy(Inst *i, bool run_event)
     i->dead = true;
 }
 
+static void grid_flush(void);
+static void grid_remove(Inst *i);
+
 static void compact(void)
 {
     int n = 0;
+    grid_flush();                              /* no dead instance left queued */
+    for (int k = 0; k < R->ninst; k++)
+        if (R->inst[k]->dead) grid_remove(R->inst[k]);
     for (int k = 0; k < R->ninst; k++) {
         if (R->inst[k]->dead) inst_free(R->inst[k]);
         else R->inst[n++] = R->inst[k];
@@ -246,6 +256,195 @@ int target_list(int target, Inst *self, Inst *other, Inst ***out)
         }
     }
     *out = l;
+    return n;
+}
+
+/* --------------------------------------------------------- collision grid */
+
+/* Collision queries (collision_point/line/rectangle, place_meeting,
+   instance_place, instance_position) used to test every instance of the
+   target: in a Spelunky level 686, nearly all solid blocks, for each of
+   hundreds of queries a frame. The grid holds every instance in the cells
+   of a uniform grid over the room that its bounding box covers, so a query
+   tests only the instances in the cells its box covers.
+
+   It is exact, not approximate: an instance whose box meets the query's box
+   is always among the candidates (cells are found with the same floor on
+   both, ends included), and the candidates are returned in creation order,
+   target_list's order, so "the first that hits" is the same instance.
+   Staleness is the one risk: every write that can move a box calls
+   inst_moved, which queues the instance; a query first re-files the queue.
+   GMR_GRID_CHECK=1 (PC build) compares every grid answer with a full scan. */
+
+typedef struct { Inst **v; int n, cap; } Cell;
+static struct {
+    bool built;
+    int w, h, cs;                        /* cells across, down, cell size */
+    Cell *c, big;                        /* big: too large or not finite */
+    Inst **dirty;
+    int ndirty, capdirty;
+    uint32_t stamp;
+} G;
+
+#define GRID_CELLS_MAX 2048
+#define GRID_SPAN_MAX 64                 /* more cells than this: the big list */
+
+static void cell_add(Cell *c, Inst *i)
+{
+    if (c->n == c->cap) {
+        int cap = c->cap ? c->cap * 2 : 4;
+        Inst **v = realloc(c->v, sizeof(Inst *) * (size_t)cap);
+        if (!v) return;                    /* out of memory: G.built is cleared below */
+        c->v = v;
+        c->cap = cap;
+    }
+    c->v[c->n++] = i;
+}
+
+static void cell_del(Cell *c, Inst *i)
+{
+    for (int k = 0; k < c->n; k++)
+        if (c->v[k] == i) { c->v[k] = c->v[--c->n]; return; }
+}
+
+static int cell_of(double v, int n)
+{
+    double c = floor(v / G.cs);
+    return c < 0 ? 0 : c >= n ? n - 1 : (int)c;
+}
+
+static void grid_remove(Inst *i)
+{
+    if (i->gstate == 1)
+        for (int y = i->gc[1]; y <= i->gc[3]; y++)
+            for (int x = i->gc[0]; x <= i->gc[2]; x++) cell_del(&G.c[y * G.w + x], i);
+    else if (i->gstate == 2) cell_del(&G.big, i);
+    i->gstate = 0;
+}
+
+static void grid_insert(Inst *i)
+{
+    double l, t, r, b;
+    inst_bbox(i, i->x, i->y, &l, &t, &r, &b);
+    if (!(l > -1e9 && r < 1e9 && t > -1e9 && b < 1e9)) {   /* NaN too */
+        cell_add(&G.big, i);
+        i->gstate = 2;
+        return;
+    }
+    int x0 = cell_of(l, G.w), x1 = cell_of(r, G.w), y0 = cell_of(t, G.h), y1 = cell_of(b, G.h);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > GRID_SPAN_MAX) {
+        cell_add(&G.big, i);
+        i->gstate = 2;
+        return;
+    }
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) cell_add(&G.c[y * G.w + x], i);
+    i->gc[0] = (int16_t)x0; i->gc[1] = (int16_t)y0;
+    i->gc[2] = (int16_t)x1; i->gc[3] = (int16_t)y1;
+    i->gstate = 1;
+}
+
+void inst_moved(Inst *i)
+{
+    if (!G.built || i->gdirty) return;   /* unbuilt: the build files everyone */
+    if (G.ndirty == G.capdirty) {
+        int cap = G.capdirty ? G.capdirty * 2 : 64;
+        Inst **d = realloc(G.dirty, sizeof(Inst *) * (size_t)cap);
+        if (!d) { G.built = false; return; }   /* rebuilt at the next query */
+        G.dirty = d;
+        G.capdirty = cap;
+    }
+    i->gdirty = true;
+    G.dirty[G.ndirty++] = i;
+}
+
+static void grid_flush(void)
+{
+    for (int k = 0; k < G.ndirty; k++) {
+        Inst *i = G.dirty[k];
+        i->gdirty = false;
+        grid_remove(i);
+        if (!i->dead) grid_insert(i);
+    }
+    G.ndirty = 0;
+}
+
+/* the room changed: everything is filed again at the next query */
+static void grid_drop(void)
+{
+    if (G.c) for (int k = 0; k < G.w * G.h; k++) free(G.c[k].v);
+    free(G.c);
+    free(G.big.v);
+    G.c = NULL;
+    G.big = (Cell){ 0 };
+    G.ndirty = 0;
+    G.built = false;
+}
+
+static bool grid_build(void)
+{
+    grid_drop();
+    int rw = R->room_w > 0 ? R->room_w : 1, rh = R->room_h > 0 ? R->room_h : 1;
+    G.cs = 32;
+    while (((rw + G.cs - 1) / G.cs) * ((rh + G.cs - 1) / G.cs) > GRID_CELLS_MAX) G.cs *= 2;
+    G.w = (rw + G.cs - 1) / G.cs;
+    G.h = (rh + G.cs - 1) / G.cs;
+    G.c = calloc((size_t)(G.w * G.h), sizeof(Cell));
+    if (!G.c) return false;
+    G.built = true;
+    for (int k = 0; k < R->ninst; k++) {
+        Inst *i = R->inst[k];
+        i->gdirty = false;
+        i->gstate = 0;
+        if (!i->dead) grid_insert(i);
+    }
+    return true;
+}
+
+static void cands_add(Inst ***l, int *n, int *cap, Cell *c, int target, const uint8_t *set)
+{
+    for (int k = 0; k < c->n; k++) {
+        Inst *i = c->v[k];
+        if (i->gstamp == G.stamp) continue;
+        i->gstamp = G.stamp;
+        if (i->dead || !i->active) continue;
+        if (target != -3 && !in_set(set, i->obj, target)) continue;
+        if (*n == *cap) {
+            *cap = *cap * 2;
+            Inst **nl = realloc(*l, sizeof(Inst *) * (size_t)*cap);
+            if (!nl) return;
+            *l = nl;
+        }
+        (*l)[(*n)++] = i;
+    }
+}
+
+int grid_query(double l, double t, double r, double b, int target, Inst ***out)
+{
+    if (target != -3 && (target < 0 || target >= R->g->nobjects)) return -1;
+    if (!(l > -1e9 && r < 1e9 && t > -1e9 && b < 1e9)) return -1;
+    if (!G.built && !grid_build()) return -1;
+    grid_flush();
+    if (!G.built) return -1;
+    const uint8_t *set = target >= 0 ? object_set(target) : NULL;
+    int cap = 16, n = 0;
+    Inst **lst = malloc(sizeof(Inst *) * (size_t)cap);
+    if (!lst) return -1;
+    if (++G.stamp == 0) {                  /* wrapped: no instance may keep an old one */
+        for (int k = 0; k < R->ninst; k++) R->inst[k]->gstamp = 0;
+        G.stamp = 1;
+    }
+    int x0 = cell_of(l, G.w), x1 = cell_of(r, G.w), y0 = cell_of(t, G.h), y1 = cell_of(b, G.h);
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) cands_add(&lst, &n, &cap, &G.c[y * G.w + x], target, set);
+    cands_add(&lst, &n, &cap, &G.big, target, set);
+    for (int k = 1; k < n; k++) {          /* creation order; few candidates */
+        Inst *v = lst[k];
+        int j = k;
+        for (; j > 0 && lst[j - 1]->seq > v->seq; j--) lst[j] = lst[j - 1];
+        lst[j] = v;
+    }
+    *out = lst;
     return n;
 }
 
@@ -321,6 +520,7 @@ bool inst_point(const Inst *i, double px, double py)
 static void load_room(int room, bool first)
 {
     Game *g = R->g;
+    grid_drop();
     Room *rm = &g->rooms[room];
     R->room = room;
     R->cur = rm;
@@ -397,6 +597,7 @@ static void change_room(void)
     for (int k = 0; k < R->ninst; k++)
         if (!R->inst[k]->persistent) R->inst[k]->dead = true;
     compact();
+    grid_drop();
     int room = R->pending_room;
     R->pending_room = -1;
     load_room(room, false);
@@ -469,10 +670,12 @@ static void motion(Inst *i)
             PathPt p0; memcpy(&p0, &p->pt[0], sizeof p0);
             i->x = i->path_x0 + (px - p0.x) * i->path_scale;
             i->y = i->path_y0 + (py - p0.y) * i->path_scale;
+            inst_moved(i);
             if (ended) i->path = -1;
         }
     }
     if (i->friction != 0 || i->gravity != 0) inst_sync_polar(i);
+    if (i->hspeed != 0 || i->vspeed != 0) inst_moved(i);
     i->x += i->hspeed;
     i->y += i->vspeed;
 }
@@ -524,6 +727,7 @@ static void collisions(Inst *a)
                 if (!inst_collide(a, a->x, a->y, b)) continue;
                 if (a->solid || b->solid) {
                     a->x = a->xprev; a->y = a->yprev;
+                    inst_moved(a);
                 }
                 run_event_code(a, b, owner, EV_COLLISION, target,
                                ob->ev[EV_COLLISION][k].code);

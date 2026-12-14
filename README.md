@@ -51,6 +51,16 @@ entries, 137,269 instructions):
 - about 13-14 K instructions, 1.1 K engine calls and 116 K pixels a frame in
   the first level, with 686 instances alive.
 
+Its collision queries (`collision_point`/`collision_line` against the solid
+blocks, hundreds a frame) used to test every instance: 20.6% of a
+1,000-frame run's host instructions. A uniform grid over the room (32-pixel
+cells) now supplies the candidates, still in creation order so the first
+hit is the same instance, and the run takes 9.80 G host instructions instead
+of 12.40 G (-21%), the queries 1.1%. Every write that can move a bounding
+box re-files the instance; `GMR_GRID_CHECK=1` makes the PC build check each
+grid answer against a full scan and abort on a difference (none in the
+Spelunky, Super Crate Box and Maldita Castilla runs).
+
 It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
 which leaves a `with` early (`break`/`exit` inside one); a room's creation
 code running as an instance of its own, whose variables last (it was `self`
@@ -223,7 +233,7 @@ to plan for.
 | `gm.h` | types |
 | `data.c` | `data.win` loader |
 | `vm.c` | values (refcounted strings, 2-D arrays) and the interpreter |
-| `inst.c` | instances, events with inheritance, motion, paths, collisions (per-pixel masks), views, rooms, the frame loop |
+| `inst.c` | instances, events with inheritance, motion, paths, collisions (per-pixel masks, a grid for the queries), views, rooms, the frame loop |
 | `builtins.c` | built-in variables and functions |
 | `ds.c` | `ds_map`, a minimal `ds_list`, `json_decode`/`json_encode`; the game's files: text files, ini files, the save directory, the pack's included files |
 | `draw.c` | software renderer (scale, mirror, rotation, alpha, tint, additive blending; tiled backgrounds; surfaces; font assets and sprite fonts) |

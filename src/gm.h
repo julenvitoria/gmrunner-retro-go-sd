@@ -236,6 +236,11 @@ typedef struct Inst {
        slot per name was 3.8 KB an instance for ~40 B of data */
     struct VarSlot *vs;
     uint16_t nvs, cap;
+    /* the collision grid (inst.c): creation order, the cells it is in */
+    uint32_t seq, gstamp;
+    int16_t gc[4];                   /* cell range x0, y0, x1, y1 */
+    uint8_t gstate;                  /* 0 not in the grid, 1 in cells, 2 in the big list */
+    bool gdirty;
 } Inst;
 
 typedef struct VarSlot {
@@ -336,6 +341,13 @@ int   runtime_init(Game *g);
 /* targets of `with`, `instance_number` and friends: an instance id, an
    object index (with descendants), or all (-3) */
 int   target_list(int target, Inst *self, Inst *other, Inst ***out);
+/* the instances of target (an object or -3, all) whose bounding box may meet
+   the box l..r, t..b, in the order target_list gives them; -1 when the grid
+   cannot answer (another kind of target, a box that is not finite) */
+int   grid_query(double l, double t, double r, double b, int target, Inst ***out);
+/* an instance's bounding box may have changed: its x, y, sprite, mask or
+   scale was written. Every such write must call it, or the grid is stale */
+void  inst_moved(Inst *i);
 bool  target_any(int target, Inst *self, Inst *other);
 
 /* VM */
