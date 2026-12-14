@@ -36,9 +36,9 @@ static int nlists;
 
 static uint32_t key_hash(Value k)
 {
-    if (k.t == V_STR) {
+    if (vt(k) == V_STR) {
         uint32_t h = 2166136261u;                 /* FNV-1a */
-        for (int i = 0; i < k.s->len; i++) h = (h ^ (uint8_t)k.s->s[i]) * 16777619u;
+        for (int i = 0; i < vs(k)->len; i++) h = (h ^ (uint8_t)vs(k)->s[i]) * 16777619u;
         return h;
     }
     double d = v_num(k);
@@ -50,9 +50,9 @@ static uint32_t key_hash(Value k)
 static bool key_eq(Value a, uint32_t ha, const Pair *p)
 {
     if (ha != p->h) return false;
-    if (a.t == V_STR || p->k.t == V_STR)
-        return a.t == V_STR && p->k.t == V_STR && a.s->len == p->k.s->len &&
-               !memcmp(a.s->s, p->k.s->s, (size_t)a.s->len);
+    if (vt(a) == V_STR || vt(p->k) == V_STR)
+        return vt(a) == V_STR && vt(p->k) == V_STR && vs(a)->len == vs(p->k)->len &&
+               !memcmp(vs(a)->s, vs(p->k)->s, (size_t)vs(a)->len);
     return v_num(a) == v_num(p->k);
 }
 
@@ -622,8 +622,8 @@ FN(json_encode)
             Value v = w ? m->p[i].v : m->p[i].k;
             char num[32];
             const char *s;
-            bool q = v.t == V_STR || w == 0;
-            if (v.t == V_STR) s = v_cstr(v);
+            bool q = vt(v) == V_STR || w == 0;
+            if (vt(v) == V_STR) s = v_cstr(v);
             else { snprintf(num, sizeof num, "%.15g", v_num(v)); s = num; }
             if (q) PUTC('"');
             for (; *s; s++) { if (*s == '"' || *s == '\\') PUTC('\\'); PUTC(*s); }

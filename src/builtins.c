@@ -199,7 +199,7 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_LASTKEY: R->keyboard_lastkey = (int)x; return true;
     case B_WORK_DIR: case B_VIEW_CURRENT: return true;   /* read-only */
     case B_KBD_STRING:
-        if (val.t == V_STR) snprintf(R->keyboard_string, sizeof R->keyboard_string, "%s", v_cstr(val));
+        if (vt(val) == V_STR) snprintf(R->keyboard_string, sizeof R->keyboard_string, "%s", v_cstr(val));
         else R->keyboard_string[0] = 0;
         return true;
     case B_ROOM_W: case B_ROOM_H: case B_APP_SURFACE: return true;
@@ -736,7 +736,7 @@ FN(string_length)
 {
     UNUSED;
     Value s = v_tostring(A(0));
-    int n = s.t == V_STR ? s.s->len : 0;
+    int n = vt(s) == V_STR ? vs(s)->len : 0;
     v_dec(s);
     return v_real(n);
 }
@@ -744,7 +744,7 @@ FN(string_copy)
 {
     UNUSED;
     Value s = v_tostring(A(0));
-    int len = s.t == V_STR ? s.s->len : 0;
+    int len = vt(s) == V_STR ? vs(s)->len : 0;
     int idx = (int)N(1) - 1, cnt = (int)N(2);
     if (idx < 0) idx = 0;
     if (idx > len) idx = len;
@@ -758,8 +758,8 @@ FN(array_length_1d)
 {
     UNUSED;
     Value a = A(0);
-    if (a.t != V_ARR || a.a->nrows == 0) return v_real(0);
-    return v_real(a.a->rows[0].n);
+    if (vt(a) != V_ARR || va(a)->nrows == 0) return v_real(0);
+    return v_real(va(a)->rows[0].n);
 }
 
 /* input */
@@ -1156,22 +1156,22 @@ FN(randomize) { UNUSED; return v_real(0); }
 FN(real)
 {
     UNUSED;
-    if (A(0).t != V_STR) return v_real(N(0));
+    if (vt(A(0)) != V_STR) return v_real(N(0));
     return v_real(strtod(v_cstr(A(0)), NULL));
 }
-FN(to_number) { UNUSED; return v_real(A(0).t == V_STR ? strtod(v_cstr(A(0)), NULL) : N(0)); }
+FN(to_number) { UNUSED; return v_real(vt(A(0)) == V_STR ? strtod(v_cstr(A(0)), NULL) : N(0)); }
 FN(to_bool) { UNUSED; return v_real(v_truthy(A(0))); }
-FN(is_real) { UNUSED; return v_real(A(0).t == V_REAL); }
-FN(is_string) { UNUSED; return v_real(A(0).t == V_STR); }
-FN(is_array) { UNUSED; return v_real(A(0).t == V_ARR); }
+FN(is_real) { UNUSED; return v_real(vt(A(0)) == V_REAL); }
+FN(is_string) { UNUSED; return v_real(vt(A(0)) == V_STR); }
+FN(is_array) { UNUSED; return v_real(vt(A(0)) == V_ARR); }
 
 static Value str_map(Value v, int (*f)(int))
 {
     Value s = v_tostring(v);
-    int n = s.t == V_STR ? s.s->len : 0;
+    int n = vt(s) == V_STR ? vs(s)->len : 0;
     char *b = malloc((size_t)n + 1);
     if (!b) { v_dec(s); return v_str(""); }
-    for (int k = 0; k < n; k++) b[k] = (char)f((unsigned char)s.s->s[k]);
+    for (int k = 0; k < n; k++) b[k] = (char)f((unsigned char)vs(s)->s[k]);
     Value r = v_strn(b, n);
     free(b);
     v_dec(s);
@@ -1183,8 +1183,8 @@ FN(string_char_at)
 {
     UNUSED;
     Value s = v_tostring(A(0));
-    int i = (int)N(1) - 1, n = s.t == V_STR ? s.s->len : 0;
-    Value r = i >= 0 && i < n ? v_strn(s.s->s + i, 1) : v_str("");
+    int i = (int)N(1) - 1, n = vt(s) == V_STR ? vs(s)->len : 0;
+    Value r = i >= 0 && i < n ? v_strn(vs(s)->s + i, 1) : v_str("");
     v_dec(s);
     return r;
 }
@@ -1194,13 +1194,13 @@ FN(string_delete)
 {
     UNUSED;
     Value s = v_tostring(A(0));
-    int n = s.t == V_STR ? s.s->len : 0, i = (int)N(1) - 1, c = (int)N(2);
+    int n = vt(s) == V_STR ? vs(s)->len : 0, i = (int)N(1) - 1, c = (int)N(2);
     if (i < 0 || i >= n || c <= 0) return s;
     if (c > n - i) c = n - i;
     char *b = malloc((size_t)n + 1);
     if (!b) return s;
-    memcpy(b, s.s->s, (size_t)i);
-    memcpy(b + i, s.s->s + i + c, (size_t)(n - i - c));
+    memcpy(b, vs(s)->s, (size_t)i);
+    memcpy(b + i, vs(s)->s + i + c, (size_t)(n - i - c));
     Value r = v_strn(b, n - c);
     free(b);
     v_dec(s);
@@ -1210,7 +1210,7 @@ FN(string_insert)
 {
     UNUSED;
     Value sub = v_tostring(A(0)), s = v_tostring(A(1));
-    int ns = s.t == V_STR ? s.s->len : 0, nu = sub.t == V_STR ? sub.s->len : 0;
+    int ns = vt(s) == V_STR ? vs(s)->len : 0, nu = vt(sub) == V_STR ? vs(sub)->len : 0;
     int i = (int)N(2) - 1;
     if (i < 0) i = 0;
     if (i > ns) i = ns;

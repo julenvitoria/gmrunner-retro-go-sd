@@ -471,14 +471,8 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
     if (ci.size) {
         g->packed = true;
         g->nimg = (int)u32(ci.off);
-        int nt = (int)u32(ci.off + 4);
-        g->tpag_img = calloc(g->ntpag ? g->ntpag : 1, sizeof(int32_t));
-        for (int k = 0; k < g->ntpag; k++)
-            g->tpag_img[k] = k < nt ? (int32_t)u32(ci.off + 8 + 4 * k) : -1;
-        size_t offs = ci.off + 8 + 4 * (size_t)nt;
-        g->img = calloc(g->nimg ? g->nimg : 1, sizeof(uint8_t *));
-        for (int k = 0; k < g->nimg; k++)
-            g->img[k] = g->d + ci.off + u32(offs + 4 * k);
+        g->img8_nt = (int)u32(ci.off + 4);
+        g->img8 = g->d + ci.off;                 /* its tables are read in place */
     }
 
     Chunk cs = find("SNDA");

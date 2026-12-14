@@ -23,8 +23,8 @@
 
 /* ---------------------------------------------------------------- values */
 
-Value v_real(double r) { Value v; v.t = V_REAL; v.r = r; return v; }
-Value v_undef(void) { Value v; v.t = V_UNDEF; v.r = 0; return v; }
+Value v_real(double r) { Value v; v_setr(&v, r); return v; }
+Value v_undef(void) { Value v; v.u = V_TAGBITS(V_UNDEF); return v; }
 
 /* a run-time string of n bytes, its text after the header, unfilled */
 static GmStr *str_new(int n)
@@ -42,8 +42,7 @@ Value v_strn(const char *s, int n)
 {
     GmStr *g = str_new(n);
     memcpy(g->s, s, n);
-    Value v; v.t = V_STR; v.s = g;
-    return v;
+    return v_mks(g);
 }
 
 /* The live string constants, by index: open addressing, linear probing,
@@ -73,10 +72,9 @@ Value v_strconst(uint32_t k)
 {
     Game *g = R->g;
     if (k >= (uint32_t)g->nstrings) return v_str("");
-    Value v; v.t = V_STR;
     if (icap) {
         for (uint32_t h = ihash(k); itab[h]; h = (h + 1) & (icap - 1))
-            if (itab[h]->key == (int)k) { itab[h]->rc++; v.s = itab[h]; return v; }
+            if (itab[h]->key == (int)k) { itab[h]->rc++; return v_mks(itab[h]); }
     }
     if (2 * (icount + 1) > icap) {              /* grow: re-place every entry */
         uint32_t ncap = icap ? icap * 2 : 256;
@@ -105,58 +103,57 @@ Value v_strconst(uint32_t k)
     while (itab[q]) q = (q + 1) & (icap - 1);
     itab[q] = s;
     icount++;
-    v.s = s;
-    return v;
+    return v_mks(s);
 }
 
 Value v_str(const char *s) { return v_strn(s, (int)strlen(s)); }
 
 void v_inc(Value v)
 {
-    if (v.t == V_STR) v.s->rc++;
-    else if (v.t == V_ARR) v.a->rc++;
+    if (vt(v) == V_STR) vs(v)->rc++;
+    else if (vt(v) == V_ARR) va(v)->rc++;
 }
 
 void v_dec(Value v)
 {
-    if (v.t == V_STR) {
-        if (--v.s->rc == 0) {
-            if (v.s->key >= 0) intern_drop(v.s);
-            free(v.s);
+    if (vt(v) == V_STR) {
+        if (--vs(v)->rc == 0) {
+            if (vs(v)->key >= 0) intern_drop(vs(v));
+            free(vs(v));
         }
-    } else if (v.t == V_ARR) {
-        if (--v.a->rc == 0) {
-            for (int r = 0; r < v.a->nrows; r++) {
-                for (int c = 0; c < v.a->rows[r].n; c++) v_dec(v.a->rows[r].v[c]);
-                free(v.a->rows[r].v);
+    } else if (vt(v) == V_ARR) {
+        if (--va(v)->rc == 0) {
+            for (int r = 0; r < va(v)->nrows; r++) {
+                for (int c = 0; c < va(v)->rows[r].n; c++) v_dec(va(v)->rows[r].v[c]);
+                free(va(v)->rows[r].v);
             }
-            free(v.a->rows);
-            free(v.a);
+            free(va(v)->rows);
+            free(va(v));
         }
     }
 }
 
 double v_num(Value v)
 {
-    if (v.t == V_REAL) return v.r;
-    if (v.t == V_STR) return atof(v.s->s);
+    if (vt(v) == V_REAL) return v.r;
+    if (vt(v) == V_STR) return atof(vs(v)->s);
     return 0;
 }
 
-const char *v_cstr(Value v) { return v.t == V_STR ? v.s->s : ""; }
+const char *v_cstr(Value v) { return vt(v) == V_STR ? vs(v)->s : ""; }
 
 bool v_truthy(Value v)
 {
-    if (v.t == V_REAL) return v.r > 0.5;
-    if (v.t == V_STR) return v.s->len > 0;
+    if (vt(v) == V_REAL) return v.r > 0.5;
+    if (vt(v) == V_STR) return vs(v)->len > 0;
     return false;
 }
 
 Value v_tostring(Value v)
 {
     char b[64];
-    if (v.t == V_STR) { v_inc(v); return v; }
-    if (v.t != V_REAL) return v_str(v.t == V_UNDEF ? "undefined" : "");
+    if (vt(v) == V_STR) { v_inc(v); return v; }
+    if (vt(v) != V_REAL) return v_str(vt(v) == V_UNDEF ? "undefined" : "");
     double r = v.r;
     if (r == floor(r) && fabs(r) < 1e15) snprintf(b, sizeof b, "%.0f", r);
     else snprintf(b, sizeof b, "%.2f", r);   /* GMS1 string(): 2 decimals */
@@ -165,15 +162,14 @@ Value v_tostring(Value v)
 
 static Value *arr_slot(Value *var, int index, bool grow)
 {
-    if (var->t != V_ARR) {
+    if (vt(*var) != V_ARR) {
         if (!grow) return NULL;
         v_dec(*var);
         GmArr *a = calloc(1, sizeof(GmArr));
         a->rc = 1;
-        var->t = V_ARR;
-        var->a = a;
+        *var = v_mka(a);
     }
-    GmArr *a = var->a;
+    GmArr *a = va(*var);
     int row = index / 32000, col = index % 32000;
     if (index < 0) return NULL;
     if (row >= a->nrows) {
@@ -382,8 +378,8 @@ typedef struct Env {
 
 static int cmp_vals(Value a, Value b, int *eq)
 {
-    if (a.t == V_STR && b.t == V_STR) {
-        int c = strcmp(a.s->s, b.s->s);
+    if (vt(a) == V_STR && vt(b) == V_STR) {
+        int c = strcmp(vs(a)->s, vs(b)->s);
         *eq = c == 0;
         return c;
     }
@@ -431,7 +427,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         switch (op) {
         case 0x03: {                              /* conv t1 -> t2 */
             int t2 = (int)((w >> 20) & 0xF);
-            if (sp > 0 && (t2 == 2 || t2 == 3) && st[sp - 1].t == V_REAL)
+            if (sp > 0 && (t2 == 2 || t2 == 3) && vt(st[sp - 1]) == V_REAL)
                 st[sp - 1].r = (double)(int64_t)st[sp - 1].r;
             else if (sp > 0 && t2 == 4) {
                 Value v = st[sp - 1];
@@ -445,13 +441,12 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09:
         case 0x0A: case 0x0B: case 0x0C: case 0x0F: case 0x10: {
             Value b = POP(), a = POP(), r;
-            if (op == 0x08 && a.t == V_STR && b.t == V_STR) {
-                int la = a.s->len, lb = b.s->len;
+            if (op == 0x08 && vt(a) == V_STR && vt(b) == V_STR) {
+                int la = vs(a)->len, lb = vs(b)->len;
                 GmStr *s = str_new(la + lb);
-                memcpy(s->s, a.s->s, la);
-                memcpy(s->s + la, b.s->s, lb);
-                r.t = V_STR;
-                r.s = s;
+                memcpy(s->s, vs(a)->s, la);
+                memcpy(s->s + la, vs(b)->s, lb);
+                r = v_mks(s);
             } else {
                 double x = v_num(a), y = v_num(b);
                 switch (op) {

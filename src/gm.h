@@ -35,19 +35,33 @@ typedef struct GmStr {
 
 struct GmArr;
 
-/* 12 bytes, not 16: the payload first and the struct packed to 4-byte
-   alignment, so the type byte no longer pads out a second 8-byte word. A
-   Cortex-M7 loads a double from any word-aligned address (VLDR/LDRD), so
-   nothing is slower; every instance variable, global, array element and
-   map value is a third smaller. */
-typedef struct __attribute__((packed, aligned(4))) Value {
-    union {
-        double r;
-        GmStr *s;
-        struct GmArr *a;
-    };
-    uint8_t t;
+/* 8 bytes, NaN-boxed: a real is its own double; a string, an array or
+   undefined is a NaN whose top 16 bits (0xFFFD, 0xFFFE, 0xFFFF) give the
+   type and whose low 48 bits hold the pointer -- enough for a 32-bit target
+   and for a 64-bit host's user addresses. A NaN the game itself makes is
+   the FPU's default one (0x7FF8... or 0xFFF8...), and v_real()/v_setr()
+   canonicalise any other, so no real reads as a tag. All-zero bits are the
+   real 0, as before. Read the type with vt(), never by looking at .u, and
+   write a real through .r only with an FPU result (or v_setr()).
+   (12 bytes with a type byte; 16 before that: Spelunky's 598 bricks have
+   15 variables each.) */
+typedef union Value {
+    double r;
+    uint64_t u;
 } Value;
+
+#define V_TAGBITS(t) ((uint64_t)(0xFFFCu | (unsigned)(t)) << 48)
+static inline int vt(Value v)
+{
+    unsigned top = (unsigned)(v.u >> 48);
+    return top > 0xFFFCu ? (int)(top & 3u) : V_REAL;
+}
+static inline GmStr *vs(Value v) { return (GmStr *)(uintptr_t)(v.u & 0xFFFFFFFFFFFFull); }
+static inline struct GmArr *va(Value v) { return (struct GmArr *)(uintptr_t)(v.u & 0xFFFFFFFFFFFFull); }
+static inline Value v_mks(GmStr *s) { Value v; v.u = V_TAGBITS(V_STR) | (uint64_t)(uintptr_t)s; return v; }
+static inline Value v_mka(struct GmArr *a) { Value v; v.u = V_TAGBITS(V_ARR) | (uint64_t)(uintptr_t)a; return v; }
+static inline void v_setr(Value *v, double r) { v->r = r == r ? r : (double)__builtin_nan(""); }
+_Static_assert(sizeof(Value) == 8, "Value is 8 bytes");
 
 /* GMS1 arrays: up to two dimensions, rows grown on write. Copy semantics
    are by reference here (the game never relies on copy-on-write). */
@@ -208,7 +222,7 @@ typedef struct Game {
        SNDA replaces AUDO. audio_codec: 0 = as in a data.win (WAV or Ogg by
        its magic), 1 = IMA ADPCM mono, 2 = Ogg Vorbis */
     bool packed;
-    int nimg; const uint8_t **img; int32_t *tpag_img;
+    int nimg; const uint8_t *img8; int img8_nt;  /* the IMG8 chunk: game_tpag_img() */
     uint8_t *audio_codec; uint32_t *audio_rate, *audio_frames;
     /* bytecode 15 renumbered the opcodes; the VM switches on bytecode-14
        numbers, so every word's top byte goes through op14[]. 0 marks
@@ -407,6 +421,19 @@ uint8_t *files_read(const char *path, size_t *size);   /* whole file, NUL-ended 
 bool files_exist(const char *path);
 enum { INCL_RAW = 0, INCL_IMG8 = 1 };
 /* an included file of a pack by its path under working_directory */
+/* a pack's IMG8 image for texture entry k, read in the chunk's own tables
+   (u32 nimages, u32 ntpag, u32 tpag_image[ntpag], u32 offset[nimages]);
+   NULL when it has none */
+static inline const uint8_t *game_tpag_img(const Game *g, int k)
+{
+    if (!g->img8 || k < 0 || k >= g->img8_nt) return NULL;
+    uint32_t idx, off;
+    memcpy(&idx, g->img8 + 8 + 4 * (size_t)k, 4);
+    if (idx >= (uint32_t)g->nimg) return NULL;
+    memcpy(&off, g->img8 + 8 + 4 * (size_t)g->img8_nt + 4 * (size_t)idx, 4);
+    return g->img8 + off;
+}
+
 /* a sprite's frame k (k in range) and mask m */
 static inline const Tpag *sprite_frame(const Game *g, const Sprite *s, int k)
 {

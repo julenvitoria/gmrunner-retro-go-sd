@@ -290,8 +290,9 @@ static bool src_open(Src *s, const Tpag *t)
     }
     if (R->g->packed) {
         int k = (int)(t - R->g->tpags);
-        if (k < 0 || k >= R->g->ntpag || R->g->tpag_img[k] < 0) return false;
-        img8_open(R->g->img[R->g->tpag_img[k]], &s->m);
+        const uint8_t *im = k < R->g->ntpag ? game_tpag_img(R->g, k) : NULL;
+        if (!im) return false;
+        img8_open(im, &s->m);
         if (s->m.w > (int)sizeof s->idx) return false;
         s->img8 = true;
         s->row = -1;

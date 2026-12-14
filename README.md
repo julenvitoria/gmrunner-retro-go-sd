@@ -69,7 +69,7 @@ RGB565 framebuffer, which the console takes from the LCD instead.
 
 | step | peak | in the level |
 |---|---|---|
-| all sounds Ogg | ~1,700 KB | ~1,510 KB |
+| all sounds Ogg | 1,704 KB | 1,510 KB |
 | effects to ADPCM (`--ogg-max`, default 10 s) | 1,526 KB | 1,507 KB |
 | music too, mono 22.05 kHz (`--music-rate 22050`) | 1,351 KB | 1,333 KB |
 | `Inst` 384 -> 224 bytes, `Value` 16 -> 12 | 1,107 KB | 1,095 KB |
@@ -78,6 +78,8 @@ RGB565 framebuffer, which the console takes from the LCD instead.
 | string constants shared from the file; motion apart, `Inst` 224 -> 168 | 872 KB | 856 KB |
 | sprites' frame lists and masks read in the file | 839 KB | 823 KB |
 | instance variables: names apart from values, grown 4 at a time | 801 KB | 782 KB |
+| the IMG8 image tables read in the file | 778 KB | 769 KB |
+| `Value` 12 -> 8 bytes, NaN-boxed | 726 KB | 717 KB |
 
 Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
 Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,
@@ -85,8 +87,13 @@ pixels and log are unchanged; the effects mix at 33.7 dB SNR, the mono
 music against the stereo at 25.5 dB below 8 kHz; the pack is 7.1 MB, or
 8.2 with the music converted. An instance's alarms and path state (152
 bytes) now live apart, made on the first write: a level's 700 blocks never
-set one. A `Value` puts its payload first and is packed to 4-byte
-alignment, which a Cortex-M7 loads a double from at no cost.
+set one. A `Value` is one 8-byte word: a real is its own double, a
+string, array or undefined is a NaN whose top 16 bits carry the type and
+whose low 48 the pointer (a NaN the game makes is the FPU's default one,
+and any other is canonicalised on the way in). Spelunky's 598 bricks hold
+15 variables each, so that alone is 52 KB; the host also runs 3% fewer
+instructions a level frame (8.26 M), testing a type on the value's high
+word instead of a byte after it.
 
 Then the drawing, half of what was left. An image with no partial alpha
 stores each pixel of its row tokens as it is (the format never puts index 0
