@@ -224,20 +224,30 @@ static bool voice_next(Voice *v, int out_rate, int *l, int *r)
     return false;
 }
 
+/* Voice by voice over a block, into 32-bit sums clamped once: the 32
+   voices were visited for every sample, playing or not. Integer sums do
+   not depend on their order, and a voice ends at the same sample, so the
+   output is the same. */
+#define MIX_BLOCK 256
 void audio_mix(int16_t *out, int frames, int out_rate)
 {
-    for (int f = 0; f < frames; f++) {
-        int L = 0, Rr = 0;
-        for (int k = 0; k < VOICES; k++) {
+    static int32_t acc[2 * MIX_BLOCK];
+    for (int base = 0; base < frames; base += MIX_BLOCK) {
+        int nf = frames - base < MIX_BLOCK ? frames - base : MIX_BLOCK;
+        memset(acc, 0, sizeof(int32_t) * 2 * (size_t)nf);
+        for (int k = 0; k < VOICES && !all_paused; k++) {
             Voice *v = &voices[k];
-            if (!v->used || v->paused || all_paused) continue;
-            int l, r;
-            if (!voice_next(v, out_rate, &l, &r)) { voice_free(v); continue; }
-            L += (int)(l * v->gain);
-            Rr += (int)(r * v->gain);
+            if (!v->used || v->paused) continue;
+            for (int f = 0; f < nf; f++) {
+                int l, r;
+                if (!voice_next(v, out_rate, &l, &r)) { voice_free(v); break; }
+                acc[2 * f] += (int)(l * v->gain);
+                acc[2 * f + 1] += (int)(r * v->gain);
+            }
         }
-        out[2 * f] = (int16_t)(L > 32767 ? 32767 : L < -32768 ? -32768 : L);
-        out[2 * f + 1] = (int16_t)(Rr > 32767 ? 32767 : Rr < -32768 ? -32768 : Rr);
+        int16_t *o = out + 2 * base;
+        for (int k = 0; k < 2 * nf; k++)
+            o[k] = (int16_t)(acc[k] > 32767 ? 32767 : acc[k] < -32768 ? -32768 : acc[k]);
     }
 }
 

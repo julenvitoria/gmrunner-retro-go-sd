@@ -132,7 +132,10 @@ ways now, and an object nothing inherits from needs no set at all. And
 (kept by the few writes of `dead`, `active` and `obj`) instead of
 scanning: 6.24 M. A shape of 16 or more instance variable names keeps a
 hash index of them (Spelunky's player looked through ~89 names for each of
-~570 reads a frame): 5.67 M, for 8 KB more in the level (611 KB).
+~570 reads a frame): 5.67 M, for 8 KB more in the level (611 KB). The
+mixer visited all 32 voices for every sample; it now runs each playing
+voice over a block of 256 into 32-bit sums, clamped once (the same
+output, bit for bit): 5.44 M.
 
 It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
 which leaves a `with` early (`break`/`exit` inside one); a room's creation

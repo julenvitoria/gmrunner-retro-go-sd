@@ -695,7 +695,7 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
                    uint32_t blend, double alpha)
 {
     if (!t || xs == 0 || ys == 0 || sw <= 0 || sh <= 0) return;
-    double a = fmod(angle, 360) * M_PI / 180;
+    double a = angle == 0 ? 0 : fmod(angle, 360) * M_PI / 180;   /* fmod is a call */
     double ca = a ? cos(a) : 1, sa = a ? sin(a) : 0;
     double X0 = x + draw_ox, Y0 = y + draw_oy;
     /* destination bounds: the four corners, forward-mapped. Every path
