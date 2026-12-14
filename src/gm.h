@@ -82,9 +82,14 @@ typedef struct Sprite {
     int bl, br, bb, bt;              /* bbox left, right, bottom, top */
     int ox, oy;
     int nframes;
+    /* frame k: frames[k] when there is that array (a sprite made at run
+       time, or a file whose texture entries are copied); else the entry at
+       the file offset frame_offs[k] -- the file's own list, no RAM */
     const Tpag **frames;
+    const uint32_t *frame_offs;
     int nmasks;
-    const uint8_t **masks;           /* 1 bit per pixel, rows padded */
+    const uint8_t *mask0;            /* nmasks masks one after another in the
+                                        file, 1 bit per pixel, rows padded */
 } Sprite;
 
 /* a font asset (FONT chunk): glyphs are rectangles of one texture entry */
@@ -404,6 +409,19 @@ uint8_t *files_read(const char *path, size_t *size);   /* whole file, NUL-ended 
 bool files_exist(const char *path);
 enum { INCL_RAW = 0, INCL_IMG8 = 1 };
 /* an included file of a pack by its path under working_directory */
+/* a sprite's frame k (k in range) and mask m */
+static inline const Tpag *sprite_frame(const Game *g, const Sprite *s, int k)
+{
+    if (s->frames) return s->frames[k];
+    uint32_t v;
+    memcpy(&v, s->frame_offs + k, 4);
+    return (const Tpag *)(const void *)(g->d + v);
+}
+static inline const uint8_t *sprite_mask(const Sprite *s, int m)
+{
+    return s->mask0 + (size_t)m * (size_t)((s->w + 7) / 8) * (size_t)s->h;
+}
+
 /* string constant k (STRG points at its length, the text follows) */
 static inline const char *game_string(const Game *g, uint32_t k)
 {

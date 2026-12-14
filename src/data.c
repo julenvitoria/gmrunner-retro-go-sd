@@ -292,18 +292,23 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
         sp->ox = i32(s + 48); sp->oy = i32(s + 52);
         size_t o = s + 56;
         sp->nframes = (int)u32(o);
-        sp->frames = calloc(sp->nframes ? sp->nframes : 1, sizeof(Tpag *));
-        for (int k = 0; k < sp->nframes; k++)
-            sp->frames[k] = tpag_at(u32(o + 4 + 4 * k));
+        /* the file's list serves as it is when each offset is an entry in
+           place (texture entries not copied): two allocations a sprite saved */
+        bool inplace = true;
+        for (int k = 0; k < sp->nframes && inplace; k++) {
+            uint32_t v = u32(o + 4 + 4 * k);
+            inplace = tpag_at(v) == (const Tpag *)(const void *)(g->d + v);
+        }
+        if (inplace) sp->frame_offs = (const uint32_t *)(const void *)(g->d + o + 4);
+        else {
+            const Tpag **fr = calloc(sp->nframes ? sp->nframes : 1, sizeof(Tpag *));
+            for (int k = 0; k < sp->nframes; k++) fr[k] = tpag_at(u32(o + 4 + 4 * k));
+            sp->frames = fr;
+        }
         o += 4 + 4 * sp->nframes;
         sp->nmasks = (int)u32(o);
         o += 4;
-        sp->masks = calloc(sp->nmasks ? sp->nmasks : 1, sizeof(uint8_t *));
-        size_t stride = (size_t)((sp->w + 7) / 8);
-        for (int k = 0; k < sp->nmasks; k++) {
-            sp->masks[k] = g->d + o;
-            o += stride * sp->h;
-        }
+        sp->mask0 = g->d + o;
     }
 
     g->nbgs = chunk_list("BGND", &p);

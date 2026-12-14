@@ -758,7 +758,7 @@ void draw_sprite(int spr, int frame, double x, double y, double xs, double ys,
     const Sprite *s = &g->sprites[spr];
     if (s->nframes <= 0) return;
     frame = ((frame % s->nframes) + s->nframes) % s->nframes;
-    const Tpag *t = s->frames[frame];
+    const Tpag *t = sprite_frame(R->g, s, frame);
     if (!t) return;
     draw_part_rot(t, 0, 0, t->bw, t->bh, s->ox, s->oy, x, y, xs, ys, angle,
                   blend, alpha * R->draw_alpha);
@@ -903,8 +903,8 @@ static int glyph_adv(int c)
     const Sprite *s = &R->g->sprites[f->sprite];
     int fr = font_frame(f, c);
     if (c == ' ' && f->prop) return s->w / 2 + f->sep;
-    if (fr < 0 || fr >= s->nframes || !s->frames[fr]) return s->w + f->sep;
-    return (f->prop ? s->frames[fr]->tw : s->w) + f->sep;
+    if (fr < 0 || fr >= s->nframes || !sprite_frame(R->g, s, fr)) return s->w + f->sep;
+    return (f->prop ? sprite_frame(R->g, s, fr)->tw : s->w) + f->sep;
 }
 
 static int line_height(void)
@@ -957,8 +957,8 @@ void draw_text(double x, double y, const char *str)
             } else {
                 const Sprite *s = &R->g->sprites[f->sprite];
                 int fr = font_frame(f, c);
-                if (fr >= 0 && fr < s->nframes && s->frames[fr]) {
-                    const Tpag *t = s->frames[fr];
+                if (fr >= 0 && fr < s->nframes && sprite_frame(R->g, s, fr)) {
+                    const Tpag *t = sprite_frame(R->g, s, fr);
                     double gx = f->prop ? cx - t->tx : cx;
                     draw_part(t, 0, 0, t->bw, t->bh, gx, cy, 1, 1, R->draw_color, R->draw_alpha);
                 }

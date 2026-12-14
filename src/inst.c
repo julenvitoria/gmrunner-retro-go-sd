@@ -506,7 +506,7 @@ static bool mask_bit(const Inst *i, double x, double y, double wx, double wy)
     int px = (int)floor(lx), py = (int)floor(ly);
     if (px < 0 || py < 0 || px >= s->w || py >= s->h) return false;
     int stride = (s->w + 7) / 8;
-    return (s->masks[m][py * stride + px / 8] >> (7 - (px & 7))) & 1;
+    return (sprite_mask(s, m)[py * stride + px / 8] >> (7 - (px & 7))) & 1;
 }
 
 bool inst_collide(const Inst *a, double ax, double ay, const Inst *b)
