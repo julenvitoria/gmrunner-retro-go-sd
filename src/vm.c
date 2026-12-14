@@ -132,6 +132,8 @@ void unimplemented(const char *what)
 /* ------------------------------------------------------------ variables */
 
 static int *var_builtin;            /* VARI index -> builtin id or -1 */
+static BuiltinFn *func_fn;          /* FUNC index -> engine function or NULL,
+                                       looked up by name once, not per call */
 
 static void vars_init(void)
 {
@@ -140,6 +142,9 @@ static void vars_init(void)
     var_builtin = malloc(g->nvars * sizeof(int));
     for (int i = 0; i < g->nvars; i++)
         var_builtin[i] = builtin_var_id(g->var_names[i]);
+    func_fn = calloc((size_t)(g->nfuncs ? g->nfuncs : 1), sizeof(BuiltinFn));
+    for (int i = 0; i < g->nfuncs; i++)
+        if (g->func_script[i] < 0) func_fn[i] = builtin_fn(g->func_names[i]);
 }
 
 /* a code entry's local variables (`var`), by VARI index: a small map made
@@ -465,6 +470,14 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         case 0xBC: {                              /* popenv */
             if (nenv == 0) { pc++; break; }
             Env *e = &env[nenv - 1];
+            if ((w & 0x00FFFFFF) == 0xF00000) {    /* break/exit inside the with: */
+                e->idx = e->n;                     /* drop the environment, no loop */
+                f.self = e->self; f.other = e->other;
+                free(e->list);
+                nenv--;
+                pc++;
+                break;
+            }
             e->idx++;
             while (e->idx < e->n && e->list[e->idx]->dead) e->idx++;
             if (e->idx < e->n) {
@@ -532,7 +545,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
                 BuiltinFn b;
                 if (g->func_script[fi] >= 0)        /* one of the game's scripts */
                     r = vm_run(g->script_code[g->func_script[fi]], f.self, f.other, argn, args);
-                else if ((b = builtin_fn(fn)))
+                else if ((b = func_fn[fi]))
                     r = b(f.self, f.other, argn, args);
                 else unimplemented(fn);
             }

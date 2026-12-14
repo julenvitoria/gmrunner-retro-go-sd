@@ -253,6 +253,7 @@ typedef struct Font {
     int sprite, first;
     bool prop;
     int sep;
+    uint8_t *map;                    /* font_add_sprite_ext: frame per char, 255 none */
 } Font;
 
 typedef struct Runtime {
@@ -277,6 +278,8 @@ typedef struct Runtime {
     uint8_t key[256], key_prev[256];
     int keyboard_lastkey;
     char keyboard_string[1024];      /* typed text: letters, digits, space */
+    int view_current;                /* 0 while drawing, 7 in Draw GUI (as GMS 1.4) */
+    char work_dir[256];              /* working_directory: the data file's, with a / */
     /* drawing state */
     uint32_t draw_color;
     double draw_alpha;
@@ -330,6 +333,7 @@ int   runtime_init(Game *g);
 /* targets of `with`, `instance_number` and friends: an instance id, an
    object index (with descendants), or all (-3) */
 int   target_list(int target, Inst *self, Inst *other, Inst ***out);
+bool  target_any(int target, Inst *self, Inst *other);
 
 /* VM */
 Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv);
@@ -337,6 +341,9 @@ Value builtin_get(Inst *self, int var, int index, bool *handled);
 bool  builtin_set(Inst *self, int var, int index, Value v);
 int   builtin_var_id(const char *name);      /* -1 if not a builtin var */
 typedef Value (*BuiltinFn)(Inst *self, Inst *other, int argc, Value *argv);
+BuiltinFn ds_fn(const char *name);  /* ds.c: ds_map, ds_list, JSON, text files */
+uint8_t *files_read(const char *path, size_t *size);   /* whole file, NUL-ended */
+uint32_t *draw_load_image(const char *path, int *w, int *h);  /* RGBA, NULL if not */
 BuiltinFn builtin_fn(const char *name);
 void  unimplemented(const char *what);
 
@@ -362,6 +369,7 @@ void  draw_set_fb16(uint16_t *px, int stride);
 uint32_t *dyn_pixels(int k);                 /* allocates a surface's on first use */
 void  dyn_free(int k);
 #define DYN_PAGE 0x8000
+void  draw_circle(double x, double y, double r, bool outline, uint32_t c, double alpha);
 void  draw_rect(double x1, double y1, double x2, double y2, uint32_t c,
                 double alpha);
 int   fb_write_png(const char *path);

@@ -242,6 +242,24 @@ static void img8_row(const Img8 *m, int y, uint8_t *idx)
     }
 }
 
+/* An image file as RGBA pixels (sprite_add); the console build has no
+   decoder: its packs would carry such files converted */
+uint32_t *draw_load_image(const char *path, int *w, int *h)
+{
+#ifndef GMR_CONSOLE
+    size_t n;
+    uint8_t *f = files_read(path, &n);
+    if (!f) return NULL;
+    int ch;
+    uint32_t *px = (uint32_t *)stbi_load_from_memory(f, (int)n, w, h, &ch, 4);
+    free(f);
+    return px;
+#else
+    (void)path; (void)w; (void)h;
+    return NULL;
+#endif
+}
+
 /* ---- sampling one texture entry, in its full-bounds coordinates ------- */
 
 typedef struct {
@@ -524,18 +542,12 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
                    uint32_t blend, double alpha)
 {
     if (!t || xs == 0 || ys == 0 || sw <= 0 || sh <= 0) return;
-    static Src s;
-    if (!src_open(&s, t)) return;
     double a = fmod(angle, 360) * M_PI / 180;
     double ca = a ? cos(a) : 1, sa = a ? sin(a) : 0;
     double X0 = x + draw_ox, Y0 = y + draw_oy;
-    if (s.img8 && a == 0 && (xs == 1 || xs == -1) && (ys == 1 || ys == -1)) {
-        /* the pivot only moves the rectangle's corner */
-        draw_img8_fast(&s, sx, sy, sw, sh, X0 - px * xs, Y0 - py * ys,
-                       (int)xs, (int)ys, blend, alpha);
-        return;
-    }
-    /* destination bounds: the four corners, forward-mapped */
+    /* destination bounds: the four corners, forward-mapped. Every path
+       below draws inside them, so a draw that misses the target (most of
+       a large room's instances) stops here, before any setup. */
     double mnx = 1e30, mny = 1e30, mxx = -1e30, mxy = -1e30;
     for (int k = 0; k < 4; k++) {
         double lx = ((k & 1) ? sw : 0) - px, ly = ((k & 2) ? sh : 0) - py;
@@ -550,6 +562,15 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
     if (dy0 < 0) dy0 = 0;
     if (dx1 > R->tgt_w) dx1 = R->tgt_w;
     if (dy1 > R->tgt_h) dy1 = R->tgt_h;
+    if (dx0 >= dx1 || dy0 >= dy1) return;
+    static Src s;
+    if (!src_open(&s, t)) return;
+    if (s.img8 && a == 0 && (xs == 1 || xs == -1) && (ys == 1 || ys == -1)) {
+        /* the pivot only moves the rectangle's corner */
+        draw_img8_fast(&s, sx, sy, sw, sh, X0 - px * xs, Y0 - py * ys,
+                       (int)xs, (int)ys, blend, alpha);
+        return;
+    }
     if (s.img8 && a == 0 &&
         draw_img8_scaled(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
                          blend, alpha))
@@ -635,6 +656,25 @@ void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double al
     }
 }
 
+/* a filled disc as one span per row, or its outline as points every
+   pixel along the circumference */
+void draw_circle(double x, double y, double r, bool outline, uint32_t c, double alpha)
+{
+    if (r <= 0) return;
+    if (!outline) {
+        for (double dy = -r; dy <= r; dy++) {
+            double h = sqrt(r * r - dy * dy);
+            draw_rect(x - h, y + dy, x + h, y + dy, c, alpha);
+        }
+        return;
+    }
+    int n = (int)(2 * M_PI * r) + 4;
+    for (int k = 0; k < n; k++) {
+        double a = 2 * M_PI * k / n, px = x + r * cos(a), py = y + r * sin(a);
+        draw_rect(px, py, px, py, c, alpha);
+    }
+}
+
 /* ---- text ------------------------------------------------------------- */
 
 /* Two kinds of font: an asset (FONT chunk, glyph rectangles in one texture
@@ -656,6 +696,13 @@ static const Font *cur_sprite_font(void)
     return ft->sprite >= 0 && ft->sprite < R->g->nsprites ? ft : NULL;
 }
 
+/* a sprite font's frame for character c, -1 none */
+static int font_frame(const Font *f, int c)
+{
+    if (f->map) return f->map[c & 255] == 255 ? -1 : f->map[c & 255];
+    return c - f->first;
+}
+
 static int glyph_adv(int c)
 {
     const GameFont *a = cur_asset();
@@ -669,7 +716,7 @@ static int glyph_adv(int c)
     const Font *f = cur_sprite_font();
     if (!f) return 0;
     const Sprite *s = &R->g->sprites[f->sprite];
-    int fr = c - f->first;
+    int fr = font_frame(f, c);
     if (c == ' ' && f->prop) return s->w / 2 + f->sep;
     if (fr < 0 || fr >= s->nframes || !s->frames[fr]) return s->w + f->sep;
     return (f->prop ? s->frames[fr]->tw : s->w) + f->sep;
@@ -724,7 +771,7 @@ void draw_text(double x, double y, const char *str)
                 }
             } else {
                 const Sprite *s = &R->g->sprites[f->sprite];
-                int fr = c - f->first;
+                int fr = font_frame(f, c);
                 if (fr >= 0 && fr < s->nframes && s->frames[fr]) {
                     const Tpag *t = s->frames[fr];
                     double gx = f->prop ? cx - t->tx : cx;

@@ -1,4 +1,4 @@
-/* data.win loader (bytecode 14). Layouts: tools/gmwin.py. */
+/* data.win loader (bytecode 14 to 16). Layouts: tools/gmwin.py. */
 #include "gm.h"
 #ifndef GMR_CONSOLE
 #include <fcntl.h>
@@ -215,8 +215,8 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
     }
     size_t gen = find("GEN8").off;
     g->bytecode = g->d[gen + 1];
-    if (g->bytecode != 14 && g->bytecode != 15) {
-        fprintf(stderr, "bytecode version %d, this runner reads 14 and 15\n", g->bytecode);
+    if (g->bytecode < 14 || g->bytecode > 16) {
+        fprintf(stderr, "bytecode version %d, this runner reads 14 to 16\n", g->bytecode);
         return -1;
     }
     memset(g->op14, 0xFE, sizeof g->op14);       /* 0xFE: unknown opcode */

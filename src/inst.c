@@ -14,7 +14,7 @@ Runtime *R;
 
 /* --------------------------------------------------------------- objects */
 
-bool object_is(int obj, int ancestor)
+static bool object_is_walk(int obj, int ancestor)
 {
     Game *g = R->g;
     for (int depth = 0; obj >= 0 && obj < g->nobjects && depth < 64; depth++) {
@@ -22,6 +22,46 @@ bool object_is(int obj, int ancestor)
         obj = g->objects[obj].parent;
     }
     return false;
+}
+
+/* The hierarchy never changes, and a with or a collision test asks the
+   same question of every instance: so the answer for every object is kept
+   as a bit set per ancestor, in IS_SLOTS slots picked by the ancestor's
+   number (Spelunky: 461 objects, 58 bytes a set). */
+#define IS_SLOTS 64
+static const uint8_t *object_set(int ancestor)    /* NULL: out of memory */
+{
+    static uint8_t *sets;
+    static int tag[IS_SLOTS], nbytes, nobj;
+    Game *g = R->g;
+    if (nobj != g->nobjects) {
+        free(sets);
+        nbytes = (g->nobjects + 7) / 8;
+        sets = malloc((size_t)nbytes * IS_SLOTS);
+        nobj = sets ? g->nobjects : 0;
+        for (int k = 0; k < IS_SLOTS; k++) tag[k] = -1;
+        if (!sets) return NULL;
+    }
+    int k = ancestor % IS_SLOTS;
+    uint8_t *set = sets + (size_t)k * nbytes;
+    if (tag[k] != ancestor) {
+        memset(set, 0, (size_t)nbytes);
+        for (int o = 0; o < nobj; o++)
+            if (object_is_walk(o, ancestor)) set[o >> 3] |= (uint8_t)(1 << (o & 7));
+        tag[k] = ancestor;
+    }
+    return set;
+}
+
+static inline bool in_set(const uint8_t *set, int obj, int ancestor)
+{
+    return set ? set[obj >> 3] >> (obj & 7) & 1 : object_is_walk(obj, ancestor);
+}
+
+bool object_is(int obj, int ancestor)
+{
+    if (obj < 0 || obj >= R->g->nobjects || ancestor < 0) return false;
+    return in_set(object_set(ancestor), obj, ancestor);
 }
 
 /* the code of an event, inherited from the nearest ancestor that has it */
@@ -171,6 +211,23 @@ static void compact(void)
     R->ninst = n;
 }
 
+/* whether target_list would find anything, without building the list */
+bool target_any(int target, Inst *self, Inst *other)
+{
+    if (target == -1) return self != NULL;
+    if (target == -2) return other != NULL;
+    if (target >= 100000) { Inst *i = inst_by_id(target); return i && i->active; }
+    if (target != -3 && target < 0) return false;
+    const uint8_t *set = target >= 0 && target < R->g->nobjects ? object_set(target) : NULL;
+    if (target >= R->g->nobjects) return false;
+    for (int k = 0; k < R->ninst; k++) {
+        Inst *i = R->inst[k];
+        if (i->dead || !i->active) continue;
+        if (target == -3 || in_set(set, i->obj, target)) return true;
+    }
+    return false;
+}
+
 int target_list(int target, Inst *self, Inst *other, Inst ***out)
 {
     Inst **l = malloc((R->ninst + 1) * sizeof(Inst *));
@@ -180,11 +237,12 @@ int target_list(int target, Inst *self, Inst *other, Inst ***out)
     else if (target >= 100000) {
         Inst *i = inst_by_id(target);
         if (i && i->active) l[n++] = i;
-    } else if (target == -3 || target >= 0) {
+    } else if (target == -3 || (target >= 0 && target < R->g->nobjects)) {
+        const uint8_t *set = target >= 0 ? object_set(target) : NULL;
         for (int k = 0; k < R->ninst; k++) {
             Inst *i = R->inst[k];
             if (i->dead || !i->active) continue;
-            if (target == -3 || object_is(i->obj, target)) l[n++] = i;
+            if (target == -3 || in_set(set, i->obj, target)) l[n++] = i;
         }
     }
     *out = l;
@@ -209,8 +267,9 @@ void inst_bbox(const Inst *i, double x, double y,
     double x2 = x + (s->br + 1 - s->ox) * i->xscale;
     double y1 = y + (s->bt - s->oy) * i->yscale;
     double y2 = y + (s->bb + 1 - s->oy) * i->yscale;
-    *l = fmin(x1, x2); *r = fmax(x1, x2);
-    *t = fmin(y1, y2); *b = fmax(y1, y2);
+    /* plain compares: fmin/fmax are library calls (they handle NaN) */
+    if (x1 <= x2) { *l = x1; *r = x2; } else { *l = x2; *r = x1; }
+    if (y1 <= y2) { *t = y1; *b = y2; } else { *t = y2; *b = y1; }
 }
 
 static bool mask_bit(const Inst *i, double x, double y, double wx, double wy)
@@ -310,7 +369,11 @@ static void load_room(int room, bool first)
     }
     free(placed);
     if (rm->code >= 0) {
-        Value r = vm_run(rm->code, NULL, NULL, 0, NULL);
+        /* a room's creation code runs as an instance of its own, outside
+           the room (not in any with or count), whose variables last: a
+           script it calls may set self.x and read it back */
+        static Inst room_self = { .id = -1, .obj = 0, .active = true };
+        Value r = vm_run(rm->code, &room_self, &room_self, 0, NULL);
         v_dec(r);
     }
     int n = R->ninst;
@@ -453,9 +516,11 @@ static void collisions(Inst *a)
             find_event(a->obj, EV_COLLISION, target, &owner);
             if (owner != obj) continue;
             int n = R->ninst;
+            if (target < 0 || target >= R->g->nobjects) continue;
+            const uint8_t *set = object_set(target);
             for (int q = 0; q < n && !a->dead; q++) {
                 Inst *b = R->inst[q];
-                if (b == a || b->dead || !b->active || !object_is(b->obj, target)) continue;
+                if (b == a || b->dead || !b->active || !in_set(set, b->obj, target)) continue;
                 if (!inst_collide(a, a->x, a->y, b)) continue;
                 if (a->solid || b->solid) {
                     a->x = a->xprev; a->y = a->yprev;
@@ -565,6 +630,7 @@ static void draw_frame(void)
     bool use_view = R->views_enabled && v->enabled;
     /* a surface target left set by the game ends with the frame */
     draw_target_fb();
+    R->view_current = 0;
     draw_ox = use_view ? -v->xview : 0;
     draw_oy = use_view ? -v->yview : 0;
     draw_clear(rm && rm->draw_bgcolor ? rm->bgcolor : 0);
@@ -579,8 +645,10 @@ static void draw_frame(void)
         if (b->enabled && b->foreground && b->bg >= 0)
             draw_background(b->bg, b->x, b->y, b->htiled, b->vtiled, R->bg_alpha[k]);
     }
-    /* Draw GUI: screen coordinates */
+    /* Draw GUI: screen coordinates; view_current is left at the last of
+       the 8 views GMS 1.4 walks, and games test for it */
     draw_ox = draw_oy = 0;
+    R->view_current = VIEWS - 1;
     int n = R->ninst;
     for (int k = 0; k < n; k++) {
         Inst *i = R->inst[k];

@@ -5,7 +5,7 @@
 #                    code and static RAM sizes. Needs arm-none-eabi-gcc.
 CC ?= cc
 CFLAGS ?= -O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu99
-CORE := src/data.c src/vm.c src/inst.c src/builtins.c src/draw.c src/audio.c src/vorbis.c
+CORE := src/data.c src/vm.c src/inst.c src/builtins.c src/draw.c src/audio.c src/vorbis.c src/ds.c
 SRC := $(CORE) src/main.c
 OUT := build/gmrunner
 

@@ -1,6 +1,7 @@
 /* Built-in variables and functions: the subset the game's FUNC/VARI chunks
  * actually name. Anything else is reported once by unimplemented(). */
 #include "gm.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +21,7 @@ enum {
     B_YPORT, B_WPORT, B_HPORT, B_VOBJECT, B_HBORDER, B_VBORDER,
     B_BG_INDEX, B_BG_X, B_BG_Y, B_BG_HSPEED, B_BG_VSPEED, B_BG_VISIBLE,
     B_BG_HTILED, B_BG_ALPHA, B_LASTKEY, B_APP_SURFACE, B_SPRITE_W,
-    B_SPRITE_H, B_KBD_STRING, B_N
+    B_SPRITE_H, B_KBD_STRING, B_WORK_DIR, B_VIEW_CURRENT, B_N
 };
 
 static const char *bnames[B_N] = {
@@ -38,7 +39,7 @@ static const char *bnames[B_N] = {
     "background_index", "background_x", "background_y", "background_hspeed",
     "background_vspeed", "background_visible", "background_htiled",
     "background_alpha", "keyboard_lastkey", "application_surface",
-    "sprite_width", "sprite_height", "keyboard_string",
+    "sprite_width", "sprite_height", "keyboard_string", "working_directory", "view_current",
 };
 
 int builtin_var_id(const char *name)
@@ -89,6 +90,8 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_BG_ALPHA: return v_real(R->bg_alpha[ix >= 0 && ix < BGS ? ix : 0]);
     case B_LASTKEY: return v_real(R->keyboard_lastkey);
     case B_KBD_STRING: return v_str(R->keyboard_string);
+    case B_WORK_DIR: return v_str(R->work_dir);
+    case B_VIEW_CURRENT: return v_real(R->view_current);
     case B_APP_SURFACE: return v_real(-1);
     }
     if (!i) return v_real(0);
@@ -192,6 +195,7 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_BG_HTILED: bg->htiled = (int)x; return true;
     case B_BG_ALPHA: R->bg_alpha[ix >= 0 && ix < BGS ? ix : 0] = x; return true;
     case B_LASTKEY: R->keyboard_lastkey = (int)x; return true;
+    case B_WORK_DIR: case B_VIEW_CURRENT: return true;   /* read-only */
     case B_KBD_STRING:
         if (val.t == V_STR) snprintf(R->keyboard_string, sizeof R->keyboard_string, "%s", v_cstr(val));
         else R->keyboard_string[0] = 0;
@@ -595,14 +599,7 @@ FN(choose)
 }
 FN(sin) { UNUSED; return v_real(sin(N(0))); }
 FN(cos) { UNUSED; return v_real(cos(N(0))); }
-FN(instance_exists)
-{
-    UNUSED;
-    Inst **l;
-    int n = target_list((int)N(0), self, other, &l);
-    free(l);
-    return v_real(n > 0);
-}
+FN(instance_exists) { UNUSED; return v_real(target_any((int)N(0), self, other)); }
 /* asset_get_index: the first asset of any kind with that name */
 FN(asset_get_index)
 {
@@ -863,10 +860,32 @@ FN(font_add_sprite)    /* numbered after the font assets */
     Font *f = &R->fonts[R->nfonts];
     f->sprite = (int)N(0);
     f->first = (int)N(1);
+    f->map = NULL;
     f->prop = v_truthy(A(2));
     f->sep = (int)N(3);
     return v_real(R->g->nfonts + R->nfonts++);
 }
+/* font_add_sprite_ext(spr, string_map, prop, sep): frame k is the k-th
+   character of the map (bytes: the maps seen are ASCII) */
+FN(font_add_sprite_ext)
+{
+    UNUSED;
+    if (R->nfonts >= 16) return v_real(-1);
+    Font *f = &R->fonts[R->nfonts];
+    uint8_t *map = malloc(256);
+    if (!map) return v_real(-1);
+    memset(map, 255, 256);
+    const char *s = v_cstr(A(1));
+    for (int k = 0; s[k] && k < 255; k++)
+        if (map[(uint8_t)s[k]] == 255) map[(uint8_t)s[k]] = (uint8_t)k;
+    f->sprite = (int)N(0);
+    f->first = 0;
+    f->map = map;
+    f->prop = v_truthy(A(2));
+    f->sep = (int)N(3);
+    return v_real(R->g->nfonts + R->nfonts++);
+}
+FN(os_language) { UNUSED; return v_str("en"); }
 
 /* surfaces: dynamic pages; drawn through a texture entry made on the spot */
 static bool surf_ok(int s) { return s >= 0 && s < R->ndyn && R->dyn[s].used && R->dyn[s].surface; }
@@ -931,6 +950,42 @@ static void surf_stretch(int s, double x, double y, double w, double h, uint32_t
 FN(draw_surface_stretched) { UNUSED; surf_stretch((int)N(0), N(1), N(2), N(3), N(4), 0xFFFFFF, R->draw_alpha); return v_real(0); }
 FN(draw_surface_stretched_ext) { UNUSED; surf_stretch((int)N(0), N(1), N(2), N(3), N(4), col(A(5)), N(6)); return v_real(0); }
 
+/* A new sprite on dynamic page d, its width split into n frames side by
+   side; removeback makes the bottom-left pixel's colour transparent. Its
+   mask is its bounding box. -1 when out of memory. */
+static int sprite_from_page(int d, int n, bool removeback, int ox, int oy, const char *name)
+{
+    int w = R->dyn[d].w, h = R->dyn[d].h, fw = w / n;
+    uint32_t *px = R->dyn[d].px;
+    if (removeback) {
+        uint32_t back = px[(h - 1) * w] & 0xFFFFFF;
+        for (int k = 0; k < w * h; k++)
+            if ((px[k] & 0xFFFFFF) == back) px[k] = 0;
+    }
+    Game *g = R->g;
+    Tpag *t = calloc((size_t)n, sizeof(Tpag));
+    const Tpag **frames = calloc((size_t)n, sizeof(Tpag *));
+    Sprite *ns = realloc(g->sprites, sizeof(Sprite) * (size_t)(g->nsprites + 1));
+    if (!t || !frames || !ns) { free(t); free(frames); return -1; }
+    g->sprites = ns;
+    for (int k = 0; k < n; k++) {
+        t[k].sx = (uint16_t)(k * fw);
+        t[k].sw = t[k].tw = t[k].bw = (uint16_t)fw;
+        t[k].sh = t[k].th = t[k].bh = (uint16_t)h;
+        t[k].page = (uint16_t)(DYN_PAGE | d);
+        frames[k] = &t[k];
+    }
+    Sprite *sp = &g->sprites[g->nsprites];
+    memset(sp, 0, sizeof *sp);
+    sp->name = name;
+    sp->w = fw; sp->h = h;
+    sp->bl = 0; sp->br = fw - 1; sp->bt = 0; sp->bb = h - 1;
+    sp->ox = ox; sp->oy = oy;
+    sp->nframes = n;
+    sp->frames = frames;
+    return g->nsprites++;
+}
+
 /* sprite_create_from_surface(surf, x, y, w, h, removeback, smooth, xorig,
    yorig): a new one-frame sprite with its own copy of the pixels;
    removeback makes the bottom-left pixel's colour transparent. Its mask is
@@ -950,30 +1005,24 @@ FN(sprite_create_from_surface)
             px[j * w + i] = (sp->px && sx >= 0 && sy >= 0 && sx < sp->w && sy < sp->h)
                           ? sp->px[sy * sp->w + sx] : 0;
         }
-    if (v_truthy(A(5))) {
-        uint32_t back = px[(h - 1) * w] & 0xFFFFFF;
-        for (int k = 0; k < w * h; k++)
-            if ((px[k] & 0xFFFFFF) == back) px[k] = 0;
-    }
-    Game *g = R->g;
-    Tpag *t = calloc(1, sizeof(Tpag));
-    const Tpag **frames = calloc(1, sizeof(Tpag *));
-    Sprite *ns = realloc(g->sprites, sizeof(Sprite) * (size_t)(g->nsprites + 1));
-    if (!t || !frames || !ns) { free(t); free(frames); return v_real(-1); }
-    g->sprites = ns;
-    t->sw = t->tw = t->bw = (uint16_t)w;
-    t->sh = t->th = t->bh = (uint16_t)h;
-    t->page = (uint16_t)(DYN_PAGE | d);
-    frames[0] = t;
-    Sprite *sp2 = &g->sprites[g->nsprites];
-    memset(sp2, 0, sizeof *sp2);
-    sp2->name = "(surface)";
-    sp2->w = w; sp2->h = h;
-    sp2->bl = 0; sp2->br = w - 1; sp2->bt = 0; sp2->bb = h - 1;
-    sp2->ox = (int)N(7); sp2->oy = (int)N(8);
-    sp2->nframes = 1;
-    sp2->frames = frames;
-    return v_real(g->nsprites++);
+    return v_real(sprite_from_page(d, 1, v_truthy(A(5)), (int)N(7), (int)N(8), "(surface)"));
+}
+
+/* sprite_add(fname, imgnumb, removeback, smooth, xorig, yorig): a strip of
+   imgnumb frames side by side in an image file (PNG and the like; a build
+   without an image decoder gets -1) */
+FN(sprite_add)
+{
+    UNUSED;
+    int w, h, n = (int)N(1);
+    uint32_t *img = draw_load_image(v_cstr(A(0)), &w, &h);
+    if (!img) return v_real(-1);
+    if (n < 1 || n > w) n = 1;
+    int d = dyn_new(w, h, false);
+    if (d < 0 || !dyn_pixels(d)) { free(img); return v_real(-1); }
+    memcpy(R->dyn[d].px, img, sizeof(uint32_t) * (size_t)w * (size_t)h);
+    free(img);
+    return v_real(sprite_from_page(d, n, v_truthy(A(2)), (int)N(4), (int)N(5), "(file)"));
 }
 
 FN(draw_set_alpha) { UNUSED; R->draw_alpha = N(0); return v_real(0); }
@@ -1041,6 +1090,273 @@ FN(tile_layer_delete_at)
     return v_real(0);
 }
 
+/* ---- math, types and strings ------------------------------------------ */
+FN(sqrt) { UNUSED; return v_real(sqrt(N(0))); }
+FN(sqr) { UNUSED; double x = N(0); return v_real(x * x); }
+FN(arctan) { UNUSED; return v_real(atan(N(0))); }
+FN(degtorad) { UNUSED; return v_real(N(0) * M_PI / 180); }
+FN(radtodeg) { UNUSED; return v_real(N(0) * 180 / M_PI); }
+FN(point_distance) { UNUSED; return v_real(hypot(N(2) - N(0), N(3) - N(1))); }
+FN(max)
+{
+    UNUSED;
+    double m = N(0);
+    for (int k = 1; k < argc; k++) if (v_num(argv[k]) > m) m = v_num(argv[k]);
+    return v_real(m);
+}
+FN(min)
+{
+    UNUSED;
+    double m = N(0);
+    for (int k = 1; k < argc; k++) if (v_num(argv[k]) < m) m = v_num(argv[k]);
+    return v_real(m);
+}
+FN(random_range) { UNUSED; double a = N(0), b = N(1); return v_real(a + gm_random(b - a)); }
+/* randomize: the runs stay reproducible (frames compared run to run) */
+FN(randomize) { UNUSED; return v_real(0); }
+FN(real)
+{
+    UNUSED;
+    if (A(0).t != V_STR) return v_real(N(0));
+    return v_real(strtod(v_cstr(A(0)), NULL));
+}
+FN(to_number) { UNUSED; return v_real(A(0).t == V_STR ? strtod(v_cstr(A(0)), NULL) : N(0)); }
+FN(to_bool) { UNUSED; return v_real(v_truthy(A(0))); }
+FN(is_real) { UNUSED; return v_real(A(0).t == V_REAL); }
+FN(is_string) { UNUSED; return v_real(A(0).t == V_STR); }
+FN(is_array) { UNUSED; return v_real(A(0).t == V_ARR); }
+
+static Value str_map(Value v, int (*f)(int))
+{
+    Value s = v_tostring(v);
+    int n = s.t == V_STR ? s.s->len : 0;
+    char *b = malloc((size_t)n + 1);
+    if (!b) { v_dec(s); return v_str(""); }
+    for (int k = 0; k < n; k++) b[k] = (char)f((unsigned char)s.s->s[k]);
+    Value r = v_strn(b, n);
+    free(b);
+    v_dec(s);
+    return r;
+}
+FN(string_upper) { UNUSED; return str_map(A(0), toupper); }
+FN(string_lower) { UNUSED; return str_map(A(0), tolower); }
+FN(string_char_at)
+{
+    UNUSED;
+    Value s = v_tostring(A(0));
+    int i = (int)N(1) - 1, n = s.t == V_STR ? s.s->len : 0;
+    Value r = i >= 0 && i < n ? v_strn(s.s->s + i, 1) : v_str("");
+    v_dec(s);
+    return r;
+}
+/* string_delete(str, index, count), string_insert(substr, str, index);
+   positions from 1, clamped as GameMaker does */
+FN(string_delete)
+{
+    UNUSED;
+    Value s = v_tostring(A(0));
+    int n = s.t == V_STR ? s.s->len : 0, i = (int)N(1) - 1, c = (int)N(2);
+    if (i < 0 || i >= n || c <= 0) return s;
+    if (c > n - i) c = n - i;
+    char *b = malloc((size_t)n + 1);
+    if (!b) return s;
+    memcpy(b, s.s->s, (size_t)i);
+    memcpy(b + i, s.s->s + i + c, (size_t)(n - i - c));
+    Value r = v_strn(b, n - c);
+    free(b);
+    v_dec(s);
+    return r;
+}
+FN(string_insert)
+{
+    UNUSED;
+    Value sub = v_tostring(A(0)), s = v_tostring(A(1));
+    int ns = s.t == V_STR ? s.s->len : 0, nu = sub.t == V_STR ? sub.s->len : 0;
+    int i = (int)N(2) - 1;
+    if (i < 0) i = 0;
+    if (i > ns) i = ns;
+    char *b = malloc((size_t)(ns + nu) + 1);
+    Value r = v_str("");
+    if (b) {
+        memcpy(b, v_cstr(s), (size_t)i);
+        memcpy(b + i, v_cstr(sub), (size_t)nu);
+        memcpy(b + i + nu, v_cstr(s) + i, (size_t)(ns - i));
+        v_dec(r);
+        r = v_strn(b, ns + nu);
+        free(b);
+    }
+    v_dec(sub); v_dec(s);
+    return r;
+}
+FN(show_debug_message)
+{
+    UNUSED;
+    if (R->verbose) { Value s = v_tostring(A(0)); printf("debug: %s\n", v_cstr(s)); v_dec(s); }
+    return v_real(0);
+}
+
+/* ---- instances and collisions ------------------------------------------ */
+FN(instance_find)
+{
+    UNUSED;
+    Inst **l;
+    int n = target_list((int)N(0), self, other, &l), k = (int)N(1);
+    int r = k >= 0 && k < n ? l[k]->id : -4;
+    free(l);
+    return v_real(r);
+}
+FN(instance_place)
+{
+    UNUSED;
+    if (!self) return v_real(-4);
+    Inst **l;
+    int n = target_list((int)N(2), self, NULL, &l), r = -4;
+    for (int k = 0; k < n && r == -4; k++)
+        if (l[k] != self && inst_collide(self, N(0), N(1), l[k])) r = l[k]->id;
+    free(l);
+    return v_real(r);
+}
+/* the first instance of obj (not self when notme) that a test accepts */
+static int collision_find(Inst *self, Inst *other, int obj, bool notme,
+                          bool (*hit)(Inst *, const double *), const double *a)
+{
+    Inst **l;
+    int n = target_list(obj, self, other, &l), r = -4;
+    for (int k = 0; k < n && r == -4; k++)
+        if (!(notme && l[k] == self) && hit(l[k], a)) r = l[k]->id;
+    free(l);
+    return r;
+}
+static bool hit_point(Inst *i, const double *a) { return inst_point(i, a[0], a[1]); }
+/* a: left, top, right, bottom, already ordered */
+static bool hit_rect(Inst *i, const double *a)
+{
+    double l, t, r, b;
+    inst_bbox(i, i->x, i->y, &l, &t, &r, &b);
+    return l <= a[2] && r > a[0] && t <= a[3] && b > a[1];
+}
+/* segment against the bounding box (Liang-Barsky) */
+static bool hit_line(Inst *i, const double *a)
+{
+    double l, t, r, b;
+    inst_bbox(i, i->x, i->y, &l, &t, &r, &b);
+    double x0 = a[0], y0 = a[1], dx = a[2] - a[0], dy = a[3] - a[1], u0 = 0, u1 = 1;
+    double p[4] = { -dx, dx, -dy, dy }, q[4] = { x0 - l, r - x0, y0 - t, b - y0 };
+    for (int k = 0; k < 4; k++) {
+        if (p[k] == 0) { if (q[k] < 0) return false; continue; }
+        double u = q[k] / p[k];
+        if (p[k] < 0) { if (u > u1) return false; if (u > u0) u0 = u; }
+        else { if (u < u0) return false; if (u < u1) u1 = u; }
+    }
+    return true;
+}
+FN(collision_point)
+{
+    UNUSED;
+    double a[2] = { N(0), N(1) };
+    return v_real(collision_find(self, other, (int)N(2), v_truthy(A(4)), hit_point, a));
+}
+FN(collision_rectangle)
+{
+    UNUSED;
+    double x1 = N(0), y1 = N(1), x2 = N(2), y2 = N(3);
+    double a[4] = { x1 < x2 ? x1 : x2, y1 < y2 ? y1 : y2, x1 < x2 ? x2 : x1, y1 < y2 ? y2 : y1 };
+    return v_real(collision_find(self, other, (int)N(4), v_truthy(A(6)), hit_rect, a));
+}
+FN(collision_line)
+{
+    UNUSED;
+    double a[4] = { N(0), N(1), N(2), N(3) };
+    return v_real(collision_find(self, other, (int)N(4), v_truthy(A(6)), hit_line, a));
+}
+FN(move_snap)
+{
+    UNUSED;
+    double h = N(0), v = N(1);
+    if (self && h > 0) self->x = nearbyint(self->x / h) * h;
+    if (self && v > 0) self->y = nearbyint(self->y / v) * v;
+    return v_real(0);
+}
+FN(action_move_to) { UNUSED; if (self) { self->x = N(0); self->y = N(1); } return v_real(0); }
+FN(object_get_parent)
+{
+    UNUSED;
+    int o = (int)N(0);
+    return v_real(o >= 0 && o < R->g->nobjects ? R->g->objects[o].parent : -1);
+}
+
+/* ---- rooms, views, surfaces, drawing -------------------------------------- */
+FN(room_get_name)
+{
+    UNUSED;
+    int r = (int)N(0);
+    return v_str(r >= 0 && r < R->g->nrooms ? R->g->rooms[r].name : "");
+}
+/* room_set_view(room, view, visible, xview, yview, wview, hview, xport,
+   yport, wport, hport, hborder, vborder, hspeed, vspeed, object): the
+   room's own definition, used the next time it is entered */
+FN(room_set_view)
+{
+    UNUSED;
+    int r = (int)N(0), k = (int)N(1);
+    if (r < 0 || r >= R->g->nrooms || k < 0 || k >= VIEWS) return v_real(0);
+    RoomView *v = &R->g->rooms[r].views[k];
+    v->enabled = v_truthy(A(2));
+    v->xview = (int)N(3); v->yview = (int)N(4); v->wview = (int)N(5); v->hview = (int)N(6);
+    v->xport = (int)N(7); v->yport = (int)N(8); v->wport = (int)N(9); v->hport = (int)N(10);
+    v->hborder = (int)N(11); v->vborder = (int)N(12);
+    v->hspeed = (int)N(13); v->vspeed = (int)N(14); v->object = (int)N(15);
+    return v_real(0);
+}
+FN(surface_resize)
+{
+    UNUSED;
+    int s = (int)N(0), w = (int)N(1), h = (int)N(2);
+    if (!surf_ok(s) || w <= 0 || h <= 0 || R->tgt_surface == s) return v_real(0);
+    free(R->dyn[s].px);
+    R->dyn[s].px = NULL;                          /* allocated when drawn into */
+    R->dyn[s].w = w; R->dyn[s].h = h;
+    return v_real(0);
+}
+FN(draw_circle) { UNUSED; draw_circle(N(0), N(1), N(2), v_truthy(A(3)), R->draw_color, R->draw_alpha); return v_real(0); }
+
+/* ---- tiles added and removed at run time ---------------------------------- */
+static int next_tile_id = 10000000;
+FN(tile_add)
+{
+    UNUSED;
+    RoomTile *nt = realloc(R->tiles, sizeof(RoomTile) * (size_t)(R->ntiles + 1));
+    if (!nt) return v_real(-1);
+    R->tiles = nt;
+    RoomTile *t = &R->tiles[R->ntiles++];
+    t->bg = (int)N(0); t->sx = (int)N(1); t->sy = (int)N(2); t->w = (int)N(3); t->h = (int)N(4);
+    t->x = (int)N(5); t->y = (int)N(6); t->depth = (int)N(7);
+    t->scx = t->scy = 1;
+    t->color = 0xFFFFFFFFu;
+    t->id = next_tile_id++;
+    return v_real(t->id);
+}
+FN(tile_delete)
+{
+    UNUSED;
+    int id = (int)N(0), n = 0;
+    for (int k = 0; k < R->ntiles; k++) if (R->tiles[k].id != id) R->tiles[n++] = R->tiles[k];
+    R->ntiles = n;
+    return v_real(0);
+}
+FN(tile_layer_find)
+{
+    UNUSED;
+    int d = (int)N(0);
+    double x = N(1), y = N(2);
+    for (int k = R->ntiles - 1; k >= 0; k--) {
+        RoomTile *t = &R->tiles[k];
+        if (t->depth == d && x >= t->x && x < t->x + t->w * t->scx &&
+            y >= t->y && y < t->y + t->h * t->scy) return v_real(t->id);
+    }
+    return v_real(-1);
+}
+
 static const struct { const char *name; BuiltinFn fn; } table[] = {
 #define E(n) { #n, f_##n }
     E(instance_create), E(instance_destroy), E(action_kill_object), E(instance_change),
@@ -1066,7 +1382,7 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(draw_sprite_ext), E(draw_sprite_stretched), E(draw_sprite_tiled), E(draw_sprite_tiled_ext),
     E(draw_self), E(draw_background), E(draw_background_tiled), E(draw_background_tiled_ext),
     E(draw_set_color), E(draw_set_halign), E(draw_set_font), E(draw_text), E(make_color_rgb),
-    E(font_add_sprite), E(draw_surface_stretched), E(draw_surface_stretched_ext),
+    E(font_add_sprite), E(font_add_sprite_ext), E(sprite_add), E(draw_surface_stretched), E(draw_surface_stretched_ext),
     E(tile_layer_delete), E(tile_layer_depth), E(tile_layer_shift), E(tile_layer_delete_at),
     E(choose), E(move_contact_all), E(move_bounce_solid), E(sin), E(cos), E(instance_exists), E(asset_get_index), E(room_restart),
     E(motion_add), E(action_wrap), E(string_lettersdigits), E(sound_loop), E(sound_stop),
@@ -1077,10 +1393,29 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(sprite_create_from_surface), E(draw_set_alpha), E(draw_set_valign),
     E(draw_set_blend_mode), E(draw_set_blend_mode_ext), E(draw_clear), E(draw_rectangle),
     E(string_width), E(string_height),
+    E(sqrt), E(sqr), E(arctan), E(degtorad), E(radtodeg), E(point_distance), E(max), E(min),
+    E(random_range), E(randomize), E(real), E(is_real), E(is_string), E(is_array),
+    { "int64", f_to_number }, { "bool", f_to_bool },
+    E(string_upper), E(string_lower), E(string_char_at), E(string_delete), E(string_insert),
+    E(show_debug_message), E(instance_find), E(instance_place), E(collision_point),
+    E(collision_rectangle), E(collision_line), E(move_snap), E(action_move_to),
+    E(object_get_parent), E(room_get_name), E(room_set_view), E(surface_resize),
+    E(draw_circle), E(tile_add), E(tile_delete), E(tile_layer_find),
+    /* path actions with no path, no input devices of these kinds, no TTF fonts */
+    { "action_path", f_nothing }, { "action_linear_step", f_nothing },
+    { "action_color", f_nothing }, { "mouse_check_button", f_nothing },
+    { "gamepad_button_value", f_nothing }, { "gamepad_get_description", f_empty_string },
+    { "gamepad_set_button_threshold", f_nothing }, { "virtual_key_add", f_nothing },
+    { "font_add", f_minus_one }, { "ini_write_string", f_nothing },
+    { "sound_global_volume", f_nothing },
     { "window_center", f_nothing }, { "window_set_size", f_nothing },
-    { "file_exists", f_nothing }, { "file_delete", f_nothing }, { "file_rename", f_nothing },
-    { "file_text_open_read", f_minus_one }, { "file_text_close", f_nothing },
-    { "file_text_read_real", f_nothing }, { "file_text_read_string", f_empty_string },
+    { "file_delete", f_nothing }, { "file_rename", f_nothing },
+    { "file_find_first", f_empty_string }, { "file_find_next", f_empty_string },
+    { "file_find_close", f_nothing },
+    /* extensions: none is present, every function of one answers 0 or "" */
+    { "extension_stubfunc_real", f_nothing }, { "extension_stubfunc_string", f_empty_string },
+    { "keyboard_set_map", f_nothing }, { "window_set_cursor", f_nothing },
+    { "os_get_language", f_os_language },
     { "game_save", f_nothing }, { "game_load", f_nothing }, { "screen_save", f_nothing },
     { "http_get_file", f_minus_one }, { "joystick_exists", f_nothing },
     { "joystick_check_button", f_nothing }, { "joystick_xpos", f_nothing },
@@ -1095,5 +1430,5 @@ BuiltinFn builtin_fn(const char *name)
 {
     for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
         if (!strcmp(table[i].name, name)) return table[i].fn;
-    return NULL;
+    return ds_fn(name);
 }

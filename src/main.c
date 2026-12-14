@@ -75,6 +75,13 @@ int main(int argc, char **argv)
     mkdir(out, 0755);
     if (runtime_init(&g)) return 1;
     R->verbose = verbose;
+    {   /* working_directory: the data file's directory, the included files' */
+        const char *sl = strrchr(path, '/');
+        int n = sl ? (int)(sl - path) + 1 : 0;
+        if (n >= (int)sizeof R->work_dir) n = 0;
+        memcpy(R->work_dir, path, (size_t)n);
+        R->work_dir[n] = 0;
+    }
     if (start_room) {
         int r = game_find_room(&g, start_room);
         if (r < 0) { fprintf(stderr, "no room %s\n", start_room); return 1; }

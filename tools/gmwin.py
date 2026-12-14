@@ -216,9 +216,9 @@ class DataWin:
             o += 8 + size
         gen = self.chunks["GEN8"][0]
         self.bytecode_version = d[gen + 1]
-        if self.bytecode_version not in (14, 15):
+        if self.bytecode_version not in (14, 15, 16):
             raise ValueError(f"bytecode version {self.bytecode_version}; "
-                             f"this reader is for 14 and 15")
+                             f"this reader is for 14 to 16")
         self.game_name = self.cstr(self.u32(gen + 0x28))
         self.window_w = self.u32(gen + 0x3C)
         self.window_h = self.u32(gen + 0x40)
@@ -404,6 +404,8 @@ class DataWin:
                 if off & 0x400000:
                     off -= 0x800000
                 operand = a + off * 4
+                if op == 0xBC and w & 0xFFFFFF == 0xF00000:
+                    operand = "exit"          # popenv leaving the with early
             elif op == 0xC0:
                 size += EXTRA_BYTES.get(t1, 0)
                 if t1 == T_DOUBLE:

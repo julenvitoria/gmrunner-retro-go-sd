@@ -1,7 +1,7 @@
 # gmrunner — a GameMaker Studio 1.x runner (PC prototype)
 
 Plays a GameMaker Studio 1.x game from **its own `data.win`** (bytecode
-versions 14 and 15). The goal is a Retro-Go core for the Game & Watch; this repository
+versions 14 to 16; an Android build's `assets/game.droid` is the same file). The goal is a Retro-Go core for the Game & Watch; this repository
 is the PC prototype that proves the engine first. It started as a folder of
 DosAT-retro-go-sd and moved here with its history.
 
@@ -35,6 +35,28 @@ And against *Super Crate Box* (Vlambeer, 2010; the YoYo Games build,
   levels with enemies, weapons, crates, game over and restart;
 - 726-818 instructions and 106-167 K pixels a frame in levels 1-3, at 50 fps.
 
+And against *Spelunky Classic HD* (Derek Yu's Spelunky, the community
+Android build, **bytecode 16**, 320×240, 461 objects, 33 rooms, 1,216 code
+entries, 137,269 instructions):
+
+- every function it calls is implemented or stubbed; it reads its included
+  files at run time -- the language's texts from JSON (`json_decode` into a
+  `ds_map`), the language's font and signs from PNG (`sprite_add`,
+  `font_add_sprite_ext`) -- from `working_directory`, the data file's
+  directory (the APK's `assets/` extracted as it is);
+- the intro, the title room with its signs and doors, the start door into a
+  generated level (tiles placed with `tile_add`) with the HUD, the player
+  walking, jumping and whipping;
+- about 13-14 K instructions, 1.1 K engine calls and 116 K pixels a frame in
+  the first level, with 686 instances alive.
+
+It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
+which leaves a `with` early (`break`/`exit` inside one); a room's creation
+code running as an instance of its own, whose variables last (it was `self`
+-less, so a script that set `self.x` and read it back read 0);
+`view_current`, 7 during Draw GUI as GameMaker 1.4 leaves it (the game draws
+its HUD there only then).
+
 Bytecode 15 differs from 14 in three places, all handled at load: the
 opcodes are renumbered (a 256-byte table maps them back, and its single `cmp`
 carries the comparison in bits 8-15), VARI/FUNC gained headers and VARI
@@ -49,8 +71,11 @@ assets from the FONT chunk draw as well as sprite fonts; additive and
 subtractive blending.
 
 Not yet: real-time audio and video output (the PC build is headless),
-gamepads, precise fidelity of event ordering and of collision edge cases. No timing
-claim applies to the Game & Watch until the port exists.
+gamepads, precise fidelity of event ordering and of collision edge cases,
+saving (file writes are dropped). The console build has no PNG decoder, so
+`sprite_add` there needs the pack to carry a game's included images
+converted (Spelunky's font is one). No timing claim applies to the Game &
+Watch until the port exists.
 
 ## The Game & Watch budget, as measured on Maldita Castilla
 
@@ -155,7 +180,7 @@ to plan for.
 
 | script | what it does |
 |---|---|
-| `gmwin.py` | reader for `data.win` (bytecode 14 and 15): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
+| `gmwin.py` | reader for `data.win` (bytecode 14 to 16): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
 | `disasm.py` | disassembles a code entry: `tools/disasm.py DATA.WIN gml_Object_obj_player_Step_0`, or `--grep NAME` |
 | `pack.py` | converts a `data.win` into a **pack** (`.gmr`) for the Game & Watch: images become 8-bit with a palette each, row-encoded so they draw in place (IMG8 replaces TXTR); WAV effects become IMA ADPCM (SNDA replaces AUDO); everything else is copied. The runner plays a pack exactly like the `data.win` |
 | `compare_runs.py` | runs the runner twice with the same arguments (two builds, or a data.win and its pack) and compares the logs and every frame: `tools/compare_runs.py OLD_BIN:DATA NEW_BIN:DATA -- --frames 3000 --every 100 --press 100:z --stats`. Scratch under `build/run/`, deleted afterwards |
@@ -187,6 +212,7 @@ to plan for.
 | `vm.c` | values (refcounted strings, 2-D arrays) and the interpreter |
 | `inst.c` | instances, events with inheritance, motion, paths, collisions (per-pixel masks), views, rooms, the frame loop |
 | `builtins.c` | built-in variables and functions |
+| `ds.c` | `ds_map`, a minimal `ds_list`, `json_decode`/`json_encode`, text files (read whole on open; writes dropped: no save directory yet) |
 | `draw.c` | software renderer (scale, mirror, rotation, alpha, tint, additive blending; tiled backgrounds; surfaces; font assets and sprite fonts) |
 | `audio.c` | the mixer: 32 voices, WAV and streamed Ogg Vorbis, resampled to the output rate |
 | `vorbis.c` | stb_vorbis compiled on its own (its one-letter macros must not reach the rest) |
