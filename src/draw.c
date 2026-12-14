@@ -121,6 +121,31 @@ static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
     *d = (uint32_t)dr | dg << 8 | db << 16 | (uint32_t)(R->tgt == R->fb ? 255 : da) << 24;
 }
 
+/* plot() for a draw with no tint, alpha 1 and normal blending, inside the
+   target: the same arithmetic without the checks -- an opaque colour is
+   stored as it is, a translucent one blended -- anything else is plot's */
+static inline bool simple_draw(uint32_t tint, double alpha)
+{
+    return (tint & 0xFFFFFF) == 0xFFFFFF && alpha == 1 && R->blend_mode == 0;
+}
+static inline void put(bool simple, int X, int Y, uint32_t c, uint32_t tint, double alpha)
+{
+    if (!simple) { plot(X, Y, c, tint, alpha); return; }
+    int a = (int)(c >> 24);
+    if (a == 0) return;
+    R->st_pixels++;
+    uint32_t *d = &R->tgt[Y * R->tgt_w + X];
+    if (a == 255) { *d = c; return; }
+    int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+    int dr = *d & 0xFF, dg = (*d >> 8) & 0xFF, db = (*d >> 16) & 0xFF;
+    int da = (*d >> 24) & 0xFF;
+    dr += (r - dr) * a / 255;
+    dg += (g - dg) * a / 255;
+    db += (b - db) * a / 255;
+    da += (255 - da) * a / 255;
+    *d = (uint32_t)dr | dg << 8 | db << 16 | (uint32_t)(R->tgt == R->fb ? 255 : da) << 24;
+}
+
 /* ---- a pack's images (IMG8): 8-bit rows with an RGBA palette ---------- */
 
 typedef struct {
@@ -233,13 +258,19 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
     int iw = m->w < t->tw ? m->w : t->tw, ih = m->h < t->th ? m->h : t->th;
     /* rectangle column j is image column j + sx - tx */
     int jx0 = t->tx - sx, jy0 = t->ty - sy;
+    const bool simple = simple_draw(blend, alpha);
     for (int j = 0; j < sh; j++) {
         int ty = j - jy0;                       /* image row */
         if (ty < 0 || ty >= ih) continue;
         int Y = ys > 0 ? j - cy : cy - j;
         if ((unsigned)Y >= (unsigned)R->tgt_h) continue;
-        /* image columns [a, b) are inside the rectangle */
+        /* image columns [a, b) are inside the rectangle and land inside
+           the target: X = tx + jx0 - cx, or cx - jx0 - tx when mirrored */
         int a = -jx0 > 0 ? -jx0 : 0, b = sw - jx0 < iw ? sw - jx0 : iw;
+        int ca = xs > 0 ? cx - jx0 : cx - jx0 - R->tgt_w + 1;
+        int cb = ca + R->tgt_w;
+        if (a < ca) a = ca;
+        if (b > cb) b = cb;
         if (a >= b) continue;
         uint32_t o;
         memcpy(&o, m->rowofs + 4 * ty, 4);
@@ -259,12 +290,52 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
                 if (!idx) continue;
                 int jj = tx + jx0;              /* rectangle column */
                 int X = xs > 0 ? jj - cx : cx - jj;
-                if ((unsigned)X >= (unsigned)R->tgt_w) continue;
                 uint32_t col;
                 memcpy(&col, m->pal + 4 * idx, 4);
-                plot(X, Y, col, blend, alpha);
+                put(simple, X, Y, col, blend, alpha);
             }
             x += n;
+        }
+    }
+}
+
+/* Any other scale without rotation: the general path's own expressions
+   (u = dx / xs + px, with dx = X + 0.5 - X0), evaluated once per destination
+   column and once per row instead of per pixel, and each source row decoded
+   once. Same floating-point values, so the same pixels. */
+static void draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, double py,
+                             double X0, double Y0, double xs, double ys, int dx0, int dx1,
+                             int dy0, int dy1, uint32_t blend, double alpha)
+{
+    const Tpag *t = s->t;
+    static int16_t colmap[4096];                 /* image column per X, -1 none */
+    if (dx1 - dx0 > (int)(sizeof colmap / sizeof colmap[0])) return;
+    int iw = s->m.w < t->tw ? s->m.w : t->tw, ih = s->m.h < t->th ? s->m.h : t->th;
+    bool any = false;
+    for (int X = dx0; X < dx1; X++) {
+        double u = (X + 0.5 - X0) / xs + px;
+        int tx = -1;
+        if (u >= 0 && u < sw) {
+            tx = sx + (int)u - t->tx;
+            if (tx < 0 || tx >= iw) tx = -1;
+        }
+        colmap[X - dx0] = (int16_t)tx;
+        any |= tx >= 0;
+    }
+    if (!any) return;
+    const bool simple = simple_draw(blend, alpha);
+    for (int Y = dy0; Y < dy1; Y++) {
+        double v = (Y + 0.5 - Y0) / ys + py;
+        if (v < 0 || v >= sh) continue;
+        int ty = sy + (int)v - t->ty;
+        if (ty < 0 || ty >= ih) continue;
+        if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
+        for (int X = dx0; X < dx1; X++) {
+            int tx = colmap[X - dx0];
+            if (tx < 0 || !s->idx[tx]) continue;
+            uint32_t c;
+            memcpy(&c, s->m.pal + 4 * s->idx[tx], 4);
+            put(simple, X, Y, c, blend, alpha);
         }
     }
 }
@@ -304,6 +375,11 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
     if (dy0 < 0) dy0 = 0;
     if (dx1 > R->tgt_w) dx1 = R->tgt_w;
     if (dy1 > R->tgt_h) dy1 = R->tgt_h;
+    if (s.img8 && a == 0) {
+        draw_img8_scaled(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
+                         blend, alpha);
+        return;
+    }
     for (int Y = dy0; Y < dy1; Y++) {
         double dy = Y + 0.5 - Y0;
         for (int X = dx0; X < dx1; X++) {
