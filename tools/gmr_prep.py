@@ -17,9 +17,11 @@ GameMaker FORM with a GEN8 chunk; the largest when there are several),
 checks it is bytecode 14, 15 or 16, and writes the .gmr pack with the
 console's settings (tools/pack.py does the work):
 
-  - every sound effect to IMA ADPCM; the music (Ogg longer than --ogg-max
+  - every sound effect to IMA ADPCM, resampled to 22050 Hz if it is faster
+    (the console mixes at 22050 and would otherwise take every other sample
+    of a 44.1 kHz effect, unfiltered: Maldita Castilla's 62 are); the music (Ogg longer than --ogg-max
     seconds) too, at 22050 Hz, when the pack then stays within --max-mb
-    (32 MB by default); else re-encoded as mono Ogg at 22050 Hz, at the best
+    (36 MB by default); else re-encoded as mono Ogg at 22050 Hz, at the best
     quality whose estimate fits (libsndfile levels 0.3, 0.5, 0.7; 0.7 if
     none does), unless that is no smaller than the game's own. ADPCM music needs no Vorbis
     decoder in the console's RAM (~100 KB a track playing: that is what
@@ -69,6 +71,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+CONSOLE_RATE = 22050      # port/gmr_main.c's SAMPLE_RATE
 DATA_NAMES = ("data.win", "game.droid", "game.unx", "game.ios")
 ARCHIVE_EXT = (".zip", ".apk", ".exe", ".7z")
 
@@ -199,11 +202,15 @@ def choose_music(pack, data, a, log):
     """(the --music-rate to pack with, a label, seconds of music): the music
     as ADPCM at 22050 Hz unless that takes the pack over the budget"""
     w = pack.DataWin(data)
-    secs = ogg_bytes = 0.0
+    secs = ogg_bytes = wav_bytes = wav_in = 0.0
     unknown = False
     for p in w.list("AUDO"):
         n = w.u32(p)
         snd = w.d[p + 4:p + 4 + n]
+        if snd[:4] == b"RIFF":                    # -> mono 4-bit ADPCM at <= CONSOLE_RATE
+            ch, rate, bits, pcm = pack.wav_info(snd)
+            wav_in += n
+            wav_bytes += len(pcm) / (2 * ch) / 2 * min(1.0, CONSOLE_RATE / rate) if rate else n
         if snd[:4] != b"OggS":
             continue
         t = pack.ogg_seconds(snd)
@@ -213,14 +220,14 @@ def choose_music(pack, data, a, log):
             secs += t
             ogg_bytes += n
     if not secs:
-        return 0, "none", 0.0
+        return 0, None, "none", 0.0
     if a.music_rate != "auto":
         rate = int(a.music_rate)
         return rate, None, (f"adpcm@{rate}" if rate else "ogg"), secs
     if unknown:
         return 0, None, "ogg", secs               # no decoder here: it stays Ogg anyway
     budget = a.max_mb * 1e6
-    rest = len(w.d) - ogg_bytes
+    rest = len(w.d) - ogg_bytes - wav_in + wav_bytes
     adpcm = secs * 22050 / 2 * (1 + 4 / 1024)     # 4 bits a sample, a 4-byte header a block
     if rest + adpcm <= budget:
         log(f"music: {secs / 60:.1f} min -> ADPCM at 22050 Hz, pack about {(rest + adpcm) / 1e6:.1f} MB")
@@ -326,7 +333,8 @@ def prepare(a, log):
         import pack                                   # numpy, Pillow: only now
         rate, music_ogg, music, music_s = choose_music(pack, data, a, log)
 
-        stats = pack.build_pack(data, out, a.ogg_max, rate, include, log=log, music_ogg=music_ogg)
+        stats = pack.build_pack(data, out, a.ogg_max, rate, include, log=log, music_ogg=music_ogg,
+                                sfx_rate=CONSOLE_RATE)
         snd = stats["sounds"]
         if snd.get("no_decoder"):
             warnings.append("the soundfile module is missing: Ogg sounds were kept as Ogg, "
@@ -367,8 +375,8 @@ def main():
     p.add_argument("--music-rate", default="auto", metavar="HZ",
                    help="music to IMA ADPCM at HZ, or 0 to keep it Ogg; default "
                         "auto: 22050 if the pack stays within --max-mb, else Ogg")
-    p.add_argument("--max-mb", type=float, default=32.0, metavar="MB",
-                   help="the pack size auto aims under (default 32)")
+    p.add_argument("--max-mb", type=float, default=36.0, metavar="MB",
+                   help="the pack size auto aims under (default 36)")
     p.add_argument("--ogg-max", type=float, default=10.0, metavar="SECONDS",
                    help="with --music-rate 0: Ogg sounds up to this long still "
                         "become ADPCM (default 10)")

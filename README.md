@@ -204,17 +204,22 @@ GameMaker FORM), refuses what the runner cannot read (GameMaker 8 and older,
 bytecode outside 14-16), extracts only the game's own directory to a
 temporary directory it removes, never runs anything from the source, refuses
 archive paths that would leave it, and packs with the console's settings:
-effects to ADPCM, included files carried (the build's `.exe`/`.dll` left
+effects to ADPCM (resampled to 22,050 Hz, the console's mixing rate,
+when faster: it would otherwise take every other sample of a 44.1 kHz
+effect, unfiltered, and fold all above 11 kHz back down), included files carried (the build's `.exe`/`.dll` left
 out), and the music to ADPCM at 22,050 Hz **when the pack then stays under
-`--max-mb` (32)**, else kept as Ogg -- decided from the Ogg files' lengths
+`--max-mb` (36)**, else kept as Ogg -- decided from the Ogg files' lengths
 before anything is decoded; else re-encoded as mono Ogg at 22,050 Hz, at
 the best quality whose estimate fits (`pack.py --music-ogg`). Spelunky:
-music to ADPCM, 8.2 MB, the same bytes as `pack.py` with `--include
---music-rate 22050`. Maldita Castilla: 67 min of music, mono 44.1 kHz Ogg at
-78 kbit/s, which as ADPCM would make a 55 MB pack: re-encoded at 22,050 Hz
-(level 0.7, ~47 kbit/s), 45.5 MB -> 29.6 MB; the game identical frame for
-frame, the music's level within 0.3% a 10 s stretch, and 2% fewer host
-instructions a frame (half the samples to decode). `--json` prints one object (`ok`, `out`, `bytes`,
+music to ADPCM, 7.9 MB, the same bytes as `pack.py` with `--include
+--music-rate 22050 --sfx-rate 22050`. Maldita Castilla: 67 min of music, mono 44.1 kHz Ogg at
+78 kbit/s, which as ADPCM would make a 55 MB pack: low-passed (a 127-tap
+Kaiser-windowed sinc; averaging sample pairs, as at first, left aliasing
+20 dB under the music, and it was heard on the console) and re-encoded at
+22,050 Hz (level 0.5, ~58 kbit/s), its 62 effects resampled the same way,
+45.5 MB -> 34.2 MB; the game identical frame for frame, the mix's level
+within 0.5%, and 2% fewer host instructions a frame (half the samples to
+decode). `--json` prints one object (`ok`, `out`, `bytes`,
 `bytecode`, `music`, `buttons`, `warnings`, `error`, ...) for a game-prep
 script; the exit status is 0, 1 (failed) or 2 (usage).
 

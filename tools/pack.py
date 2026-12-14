@@ -37,6 +37,10 @@ SNDA (replaces AUDO): one entry per AUDO entry.
               Castilla's, mono 44.1 kHz at 78 kbit/s, is 47 at 22050 Hz
               and level 0.7 -- 39 MB of music to about 24 -- and half the
               samples to decode.
+              With --sfx-rate HZ the effects above HZ are resampled to it
+              (the same filter): the console mixes at 22050 Hz and plays a
+              44.1 kHz sound by taking every other sample, which folds
+              everything above 11 kHz back down. Half the bytes, too.
 
 References resolved: every instruction that names a variable or a function
 (push/pop of a variable, call) has its operand word's low 24 bits -- in the
@@ -327,15 +331,38 @@ def ogg_seconds(a):
     return soundfile.info(io.BytesIO(a)).duration
 
 
+def _lowpass(cut, taps=127):
+    """windowed-sinc low-pass FIR, cut in cycles a sample (0.5 = Nyquist)"""
+    n = np.arange(taps) - (taps - 1) / 2
+    h = 2 * cut * np.sinc(2 * cut * n) * np.kaiser(taps, 8.6)
+    return h / h.sum()
+
+
+def _fft_filter(x, h):
+    """x through the FIR h, centred (same length), by overlap-add FFTs"""
+    N = 1 << 16
+    L = N - len(h) + 1
+    H = np.fft.rfft(h, N)
+    y = np.zeros(len(x) + len(h) - 1)
+    for i in range(0, len(x), L):
+        seg = x[i:i + L]
+        part = np.fft.irfft(np.fft.rfft(seg, N) * H, N)[:len(seg) + len(h) - 1]
+        y[i:i + len(part)] += part
+    d = (len(h) - 1) // 2
+    return y[d:d + len(x)]
+
+
 def resample(s, rate, hz):
-    """mono int16 at rate -> int16 at hz: whole factors average their
-    samples (a box low-pass), others interpolate linearly"""
+    """mono int16 at rate -> int16 at hz: low-passed below hz's Nyquist (a
+    127-tap Kaiser-windowed sinc, passband to 0.46 hz, ~80 dB stopband),
+    then every (rate/hz)th sample, or linearly interpolated for a ratio that
+    is not whole. Averaging pairs, as this did first, left an error 20 dB
+    under Maldita Castilla's music: what was above 11 kHz folded back."""
     if hz >= rate:
         return s, rate
-    f = s.astype(np.float64)
+    f = _fft_filter(s.astype(np.float64), _lowpass(0.46 * hz / rate))
     if rate % hz == 0:
-        k = rate // hz
-        f = f[:len(f) - len(f) % k].reshape(-1, k).mean(axis=1)
+        f = f[::rate // hz]
     else:
         n = int(len(f) * hz / rate)
         f = np.interp(np.arange(n) * (rate / hz), np.arange(len(f)), f)
@@ -363,11 +390,12 @@ def ogg_encode(s, rate, level):
         os.remove(path)
 
 
-def pack_sounds(w, ogg_max=10.0, music_rate=0, music_ogg=None):
+def pack_sounds(w, ogg_max=10.0, music_rate=0, music_ogg=None, sfx_rate=0):
     """music_ogg (hz, level): the music re-encoded as mono Ogg at hz, at that
-    compression level, instead of copied (music_rate, ADPCM, wins over it)"""
+    compression level, instead of copied (music_rate, ADPCM, wins over it).
+    sfx_rate: effects (WAV, and Ogg up to ogg_max) above it resampled to it"""
     entries = []
-    stats = {"wav_in": 0, "adpcm": 0, "ogg": 0, "ogg_in": 0, "ogg_adpcm": 0,
+    stats = {"sfx_resampled": 0, "wav_in": 0, "adpcm": 0, "ogg": 0, "ogg_in": 0, "ogg_adpcm": 0,
              "ogg_kept": 0, "no_decoder": False, "ogg_reencoded": 0, "ogg_reencoded_in": 0}
     for p in w.list("AUDO"):
         n = w.u32(p)
@@ -377,6 +405,9 @@ def pack_sounds(w, ogg_max=10.0, music_rate=0, music_ogg=None):
             s = np.frombuffer(pcm[:len(pcm) - len(pcm) % (2 * ch)], dtype="<i2")
             if ch > 1:
                 s = s.reshape(-1, ch).mean(axis=1).astype(np.int16)
+            if bits == 16 and sfx_rate and rate > sfx_rate:
+                s, rate = resample(s, rate, sfx_rate)
+                stats["sfx_resampled"] += 1
             data = ima_encode(s) if bits == 16 else b""
             stats["wav_in"] += n
             stats["adpcm"] += len(data)
@@ -400,6 +431,9 @@ def pack_sounds(w, ogg_max=10.0, music_rate=0, music_ogg=None):
                 rate, s = pcm
                 if music:
                     s, rate = resample(s, rate, music_rate)
+                elif sfx_rate and rate > sfx_rate:
+                    s, rate = resample(s, rate, sfx_rate)
+                    stats["sfx_resampled"] += 1
                 data = ima_encode(s)
                 stats["ogg_in"] += n
                 stats["ogg_adpcm"] += len(data)
@@ -423,14 +457,14 @@ def pack_sounds(w, ogg_max=10.0, music_rate=0, music_ogg=None):
 
 
 def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log=print,
-               music_ogg=None):
+               music_ogg=None, sfx_rate=0):
     """data_win -> the pack at out_path; returns what went into it (a dict,
     for tools/gmr_prep.py). log takes each line of the report."""
     t0 = time.time()
     w = DataWin(data_win)
     img, nimg, nquant = pack_images(w)
     t1 = time.time()
-    snd, sstats = pack_sounds(w, ogg_max, music_rate, music_ogg)
+    snd, sstats = pack_sounds(w, ogg_max, music_rate, music_ogg, sfx_rate)
     t2 = time.time()
     # every chunk in its original order; TXTR -> IMG8, AUDO -> SNDA. Pointers
     # in the copied chunks are ABSOLUTE file offsets, so a chunk may only be
@@ -477,6 +511,8 @@ def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log
     if sstats["ogg_reencoded"]:
         log(f"music: {sstats['ogg_reencoded']} Ogg {sstats['ogg_reencoded_in'] / 1e6:.2f} MB "
             f"re-encoded mono at {music_ogg[0]} Hz, level {music_ogg[1]:g}")
+    if sstats["sfx_resampled"]:
+        log(f"effects: {sstats['sfx_resampled']} resampled to {sfx_rate} Hz")
     if sstats["no_decoder"]:
         log("soundfile is not installed: Ogg effects kept as Ogg "
             "(each holds a Vorbis decoder in RAM while it plays)")
@@ -502,6 +538,10 @@ def main():
                    help="re-encode the longer Ogg sounds (music) as mono Ogg at HZ, "
                         "at libsndfile compression LEVEL 0 (best) .. 1 (smallest), "
                         "default 0.7: a smaller pack, still Vorbis")
+    p.add_argument("--sfx-rate", type=int, default=0, metavar="HZ",
+                   help="resample effects (WAV, and the Ogg that --ogg-max "
+                        "decodes) above HZ to HZ: the console mixes at 22050 "
+                        "and steps over the rest unfiltered; default: kept")
     p.add_argument("--include", metavar="DIR",
                    help="the game's included files (the data.win's directory "
                         "less the data.win itself and any executable) to carry "
@@ -512,7 +552,8 @@ def main():
         hz, _, lv = a.music_ogg.partition(":")
         mo = (int(hz), float(lv) if lv else 0.7)
     try:
-        build_pack(a.data_win, a.out, a.ogg_max, a.music_rate, a.include, music_ogg=mo)
+        build_pack(a.data_win, a.out, a.ogg_max, a.music_rate, a.include, music_ogg=mo,
+                   sfx_rate=a.sfx_rate)
     except ValueError as e:
         sys.exit(str(e))
 

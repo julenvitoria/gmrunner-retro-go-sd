@@ -51,10 +51,13 @@ was downloaded (zip, apk, 7z, a directory), see the main README.
   PAUSE/SET is the firmware's menu. `gmr_keys_loaded` says how many mappings
   were read.
 - **Saves** go to `/data/gmr/<pack name>/`.
-- **Not yet:** save states, scaling, frame skipping.
+- **Not yet:** save states, scaling.
   The flash cache is ~50 MB on a 64 MB console with the stock firmware kept,
-  shared by every cached game: `gmr_prep.py` aims a pack at 32 MB at most
-  (Maldita Castilla: 29.6 MB, its music re-encoded).
+  shared by every cached game: `gmr_prep.py` aims a pack at 36 MB at most
+  (Maldita Castilla: 34.2 MB, its music re-encoded).
+- **Sound** is mixed at 22,050 Hz, and a voice at another rate is stepped
+  through without a filter: `gmr_prep.py` resamples (low-passed) whatever
+  is faster when it packs, so nothing is stepped over on the console.
   The launcher's resume-at-boot asks to start paused; with no save state to
   hold still for, the core starts running.
 
@@ -82,7 +85,7 @@ python3 scripts/probe.py --retrogo --sd $G/build/run/sd.img \
 gwemu does not model timing: frame rates and CPU load there are not
 measurements.
 
-Spelunky (`--music-rate 22050` pack, 8.2 MB), `timelines/spelunky-level.tl`
+Spelunky (`--music-rate 22050` pack, 7.9 MB), `timelines/spelunky-level.tl`
 (the PC regression's presses): the firmware caches the pack into flash, the
 intro and the title draw, GAME passes the intro, the player walks to the
 START door and into the first level -- the same level as on the PC (741
