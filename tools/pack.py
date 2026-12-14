@@ -29,6 +29,9 @@ SNDA (replaces AUDO): one entry per AUDO entry.
               and stored as codec 1 instead. Every Ogg that plays holds a
               Vorbis decoder of 30-150 KB in RAM, one per voice; Spelunky's
               effects are all Ogg, and they were 348 KB at its peak.
+              With --music-rate HZ the longer ones (the music) are decoded
+              too, resampled to HZ: no Vorbis decoder at all, for a larger
+              pack (Spelunky at 22050: about 8 MB instead of 7.1).
 
 References resolved: every instruction that names a variable or a function
 (push/pop of a variable, call) has its operand word's low 24 bits -- in the
@@ -317,7 +320,22 @@ def ogg_seconds(a):
     return soundfile.info(io.BytesIO(a)).duration
 
 
-def pack_sounds(w, ogg_max=10.0):
+def resample(s, rate, hz):
+    """mono int16 at rate -> int16 at hz: whole factors average their
+    samples (a box low-pass), others interpolate linearly"""
+    if hz >= rate:
+        return s, rate
+    f = s.astype(np.float64)
+    if rate % hz == 0:
+        k = rate // hz
+        f = f[:len(f) - len(f) % k].reshape(-1, k).mean(axis=1)
+    else:
+        n = int(len(f) * hz / rate)
+        f = np.interp(np.arange(n) * (rate / hz), np.arange(len(f)), f)
+    return np.clip(np.round(f), -32768, 32767).astype(np.int16), hz
+
+
+def pack_sounds(w, ogg_max=10.0, music_rate=0):
     entries = []
     stats = {"wav_in": 0, "adpcm": 0, "ogg": 0, "ogg_in": 0, "ogg_adpcm": 0,
              "ogg_kept": 0, "no_decoder": False}
@@ -334,12 +352,15 @@ def pack_sounds(w, ogg_max=10.0):
             stats["adpcm"] += len(data)
             entries.append(struct.pack("<HHIII", 1, 1, rate, len(s), len(data)) + data)
         elif a[:4] == b"OggS":
-            secs = ogg_seconds(a) if ogg_max > 0 else None
-            pcm = ogg_pcm(a) if secs is not None and secs <= ogg_max else None
-            if ogg_max > 0 and secs is None:
+            secs = ogg_seconds(a) if ogg_max > 0 or music_rate else None
+            music = secs is not None and secs > ogg_max
+            pcm = ogg_pcm(a) if secs is not None and (not music or music_rate) else None
+            if (ogg_max > 0 or music_rate) and secs is None:
                 stats["no_decoder"] = True
             if pcm:
                 rate, s = pcm
+                if music:
+                    s, rate = resample(s, rate, music_rate)
                 data = ima_encode(s)
                 stats["ogg_in"] += n
                 stats["ogg_adpcm"] += len(data)
@@ -370,6 +391,10 @@ def main():
     p.add_argument("--ogg-max", type=float, default=10.0, metavar="SECONDS",
                    help="decode Ogg sounds up to this long to IMA ADPCM "
                         "(0 keeps every Ogg); default 10")
+    p.add_argument("--music-rate", type=int, default=0, metavar="HZ",
+                   help="decode the longer Ogg sounds (music) too, to IMA ADPCM "
+                        "at HZ (22050 suits the console's speaker); default: "
+                        "kept as Ogg")
     p.add_argument("--include", metavar="DIR",
                    help="the game's included files (the data.win's directory "
                         "less the data.win itself) to carry in an INCL chunk")
@@ -378,7 +403,7 @@ def main():
     w = DataWin(a.data_win)
     img, nimg, nquant = pack_images(w)
     t1 = time.time()
-    snd, sstats = pack_sounds(w, a.ogg_max)
+    snd, sstats = pack_sounds(w, a.ogg_max, a.music_rate)
     t2 = time.time()
     # every chunk in its original order; TXTR -> IMG8, AUDO -> SNDA. Pointers
     # in the copied chunks are ABSOLUTE file offsets, so a chunk may only be
@@ -418,7 +443,7 @@ def main():
     print(f"{nimg} images ({nquant} quantized) -> IMG8 {len(img) / 1e6:.2f} MB "
           f"(was TXTR {w.chunks['TXTR'][1] / 1e6:.2f} MB of PNG) in {t1 - t0:.0f} s")
     print(f"sounds: WAV {sstats['wav_in'] / 1e6:.2f} MB -> ADPCM "
-          f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg effects {sstats['ogg_in'] / 1e6:.2f} MB -> "
+          f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg decoded {sstats['ogg_in'] / 1e6:.2f} MB -> "
           f"ADPCM {sstats['ogg_adpcm'] / 1e6:.2f} MB; Ogg {sstats['ogg'] / 1e6:.2f} MB "
           f"({sstats['ogg_kept']} sounds) copied in {t2 - t1:.0f} s")
     if sstats["no_decoder"]:
