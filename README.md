@@ -75,3 +75,9 @@ build/gmrunner /path/to/data.win --frames 3600 --every 300 \
 `third_party/` holds `stb_image.h` and `stb_image_write.h` (public domain),
 version in `STB_VERSION`, used only by the PC build to decode the texture
 pages and write PNGs.
+
+## License
+
+MIT, see `LICENSE`. `third_party/` keeps its own terms (stb: public domain or
+MIT, at your choice). Games run with this program are their authors' and are
+not covered by it.
