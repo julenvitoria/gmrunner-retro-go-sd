@@ -294,10 +294,11 @@ typedef struct Inst {
     InstLook *lk;                    /* NULL until a scale, angle, alpha or blend is */
     /* the instance's own variables, as a small map: an object uses 2.2 of
        Maldita Castilla's 239 variable names on average (13 at most), so a
-       slot per name was 3.8 KB an instance for ~40 B of data. One block:
-       cap Values, then cap 16-bit names (14 bytes a variable, not 16 as
-       name-and-value pairs pad to), grown 4 at a time (Spelunky's bricks
-       have 14 or 15) */
+       slot per name was 3.8 KB an instance for ~40 B of data. vs holds cap
+       Values. Their names: while vshape, the first nvs of that shape of
+       its object (inst.c) -- the instances of an object make their
+       variables in one order or a few, and Spelunky's 598 bricks have 15
+       each -- else cap 16-bit names after the Values, in the same block */
     Value *vs;
     uint16_t nvs, cap;
     /* the collision grid (inst.c): creation order, the cells it is in */
@@ -305,9 +306,11 @@ typedef struct Inst {
     int16_t gc[4];                   /* cell range x0, y0, x1, y1 */
     uint8_t gstate;                  /* 0 not in the grid, 1 in cells, 2 in the big list */
     bool gdirty;
+    uint8_t vshape;                  /* names in the object's shape vshape - 1; 0 its own (see vs) */
 } Inst;
 
 Value *inst_var(Inst *i, int var, bool create);   /* NULL if absent */
+bool inst_unshare(Inst *i);                       /* before i->obj changes; false if out of memory */
 InstExt *inst_ext(Inst *i);                       /* made on demand; NULL if out of memory */
 InstMove *inst_mvw(Inst *i);                      /* to write: made on demand; NULL if out of memory */
 extern const InstMove inst_mv0;                   /* what an instance with none reads */
@@ -348,6 +351,7 @@ typedef struct Runtime {
        + 1, 0 none (it reads 0) */
     Value *globals;
     uint16_t *gslot;
+    struct ObjShapes **shapes;       /* per object, made on demand (inst.c) */
     int nglobals, capglobals;
     double score, lives, health;
     uint64_t frame;

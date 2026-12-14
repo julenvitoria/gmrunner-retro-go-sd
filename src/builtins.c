@@ -294,6 +294,7 @@ FN(instance_change)
     if (obj < 0 || obj >= R->g->nobjects) return v_real(0);
     if (v_truthy(A(1))) event_perform(self, self, EV_DESTROY, 0);
     Object *o = &R->g->objects[obj];
+    if (!inst_unshare(self)) return v_real(0);   /* its names were its old object's */
     self->obj = obj;
     self->sprite = o->sprite;
     self->mask = o->mask;

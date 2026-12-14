@@ -172,28 +172,122 @@ Inst *inst_create(int obj, double x, double y, bool run_create)
     return i;
 }
 
+/* An object's shapes: the orders in which its instances made their
+   variables, up to VSHAPES of them. An instance that makes its k-th
+   variable under the name one of them has k-th after the same k names (or
+   appends it to one that ends there, or starts a new one) keeps its names
+   in that shape, and is sized to the shape's count at once: Spelunky's
+   bricks, in two orders, then hold 14 or 15 Values and no names (120
+   bytes, not 16 x 10 grown 4 at a time). One that fits none copies its
+   names into its own block and goes on as before. */
+#define VSHAPES 4
+typedef struct VarShape {
+    uint16_t n, cap;
+    uint16_t key[];
+} VarShape;
+typedef struct ObjShapes { VarShape *v[VSHAPES]; } ObjShapes;
+
 static inline uint16_t *var_keys(const Inst *i) { return (uint16_t *)(void *)(i->vs + i->cap); }
+
+static inline const uint16_t *inst_keys(const Inst *i)
+{
+    return i->vshape ? R->shapes[i->obj]->v[i->vshape - 1]->key : var_keys(i);
+}
+
+/* a shape (its number + 1) whose first n names are the instance's and
+   whose next is var, appended or begun if need be; 0 if none can be */
+static int shape_take(Inst *i, int var)
+{
+    Game *g = R->g;
+    int n = i->nvs;
+    if (i->obj < 0 || i->obj >= g->nobjects || n >= 0xFFFF) return 0;
+    if (!R->shapes) {
+        R->shapes = calloc((size_t)g->nobjects, sizeof(ObjShapes *));
+        if (!R->shapes) return 0;
+    }
+    ObjShapes *os = R->shapes[i->obj];
+    if (!os) {
+        os = R->shapes[i->obj] = calloc(1, sizeof *os);
+        if (!os) return 0;
+    }
+    const uint16_t *cur = inst_keys(i);
+    int j, room = -1;
+    for (j = 0; j < VSHAPES; j++) {
+        VarShape *s = os->v[j];
+        if (!s) { if (room < 0) room = j; continue; }
+        if (s->n < n || (j != i->vshape - 1 && memcmp(s->key, cur, sizeof(uint16_t) * n))) continue;
+        if (s->n > n) { if (s->key[n] == var) return j + 1; continue; }
+        break;                                   /* it ends where the instance does */
+    }
+    VarShape *s;
+    if (j < VSHAPES) s = os->v[j];
+    else if (room >= 0) { j = room; s = NULL; }
+    else return 0;
+    if (!s || s->n == s->cap) {
+        int cap = s ? s->cap * 2 : (n + 1 > 8 ? n + 8 : 8);
+        VarShape *ns = realloc(s, sizeof(VarShape) + sizeof(uint16_t) * (size_t)cap);
+        if (!ns) return 0;
+        if (!s) {                                /* begun from the instance's names */
+            memcpy(ns->key, cur, sizeof(uint16_t) * n);
+            ns->n = (uint16_t)n;
+        }
+        ns->cap = (uint16_t)cap;
+        os->v[j] = s = ns;
+    }
+    s->key[s->n++] = (uint16_t)var;
+    return j + 1;
+}
+
+/* its names into its own block, with room for cap variables */
+static bool vars_own(Inst *i, int cap)
+{
+    const uint16_t *key = inst_keys(i);
+    int n = i->nvs;
+    Value *nb = malloc((sizeof(Value) + sizeof(uint16_t)) * (size_t)cap);
+    if (!nb) return false;
+    if (n) {
+        memcpy(nb, i->vs, sizeof(Value) * n);
+        memcpy(nb + cap, key, sizeof(uint16_t) * n);
+    }
+    free(i->vs);
+    i->vs = nb;
+    i->cap = (uint16_t)cap;
+    i->vshape = 0;
+    return true;
+}
+
+bool inst_unshare(Inst *i)
+{
+    return !i->vshape || vars_own(i, i->cap);
+}
 
 Value *inst_var(Inst *i, int var, bool create)
 {
-    const uint16_t *key = var_keys(i);
+    const uint16_t *key = inst_keys(i);
     for (int k = 0; k < i->nvs; k++)
         if (key[k] == var) return &i->vs[k];
     if (!create) return NULL;
-    if (i->nvs == i->cap) {
-        int cap = i->cap + 4;
-        Value *nb = malloc((sizeof(Value) + sizeof(uint16_t)) * (size_t)cap);
-        if (!nb) return NULL;
-        if (i->nvs) {
-            memcpy(nb, i->vs, sizeof(Value) * i->nvs);
-            memcpy(nb + cap, key, sizeof(uint16_t) * i->nvs);
+    int n = i->nvs;
+    if (n == 0 || i->vshape) {
+        int sh = shape_take(i, var);
+        if (sh) {
+            const VarShape *s = R->shapes[i->obj]->v[sh - 1];
+            if (n == i->cap) {                   /* to the shape's count, 4 more at its end */
+                int cap = s->n > n + 1 ? s->n : n + 4;
+                Value *nv = realloc(i->vs, sizeof(Value) * (size_t)cap);
+                if (!nv) return NULL;
+                i->vs = nv;
+                i->cap = (uint16_t)cap;
+            }
+            i->vshape = (uint8_t)sh;
+            i->vs[n] = v_real(0);
+            return &i->vs[i->nvs++];
         }
-        free(i->vs);
-        i->vs = nb;
-        i->cap = (uint16_t)cap;
     }
-    var_keys(i)[i->nvs] = (uint16_t)var;
-    i->vs[i->nvs] = v_real(0);
+    if ((i->vshape || n == i->cap) &&           /* names of its own from here */
+        !vars_own(i, n + 4 > i->cap ? n + 4 : i->cap)) return NULL;
+    var_keys(i)[n] = (uint16_t)var;
+    i->vs[n] = v_real(0);
     return &i->vs[i->nvs++];
 }
 
