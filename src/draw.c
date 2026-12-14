@@ -111,12 +111,18 @@ void draw_clear(uint32_t bgr)
 {
     if (R->tgt16) {
         uint16_t c = to565(bgr & 0xFF, (bgr >> 8) & 0xFF, (bgr >> 16) & 0xFF);
-        for (int y = 0; y < R->tgt_h; y++)
-            for (int x = 0; x < R->tgt_w; x++) R->tgt16[y * R->fb16_stride + x] = c;
+        uint32_t cc = c | (uint32_t)c << 16;
+        for (int y = 0; y < R->tgt_h; y++) {
+            uint16_t *d = &R->tgt16[y * R->fb16_stride];
+            int x = 0, w = R->tgt_w;
+            if (((uintptr_t)d & 2) && w > 0) d[x++] = c;     /* to a word boundary */
+            for (; x + 1 < w; x += 2) { uint32_t *q = (uint32_t *)(void *)&d[x]; *q = cc; }
+            if (x < w) d[x] = c;
+        }
         return;
     }
-    uint32_t c = (bgr & 0xFFFFFF) | 0xFF000000u;
-    for (int k = 0; k < R->tgt_w * R->tgt_h; k++) R->tgt[k] = c;
+    uint32_t c = (bgr & 0xFFFFFF) | 0xFF000000u, *d = R->tgt;
+    for (int k = 0, n = R->tgt_w * R->tgt_h; k < n; k++) d[k] = c;
 }
 
 /* blend into an RGB565 pixel: the RGBA arithmetic on the pixel's channels
@@ -289,10 +295,22 @@ static inline bool src_texel(Src *s, int bx, int by, uint32_t *c)
 
 /* A simple draw's palette, prepared once per image and alpha (the last one
    is kept: tiles and glyphs repeat the same image): dpal holds each entry
-   with plot()'s effective alpha (int)(a * alpha), clamped, and dpal16 its
-   RGB565 colour. put_idx then stores an opaque pixel with one write. */
+   with plot()'s effective alpha (int)(a * alpha), clamped; dpal16 its
+   RGB565 colour; dmix and dinv the same colour for a translucent store on
+   the RGB565 target, spread (0x07E0F81F: green in the top half, a gap above
+   red and blue) and multiplied by a 5-bit alpha, and 32 - that alpha. The
+   565 mix is the console's: two multiplies and no division, at 1/32 alpha
+   steps, visually the RGBA blend; the RGBA target keeps plot()'s exact
+   arithmetic. */
 static uint32_t dpal[256];
 static uint16_t dpal16[256];
+static uint32_t dmix[256];
+static uint8_t dinv[256];
+#define SPREAD 0x07E0F81Fu
+#define MIX_HALF 0x02008010u                    /* 16 in each field: rounded */
+
+static inline uint32_t spread565(uint32_t p) { return (p | p << 16) & SPREAD; }
+
 static void draw_palette(const Img8 *m, double alpha)
 {
     static const uint8_t *last;
@@ -309,31 +327,25 @@ static void draw_palette(const Img8 *m, double alpha)
         if (a > 255) a = 255;
         dpal[k] = (c & 0xFFFFFF) | (uint32_t)a << 24;
         dpal16[k] = to565(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
+        int a5 = (a + 4) >> 3;
+        dmix[k] = spread565(dpal16[k]) * (uint32_t)a5;
+        dinv[k] = (uint8_t)(32 - a5);
     }
+    dpal[0] &= 0xFFFFFF;                         /* index 0 is always transparent */
 }
 
-/* pixel idx of an image at (X, Y), inside the target; a draw that is not
-   simple goes through plot with the image's own palette */
-static inline void put_idx(bool simple, const uint8_t *pal, int X, int Y, int idx,
-                           uint32_t tint, double alpha)
+/* palette entry idx stored at d: the RGB565 target, the RGBA one */
+static inline void put565(uint16_t *d, int idx)
 {
-    if (!simple) {
-        uint32_t c;
-        memcpy(&c, pal + 4 * idx, 4);
-        plot(X, Y, c, tint, alpha);
-        return;
-    }
+    if ((dpal[idx] >> 24) == 255) { *d = dpal16[idx]; return; }
+    uint32_t x = (spread565(*d) * dinv[idx] + dmix[idx] + MIX_HALF) >> 5 & SPREAD;
+    *d = (uint16_t)(x | x >> 16);
+}
+
+static inline void put32(uint32_t *d, int idx)
+{
     uint32_t c = dpal[idx];
     int a = (int)(c >> 24);
-    if (a == 0) return;
-    R->st_pixels++;
-    if (R->tgt16) {
-        uint16_t *d = &R->tgt16[Y * R->fb16_stride + X];
-        if (a == 255) *d = dpal16[idx];
-        else blend16(d, c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, a, 0);
-        return;
-    }
-    uint32_t *d = &R->tgt[Y * R->tgt_w + X];
     if (a == 255) { *d = c; return; }
     int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
     int dr = *d & 0xFF, dg = (*d >> 8) & 0xFF, db = (*d >> 16) & 0xFF;
@@ -345,25 +357,61 @@ static inline void put_idx(bool simple, const uint8_t *pal, int X, int Y, int id
     *d = (uint32_t)dr | dg << 8 | db << 16 | (uint32_t)(R->tgt == R->fb ? 255 : da) << 24;
 }
 
-/* The common case on a pack: no rotation, scale 1 or -1 (mirrored). The
-   general path's mapping, worked out exactly: destination column X shows
-   column j = X + floor(0.5 - X0) of the rectangle (j = floor(X0 - 0.5) - X
-   when mirrored), the same for rows. So each source row is walked once
-   through its RLE tokens, transparent runs are skipped whole, and nothing
-   is divided. Identical pixels to the general path. */
-static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, double Y0,
-                           int xs, int ys, uint32_t blend, double alpha)
+/* How a row of an image is stored: through plot() with the image's own
+   palette (tint, blend mode), or a simple draw on either target */
+enum { PUT_PLOT, PUT_565, PUT_32 };
+
+static int put_mode(const Img8 *m, uint32_t tint, double alpha)
 {
-    const Tpag *t = s->t;
+    if (!simple_draw(tint, alpha)) return PUT_PLOT;
+    draw_palette(m, alpha);
+    return R->tgt16 ? PUT_565 : PUT_32;
+}
+
+/* n pixels of row Y from X on, X stepping by step (1, or -1 mirrored);
+   pixel k is lit[k] (rep when lit is NULL), 0 transparent. The mode is a
+   constant in each caller's copy, so each target gets its own loop. */
+static inline __attribute__((always_inline)) void put_run(
+    int mode, const uint8_t *pal, int X, int Y, int step, const uint8_t *lit, int rep,
+    int n, uint32_t tint, double alpha)
+{
+    if (mode == PUT_PLOT) {
+        for (int k = 0; k < n; k++, X += step) {
+            int idx = lit ? lit[k] : rep;
+            if (!idx) continue;
+            uint32_t c;
+            memcpy(&c, pal + 4 * idx, 4);
+            plot(X, Y, c, tint, alpha);
+        }
+        return;
+    }
+    long cnt = 0;
+    if (mode == PUT_565) {
+        uint16_t *row = &R->tgt16[Y * R->fb16_stride];
+        for (int k = 0; k < n; k++, X += step) {
+            int idx = lit ? lit[k] : rep;
+            if (!(dpal[idx] >> 24)) continue;
+            cnt++;
+            put565(&row[X], idx);
+        }
+    } else {
+        uint32_t *row = &R->tgt[Y * R->tgt_w];
+        for (int k = 0; k < n; k++, X += step) {
+            int idx = lit ? lit[k] : rep;
+            if (!(dpal[idx] >> 24)) continue;
+            cnt++;
+            put32(&row[X], idx);
+        }
+    }
+    R->st_pixels += cnt;
+}
+
+/* draw_img8_fast's rows, one copy per store mode */
+static inline __attribute__((always_inline)) void fast_rows(
+    int mode, Src *s, int sw, int sh, int cx, int cy, int iw, int ih, int jx0, int jy0,
+    int xs, int ys, uint32_t blend, double alpha)
+{
     const Img8 *m = &s->m;
-    int cx = xs > 0 ? (int)floor(0.5 - X0) : (int)floor(X0 - 0.5);
-    int cy = ys > 0 ? (int)floor(0.5 - Y0) : (int)floor(Y0 - 0.5);
-    int iw = m->w < t->tw ? m->w : t->tw, ih = m->h < t->th ? m->h : t->th;
-    /* rectangle column j is image column j + sx - tx */
-    int jx0 = t->tx - sx, jy0 = t->ty - sy;
-    const bool simple = simple_draw(blend, alpha);
-    const uint8_t *pal = m->pal;
-    if (simple) draw_palette(m, alpha);
     for (int j = 0; j < sh; j++) {
         int ty = j - jy0;                       /* image row */
         if (ty < 0 || ty >= ih) continue;
@@ -390,16 +438,36 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
             n = (c & 0x3F) + 1;
             if (!(c & 0x40)) { lit = r; r += n; } else rep = *r++;
             int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
-            for (int tx = lo; tx < hi; tx++) {
-                int idx = lit ? lit[tx - x] : rep;
-                if (!idx) continue;
-                int jj = tx + jx0;              /* rectangle column */
-                int X = xs > 0 ? jj - cx : cx - jj;
-                put_idx(simple, pal, X, Y, idx, blend, alpha);
+            if (lo < hi) {
+                int jj = lo + jx0;              /* rectangle column */
+                put_run(mode, m->pal, xs > 0 ? jj - cx : cx - jj, Y, xs > 0 ? 1 : -1,
+                        lit ? lit + (lo - x) : NULL, rep, hi - lo, blend, alpha);
             }
             x += n;
         }
     }
+}
+
+/* The common case on a pack: no rotation, scale 1 or -1 (mirrored). The
+   general path's mapping, worked out exactly: destination column X shows
+   column j = X + floor(0.5 - X0) of the rectangle (j = floor(X0 - 0.5) - X
+   when mirrored), the same for rows. So each source row is walked once
+   through its RLE tokens, transparent runs are skipped whole, and nothing
+   is divided. Identical pixels to the general path. */
+static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, double Y0,
+                           int xs, int ys, uint32_t blend, double alpha)
+{
+    const Tpag *t = s->t;
+    const Img8 *m = &s->m;
+    int cx = xs > 0 ? (int)floor(0.5 - X0) : (int)floor(X0 - 0.5);
+    int cy = ys > 0 ? (int)floor(0.5 - Y0) : (int)floor(Y0 - 0.5);
+    int iw = m->w < t->tw ? m->w : t->tw, ih = m->h < t->th ? m->h : t->th;
+    /* rectangle column j is image column j + sx - tx */
+    int jx0 = t->tx - sx, jy0 = t->ty - sy;
+    const int mode = put_mode(m, blend, alpha);
+    if (mode == PUT_565) fast_rows(PUT_565, s, sw, sh, cx, cy, iw, ih, jx0, jy0, xs, ys, blend, alpha);
+    else if (mode == PUT_32) fast_rows(PUT_32, s, sw, sh, cx, cy, iw, ih, jx0, jy0, xs, ys, blend, alpha);
+    else fast_rows(PUT_PLOT, s, sw, sh, cx, cy, iw, ih, jx0, jy0, xs, ys, blend, alpha);
 }
 
 /* Any other scale without rotation: the general path's own expressions
@@ -426,20 +494,23 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
         any |= tx >= 0;
     }
     if (!any) return true;
-    const bool simple = simple_draw(blend, alpha);
-    const uint8_t *pal = s->m.pal;
-    if (simple) draw_palette(&s->m, alpha);
+    const int mode = put_mode(&s->m, blend, alpha);
     for (int Y = dy0; Y < dy1; Y++) {
         double v = (Y + 0.5 - Y0) / ys + py;
         if (v < 0 || v >= sh) continue;
         int ty = sy + (int)v - t->ty;
         if (ty < 0 || ty >= ih) continue;
         if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
-        for (int X = dx0; X < dx1; X++) {
-            int tx = colmap[X - dx0];
-            if (tx < 0 || !s->idx[tx]) continue;
-            put_idx(simple, pal, X, Y, s->idx[tx], blend, alpha);
+        /* the row through colmap into a run: idx 0 where no column */
+        static uint8_t run[1024];
+        int n = dx1 - dx0;
+        for (int k = 0; k < n; k++) {
+            int tx = colmap[k];
+            run[k] = tx < 0 ? 0 : s->idx[tx];
         }
+        if (mode == PUT_565) put_run(PUT_565, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha);
+        else if (mode == PUT_32) put_run(PUT_32, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha);
+        else put_run(PUT_PLOT, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha);
     }
     return true;
 }
@@ -532,11 +603,36 @@ void draw_background(int bg, double x, double y, bool htile, bool vtile, double 
             draw_part(t, 0, 0, w, h, xx, yy, 1, 1, 0xFFFFFF, alpha);
 }
 
+/* clipped to the target once; an opaque colour with normal blending is a
+   plain fill, anything else goes through plot() */
 void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double alpha)
 {
-    for (int y = (int)(y1 + draw_oy); y <= (int)(y2 + draw_oy); y++)
-        for (int x = (int)(x1 + draw_ox); x <= (int)(x2 + draw_ox); x++)
-            plot(x, y, (c & 0xFFFFFF) | 0xFF000000u, 0xFFFFFF, alpha);
+    int xa = (int)(x1 + draw_ox), xb = (int)(x2 + draw_ox);
+    int ya = (int)(y1 + draw_oy), yb = (int)(y2 + draw_oy);
+    if (xa < 0) xa = 0;
+    if (ya < 0) ya = 0;
+    if (xb >= R->tgt_w) xb = R->tgt_w - 1;
+    if (yb >= R->tgt_h) yb = R->tgt_h - 1;
+    if (xa > xb || ya > yb) return;
+    uint32_t src = (c & 0xFFFFFF) | 0xFF000000u;
+    if (R->blend_mode != 0 || (int)(255 * alpha) < 255) {
+        for (int y = ya; y <= yb; y++)
+            for (int x = xa; x <= xb; x++) plot(x, y, src, 0xFFFFFF, alpha);
+        return;
+    }
+    R->st_pixels += (long)(xb - xa + 1) * (yb - ya + 1);
+    if (R->tgt16) {
+        uint16_t v = to565(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
+        for (int y = ya; y <= yb; y++) {
+            uint16_t *d = &R->tgt16[y * R->fb16_stride];
+            for (int x = xa; x <= xb; x++) d[x] = v;
+        }
+        return;
+    }
+    for (int y = ya; y <= yb; y++) {
+        uint32_t *d = &R->tgt[y * R->tgt_w];
+        for (int x = xa; x <= xb; x++) d[x] = src;
+    }
 }
 
 /* ---- text ------------------------------------------------------------- */
