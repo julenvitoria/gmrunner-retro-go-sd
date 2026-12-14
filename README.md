@@ -30,6 +30,16 @@ Not yet: real-time audio and video output (the PC build is headless), rotated sp
 precise fidelity of event ordering and of collision edge cases. No timing
 claim applies to the Game & Watch until the port exists.
 
+## The Game & Watch budget, as measured on Maldita Castilla
+
+| | measured | for the port |
+|---|---|---|
+| bytecode | 1,321 instructions a frame in level 1-1 (worst 1,785) | negligible at 280 MHz |
+| pixels written | 217 K a frame (worst 275 K), 3.5x the screen | the real CPU cost: opaque spans must be straight copies |
+| instances | 74 (worst 83), 2.2 own variables each on average | a few KB of RAM with the per-instance map |
+| graphics | 1,580 images, 9.3 M pixels used (37 MB as RGBA) | all but 2 have at most 256 colours: 8 bpp with a palette per image, ~0.6 MB compressed (zlib, as a bound). Most of the area is three 1000x540 torch-darkness masks and a 576x432 old-TV overlay |
+| sound | 39.4 MB of Ogg Vorbis music, 6.2 MB of mono 16-bit WAV effects | streamed from the card; music decoded in chunks (or re-encoded smaller) |
+
 ## Build and run
 
 ```bash
