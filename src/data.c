@@ -182,15 +182,12 @@ static RefTable ref_table(const Game *g, const char *tag)
     return (RefTable){ c.off + 4, c.size >= 4 ? (int)u32(c.off) : 0, 12, 4 };
 }
 
-static int load_refs(const Game *g, const char *tag, const char ***names,
-                     Ref *refs, int nref, uint32_t flag)
+static int load_refs(const Game *g, const char *tag, Ref *refs, int nref, uint32_t flag)
 {
     RefTable t = ref_table(g, tag);
-    *names = calloc(t.n ? t.n : 1, sizeof(char *));
+    if (g->refs_inline) return nref;             /* no chains to walk */
     for (int k = 0; k < t.n; k++) {
         size_t e = t.off + (size_t)t.stride * k;
-        (*names)[k] = cstr(u32(e));
-        if (g->refs_inline) continue;            /* no chains to walk */
         uint32_t occ = u32(e + t.occ), addr = u32(e + t.occ + 4);
         for (uint32_t j = 0; j < occ; j++) {
             refs[nref].at = addr;
@@ -463,16 +460,7 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
     }
 
     g->ncodes = chunk_list("CODE", &p);
-    g->codes = calloc(g->ncodes, sizeof(Code));
-    for (int i = 0; i < g->ncodes; i++) {
-        uint32_t c; memcpy(&c, &p[i], 4);
-        g->codes[i].name = cstr(u32(c));
-        g->codes[i].nwords = (int)(u32(c + 4) / 4);
-        if (g->bytecode >= 15)   /* locals u16, args u16, then a relative pointer */
-            g->codes[i].ins = (const uint32_t *)(g->d + c + 12 + i32(c + 12) + u32(c + 16));
-        else
-            g->codes[i].ins = (const uint32_t *)(g->d + c + 8);
-    }
+    g->code_list = p;                            /* read with game_code() */
 
     g->nscripts = chunk_list("SCPT", &p);
     g->script_names = calloc(g->nscripts ? g->nscripts : 1, sizeof(char *));
@@ -553,15 +541,19 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
         for (int k = 0; k < tf.n; k++) total += (int)u32(tf.off + (size_t)tf.stride * k + tf.occ);
     }
     Ref *refs = calloc(total ? total : 1, sizeof(Ref));
-    int nr = load_refs(g, "VARI", &g->var_names, refs, 0, 0);
+    int nr = load_refs(g, "VARI", refs, 0, 0);
     g->nvars = tv.n;
-    nr = load_refs(g, "FUNC", &g->func_names, refs, nr, 0x40000000u);
+    g->vari_tab = g->d + tv.off;
+    g->vari_stride = tv.stride;
+    nr = load_refs(g, "FUNC", refs, nr, 0x40000000u);
     g->nfuncs = tf.n;
+    g->func_tab = g->d + tf.off;
+    g->func_stride = tf.stride;
     g->func_script = calloc(tf.n > 0 ? (size_t)tf.n : 1, sizeof(int));
     for (int k = 0; k < tf.n; k++) {
         g->func_script[k] = -1;
         for (int s = 0; s < g->nscripts; s++)
-            if (!strcmp(g->func_names[k], g->script_names[s])) { g->func_script[k] = s; break; }
+            if (!strcmp(game_func_name(g, k), g->script_names[s])) { g->func_script[k] = s; break; }
     }
     qsort(refs, nr, sizeof(Ref), ref_cmp);
     g->nrefs = nr;

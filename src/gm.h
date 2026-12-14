@@ -216,7 +216,7 @@ typedef struct Game {
     Event *events;                   /* every object's, in one block */
     int nrooms; Room *rooms;
     int npaths; Path *paths;
-    int ncodes; Code *codes;
+    int ncodes; const uint32_t *code_list;   /* the CODE chunk's pointer list: game_code() */
     int nscripts; const char **script_names; int *script_code;
     int nsounds; Sound *sounds;
     int naudio; const uint8_t **audio; uint32_t *audio_len;
@@ -231,10 +231,11 @@ typedef struct Game {
        bytecode 15's single cmp, whose kind (1..6 = lt..gt) is in bits 8-15
        and becomes 0x10 + kind, which is exactly bytecode 14's clt..cgt. */
     int bytecode; uint8_t op14[256];
-    int nvars; const char **var_names;
+    /* VARI/FUNC entries stay in the file: game_var_name()/game_func_name() */
+    int nvars; const uint8_t *vari_tab; int vari_stride;
     int nfonts; GameFont *fonts;
     int max_inst_id;                 /* of the instances placed in rooms */
-    int nfuncs; const char **func_names;
+    int nfuncs; const uint8_t *func_tab; int func_stride;
     int *func_script;                /* FUNC index -> SCPT index, or -1 */
     /* the patched reference of each Push/Pop/Call: instruction word index
        within the file -> VARI/FUNC index (kept as a sorted map) */
@@ -439,6 +440,39 @@ uint8_t *files_read(const char *path, size_t *size);   /* whole file, NUL-ended 
 bool files_exist(const char *path);
 enum { INCL_RAW = 0, INCL_IMG8 = 1 };
 /* an included file of a pack by its path under working_directory */
+/* the name of VARI/FUNC entry k (in range): its first word, in the file */
+static inline const char *game_ref_name(const Game *g, const uint8_t *tab, int stride, int k)
+{
+    uint32_t o;
+    memcpy(&o, tab + (size_t)stride * k, 4);
+    return o ? (const char *)g->d + o : "";
+}
+static inline const char *game_var_name(const Game *g, int k)
+{
+    return game_ref_name(g, g->vari_tab, g->vari_stride, k);
+}
+static inline const char *game_func_name(const Game *g, int k)
+{
+    return game_ref_name(g, g->func_tab, g->func_stride, k);
+}
+
+/* code entry k (in range), read in the file: name, length in bytes, and
+   for bytecode 15 locals u16, args u16, then a pointer relative to itself
+   and an offset (a table of 1,216 of them was 14.6 KB in Spelunky) */
+static inline Code game_code(const Game *g, int k)
+{
+    uint32_t c, w[5] = { 0 };
+    memcpy(&c, &g->code_list[k], 4);
+    memcpy(w, g->d + c, 8);
+    if (g->bytecode >= 15) memcpy(&w[3], g->d + c + 12, 8);
+    Code r;
+    r.name = w[0] ? (const char *)g->d + w[0] : "";
+    r.nwords = (int)(w[1] / 4);
+    r.ins = (const uint32_t *)(const void *)(g->bytecode >= 15 ? g->d + c + 12 + (int32_t)w[3] + w[4]
+                                                                : g->d + c + 8);
+    return r;
+}
+
 /* a pack's IMG8 image for texture entry k, read in the chunk's own tables
    (u32 nimages, u32 ntpag, u32 tpag_image[ntpag], u32 offset[nimages]);
    NULL when it has none */

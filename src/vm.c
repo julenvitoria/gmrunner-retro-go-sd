@@ -202,7 +202,10 @@ void unimplemented(const char *what)
 
 /* ------------------------------------------------------------ variables */
 
-static int *var_builtin;            /* VARI index -> builtin id or -1 */
+/* VARI index -> builtin id (>= 0), or VB_NONE, or one of the argument
+   names: decided once from the name, not by comparing it on every read */
+enum { VB_NONE = -1, VB_ARGC = -2, VB_ARGV = -3, VB_ARG0 = -100 };   /* VB_ARG0 - k: argumentk */
+static int16_t *var_builtin;
 static BuiltinFn *func_fn;          /* FUNC index -> engine function or NULL,
                                        looked up by name once, not per call */
 
@@ -210,12 +213,22 @@ static void vars_init(void)
 {
     if (var_builtin) return;
     Game *g = R->g;
-    var_builtin = malloc(g->nvars * sizeof(int));
-    for (int i = 0; i < g->nvars; i++)
-        var_builtin[i] = builtin_var_id(g->var_names[i]);
+    var_builtin = malloc((g->nvars ? (size_t)g->nvars : 1) * sizeof(int16_t));
+    for (int i = 0; i < g->nvars; i++) {
+        const char *nm = game_var_name(g, i);
+        int b;
+        if (strncmp(nm, "argument", 8)) b = builtin_var_id(nm);
+        else if (!nm[8]) b = VB_ARGV;
+        else if (!strcmp(nm + 8, "_count")) b = VB_ARGC;
+        else {
+            int k = atoi(nm + 8);                /* past any argc: reads 0 */
+            b = VB_ARG0 - (k < 0 || k > 999 ? 999 : k);
+        }
+        var_builtin[i] = (int16_t)b;
+    }
     func_fn = calloc((size_t)(g->nfuncs ? g->nfuncs : 1), sizeof(BuiltinFn));
     for (int i = 0; i < g->nfuncs; i++)
-        if (g->func_script[i] < 0) func_fn[i] = builtin_fn(g->func_names[i]);
+        if (g->func_script[i] < 0) func_fn[i] = builtin_fn(game_func_name(g, i));
 }
 
 /* a code entry's local variables (`var`), by VARI index: a small map made
@@ -283,8 +296,7 @@ static Value *global_slot(int var, bool create)
 
 static Value get_var(Frame *f, int var, int it, bool arr, int index)
 {
-    Game *g = R->g;
-    const char *nm = g->var_names[var];
+    int vb = var_builtin[var];
     if (it == -7) {                              /* local */
         Value *v = local_slot(f, var, false);
         if (!v) return v_real(0);
@@ -292,11 +304,9 @@ static Value get_var(Frame *f, int var, int it, bool arr, int index)
         v_inc(*v);
         return *v;
     }
-    if (!strncmp(nm, "argument", 8)) {
-        int k = -1;
-        if (!nm[8]) k = arr ? index : 0;
-        else if (!strcmp(nm + 8, "_count")) return v_real(f->argc);
-        else k = atoi(nm + 8);
+    if (vb <= VB_ARGC) {                         /* argument, argument_count, argumentk */
+        if (vb == VB_ARGC) return v_real(f->argc);
+        int k = vb == VB_ARGV ? (arr ? index : 0) : VB_ARG0 - vb;
         if (k >= 0 && k < f->argc) { v_inc(f->argv[k]); return f->argv[k]; }
         return v_real(0);
     }
@@ -396,7 +406,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     Game *g = R->g;
     vars_init();
     if (code < 0 || code >= g->ncodes) return v_real(0);
-    const Code *c = &g->codes[code];
+    const Code cc = game_code(g, code), *c = &cc;
     const uint32_t *ins = c->ins;
     int n = c->nwords;
 
@@ -638,13 +648,12 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             vtop = base + sp;                     /* a nested vm_run starts above */
             if (ref >= 0) {
                 int fi = ref & 0x3FFFFFFF;
-                const char *fn = g->func_names[fi];
                 BuiltinFn b;
                 if (g->func_script[fi] >= 0)        /* one of the game's scripts */
                     r = vm_run(g->script_code[g->func_script[fi]], f.self, f.other, argn, args);
                 else if ((b = func_fn[fi]))
                     r = b(f.self, f.other, argn, args);
-                else unimplemented(fn);
+                else unimplemented(game_func_name(g, fi));
             }
             for (int k = 0; k < argn; k++) v_dec(args[k]);
             PUSH(r);
