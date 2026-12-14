@@ -62,30 +62,57 @@ void gmr_poll(void) { wdog_refresh(); }
 
 /* ------------------------------------------------------------------- input */
 
-/* GameMaker key codes */
-enum { VK_ENTER = 13, VK_SHIFT = 16, VK_ESCAPE = 27, VK_SPACE = 32,
-       VK_LEFT = 37, VK_UP = 38, VK_RIGHT = 39, VK_DOWN = 40 };
-
-/* The buttons the game sees, as keys. Mario's console has GAME and TIME
+/* The buttons the game sees, as keys: the pack's <name>.keys beside it on
+   the card (tools/gmr_prep.py writes one from the keys the game reads; the
+   format is keymap.c's), else keymap_default(): D-pad -> arrows, A -> Z,
+   B -> X, GAME -> Enter, TIME -> Escape. Mario's console has GAME and TIME
    (ODROID_INPUT_START / _SELECT); Zelda's also START and SELECT (_X / _Y).
-   PAUSE/SET stays the firmware's menu. A default for now: a game's own
-   controls are a per-game setting still to come. */
-static const struct { int button, key; } keymap[] = {
-    { ODROID_INPUT_UP, VK_UP }, { ODROID_INPUT_DOWN, VK_DOWN },
-    { ODROID_INPUT_LEFT, VK_LEFT }, { ODROID_INPUT_RIGHT, VK_RIGHT },
-    { ODROID_INPUT_A, 'Z' }, { ODROID_INPUT_B, 'X' },
-    { ODROID_INPUT_START, VK_ENTER }, { ODROID_INPUT_SELECT, VK_ESCAPE },
-    { ODROID_INPUT_X, VK_SPACE }, { ODROID_INPUT_Y, VK_SHIFT },
+   PAUSE/SET stays the firmware's menu. */
+static Keymap keys;
+volatile uint32_t gmr_keys_loaded;          /* for a probe: mappings read from the file */
+
+static const int pad_button[KB_N] = {
+    [KB_UP] = ODROID_INPUT_UP, [KB_DOWN] = ODROID_INPUT_DOWN,
+    [KB_LEFT] = ODROID_INPUT_LEFT, [KB_RIGHT] = ODROID_INPUT_RIGHT,
+    [KB_A] = ODROID_INPUT_A, [KB_B] = ODROID_INPUT_B,
+    [KB_GAME] = ODROID_INPUT_START, [KB_TIME] = ODROID_INPUT_SELECT,
+    [KB_START] = ODROID_INPUT_X, [KB_SELECT] = ODROID_INPUT_Y,
 };
+
+static void keys_load(const char *rom)
+{
+    keymap_default(&keys);
+    char path[300];
+    snprintf(path, sizeof path, "%s", rom);
+    char *dot = strrchr(path, '.'), *slash = strrchr(path, '/');
+    if (!dot || (slash && dot < slash)) dot = path + strlen(path);
+    if ((size_t)(dot - path) + 6 > sizeof path) return;
+    strcpy(dot, ".keys");
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    static char text[4096];
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    char err[96];
+    Keymap m;
+    int k = keymap_parse(&m, text, err, sizeof err);
+    if (k <= 0) {
+        printf("gmrunner: %s: %s -- the default keys instead\n", path, k < 0 ? err : "no mappings");
+        return;
+    }
+    keys = m;
+    gmr_keys_loaded = (uint32_t)k;
+    printf("gmrunner: %d key mappings from %s\n", k, path);
+}
 
 static void input_read(const odroid_gamepad_state_t *joy)
 {
+    unsigned pressed = 0;
+    for (int b = 0; b < KB_N; b++)
+        if (joy->values[pad_button[b]]) pressed |= 1u << b;
     memset(R->key, 0, sizeof R->key);
-    for (size_t k = 0; k < sizeof keymap / sizeof keymap[0]; k++)
-        if (joy->values[keymap[k].button]) {
-            R->key[keymap[k].key] = 1;
-            R->keyboard_lastkey = keymap[k].key;
-        }
+    keymap_apply(&keys, pressed, R->key, &R->keyboard_lastkey);
 }
 
 /* ------------------------------------------------------------------- video */
@@ -258,6 +285,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     target_back_buffer();                    /* runtime_init draws into it */
     if (runtime_init(&game)) fail("the game did not start", NULL);
     set_paths(ACTIVE_FILE->path);
+    keys_load(ACTIVE_FILE->path);
     speed = room_speed();
     audio_restart();
 

@@ -24,7 +24,8 @@ gmr_libc.c \
 ../src/audio.c \
 ../src/vorbis.c \
 ../src/ds.c \
-../src/fmt.c
+../src/fmt.c \
+../src/keymap.c
 
 CORE_C_INCLUDES := -I../src -I../third_party/tlsf
 

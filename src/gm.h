@@ -431,6 +431,26 @@ int   runtime_init(Game *g);
    gives its view 0's, else the window's (so the console can place it) */
 void  game_fb_size(const Game *g, int *w, int *h);
 
+/* The console's buttons as the game's keys, from a per-game text file:
+   keymap.c says how. */
+enum { KB_UP, KB_DOWN, KB_LEFT, KB_RIGHT, KB_A, KB_B, KB_GAME, KB_TIME, KB_START, KB_SELECT, KB_N };
+#define KM_MAX 32
+#define KM_TAP_FRAMES 4                 /* a modifier's own key, let go alone */
+typedef struct { uint16_t buttons; uint8_t trigger, nkeys, key[3]; } KmEntry;  /* trigger: a chord's last button */
+typedef struct {
+    int n;
+    KmEntry e[KM_MAX];                  /* chords first, the bigger first */
+    uint16_t modifiers;                 /* buttons held for some chord (all but its last) */
+    uint16_t prev, chorded;             /* last frame's buttons; modifiers used in a chord this hold */
+    uint8_t tap[KB_N];
+} Keymap;
+void keymap_default(Keymap *m);
+/* the mappings read, or -1 with err set ("line 3: no key FOO") */
+int  keymap_parse(Keymap *m, const char *text, char *err, size_t errcap);
+/* this frame's buttons (bit KB_x) set their keys in key[256], which the
+   caller has cleared; lastkey takes the last one set */
+void keymap_apply(Keymap *m, unsigned pressed, uint8_t *key, int *lastkey);
+
 /* What the platform provides (the PC's main.c, the console's port):
    making a directory for the game's saves, and a call now and then during a
    long frame (instance creation, script calls) -- the console feeds its

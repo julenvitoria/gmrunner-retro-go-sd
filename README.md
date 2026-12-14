@@ -211,8 +211,20 @@ before anything is decoded. Spelunky: music to ADPCM, 8.2 MB, the same bytes
 as `pack.py` with `--include --music-rate 22050`. Maldita Castilla: 67 min of
 music, which as ADPCM would make a 55 MB pack, kept as Ogg (45.5 MB, with a
 warning: still over 32). `--json` prints one object (`ok`, `out`, `bytes`,
-`bytecode`, `music`, `warnings`, `error`, ...) for a game-prep script; the
-exit status is 0, 1 (failed) or 2 (usage).
+`bytecode`, `music`, `buttons`, `warnings`, `error`, ...) for a game-prep
+script; the exit status is 0, 1 (failed) or 2 (usage).
+
+Beside the pack it writes `<name>.keys`, the console's buttons as the game's
+keys, suggested from what the game reads (`tools/gmkeys.py`: every
+`keyboard_check*` argument, followed through the variables and the
+`ini_read_real` defaults a game keeps its controls in, whose names say what
+each key is for). Spelunky: A jump (Z), B whip (X), GAME Enter, TIME Escape,
+TIME+A bomb, TIME+B rope, GAME+A item, GAME+B journal, TIME+UP pay, TIME+DOWN
+flare, GAME+LEFT/RIGHT run. Maldita Castilla: A and B its `button1` and
+`button2` (Z, X), GAME its start key (M) and Enter; the alphabet it reads to
+type a name is left out. An existing `.keys` is never overwritten (it may
+be the player's) unless `--replace-keys`; `--keys FILE` gives your own,
+`--keys none` none.
 
 No game data is in this repository, and none is distributed: each player
 makes the pack from their own copy of the game.

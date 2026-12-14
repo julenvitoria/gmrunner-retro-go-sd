@@ -5,7 +5,7 @@
 #                    code and static RAM sizes. Needs arm-none-eabi-gcc.
 CC ?= cc
 CFLAGS ?= -O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu99
-CORE := src/data.c src/vm.c src/inst.c src/builtins.c src/draw.c src/audio.c src/vorbis.c src/ds.c src/fmt.c
+CORE := src/data.c src/vm.c src/inst.c src/builtins.c src/draw.c src/audio.c src/vorbis.c src/ds.c src/fmt.c src/keymap.c
 SRC := $(CORE) src/main.c
 OUT := build/gmrunner
 
@@ -26,11 +26,13 @@ build/arm/%.o: src/%.c src/gm.h
 arm: $(ARM_OBJ)
 	arm-none-eabi-size -t $(ARM_OBJ)
 
-# number formatting (src/fmt.c) against printf
-test: src/fmt.c tests/fmt_test.c src/gm.h
+# number formatting (src/fmt.c) against printf; the console's button mapping
+test: src/fmt.c tests/fmt_test.c src/keymap.c tests/keymap_test.c src/gm.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o build/fmt_test tests/fmt_test.c src/fmt.c -lm
 	build/fmt_test
+	$(CC) $(CFLAGS) -o build/keymap_test tests/keymap_test.c src/keymap.c
+	build/keymap_test
 
 clean:
 	rm -rf build

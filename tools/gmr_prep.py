@@ -36,12 +36,18 @@ to a temporary directory beside the output that is removed afterwards
 (--keep-temp keeps it); nothing from the source is ever run. Paths that
 would leave that directory (absolute, "..") or are links are refused.
 
+Beside the pack it writes <name>.keys, the console buttons as the game's keys
+(src/keymap.c's format, plain text): suggested from the keys the game reads
+(tools/gmkeys.py), and never over an existing one unless --replace-keys --
+it may be the player's own. Copy it to /roms/gmr/ with the pack.
+
 For scripts (a "game prep" step): --json prints one JSON object on stdout
 and sends the report to stderr. Its fields: ok, source, data_file, name,
 bytecode, out, bytes (pack size), data_bytes, images, quantized,
 included_files, included_images, music ("adpcm@22050", "ogg" or "none"),
-music_seconds, music_kept_ogg (sounds left as Ogg), warnings (list),
-error (when ok is false). Exit status: 0 done, 1 failed,
+music_seconds, music_kept_ogg (sounds left as Ogg), keys_file,
+keys_written, buttons ({"A": "Z", "TIME+A": "A", ...} when suggested),
+warnings (list), error (when ok is false). Exit status: 0 done, 1 failed,
 2 bad usage. --force overwrites an existing output; without it an existing
 pack is an error.
 
@@ -220,6 +226,41 @@ def choose_music(pack, data, a, log):
     return 0, "ogg", secs
 
 
+# ---------------------------------------------------------------------- keys
+
+def write_keys(pack, data, out, name, a, log, warnings):
+    """the pack's keymap beside it (<name>.keys, which the core reads):
+    suggested from the keys the game reads (tools/gmkeys.py), or the file
+    given; an existing one is the player's and stays unless --replace-keys"""
+    path = os.path.splitext(out)[0] + ".keys"
+    res = {"keys_file": path, "keys_written": False, "buttons": {}}
+    if a.keys == "none":
+        res["keys_file"] = None
+        return res
+    if os.path.exists(path) and not a.replace_keys:
+        log(f"keys: {path} kept as it is (--replace-keys to write a new one)")
+        return res
+    if a.keys != "auto":
+        if not os.path.isfile(a.keys):
+            raise PrepError(f"--keys {a.keys}: no such file")
+        shutil.copyfile(a.keys, path)
+        log(f"keys: {a.keys} -> {path}")
+        res["keys_written"] = True
+        return res
+    import gmkeys
+    found = gmkeys.scan(pack.DataWin(data))
+    text, given = gmkeys.suggest(found, name)
+    with open(path, "w") as f:
+        f.write(text)
+    res["keys_written"] = True
+    res["buttons"] = {b: gmkeys.key_name(k) for b, k, _ in given}
+    log(f"keys: {path}: " + ", ".join(f"{b}={gmkeys.key_name(k)}" for b, k, _ in given
+                                      if b not in ("UP", "DOWN", "LEFT", "RIGHT")))
+    if not found:
+        warnings.append("no keyboard reads found in the game: the keys file has the D-pad only")
+    return res
+
+
 # ---------------------------------------------------------------------- run
 
 def prepare(a, log):
@@ -288,13 +329,14 @@ def prepare(a, log):
         if stats["quantized"]:
             warnings.append(f"{stats['quantized']} images had more than 256 colours "
                             f"and were quantized")
+        keys = write_keys(pack, data, out, name, a, log, warnings)
         return {"ok": True, "source": src, "data_file": os.path.basename(data), "name": name,
                 "bytecode": bc, "out": out, "bytes": stats["bytes"],
                 "data_bytes": stats["data_bytes"], "images": stats["images"],
                 "quantized": stats["quantized"], "included_files": stats["included_files"],
                 "included_images": stats["included_images"],
                 "music": music, "music_seconds": round(music_s, 1),
-                "music_kept_ogg": snd.get("ogg_kept", 0), "warnings": warnings}
+                "music_kept_ogg": snd.get("ogg_kept", 0), **keys, "warnings": warnings}
     finally:
         if tmp and not a.keep_temp:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -320,6 +362,13 @@ def main():
                         "become ADPCM (default 10)")
     p.add_argument("--no-include", action="store_true",
                    help="leave the game's included files out of the pack")
+    p.add_argument("--keys", default="auto", metavar="auto|none|FILE",
+                   help="the button mapping written beside the pack as <name>.keys: "
+                        "auto (default) suggests one from the keys the game reads, "
+                        "FILE copies yours, none writes none")
+    p.add_argument("--replace-keys", action="store_true",
+                   help="replace an existing <name>.keys (kept by default: it may be "
+                        "the player's own)")
     p.add_argument("--force", action="store_true", help="overwrite an existing pack")
     p.add_argument("--keep-temp", action="store_true", help="keep the extracted files")
     p.add_argument("--json", action="store_true",

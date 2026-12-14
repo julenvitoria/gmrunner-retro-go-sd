@@ -30,10 +30,18 @@ was downloaded (zip, apk, 7z, a directory), see the main README.
 - **Sound.** The runner's mix at 22,050 Hz, summed to mono, scaled by the
   menu volume, one DMA half-buffer per game frame; the loop is paced by the
   firmware at the room's speed.
-- **Keys.** D-pad -> arrows, A -> Z, B -> X, GAME -> Enter, TIME -> Escape
-  (Zelda's START/SELECT -> Space/Shift). PAUSE/SET is the firmware's menu.
+- **Keys.** `/roms/gmr/<pack name>.keys`, a text file beside the pack, maps
+  the buttons to the game's keys (`src/keymap.c`): `A = Z`, `GAME = ENTER`,
+  and chords whose last button fires them while the others are held --
+  `TIME+A = A` (Spelunky's bomb), `GAME+RIGHT = SHIFT, RIGHT` (running). A
+  button held for a chord gives nothing of its own; tapped alone it gives
+  its key on release. `tools/gmr_prep.py` writes one from the keys the game
+  reads (`tools/gmkeys.py`); without one: D-pad -> arrows, A -> Z, B -> X,
+  GAME -> Enter, TIME -> Escape (Zelda's START/SELECT -> Space/Shift).
+  PAUSE/SET is the firmware's menu. `gmr_keys_loaded` says how many mappings
+  were read.
 - **Saves** go to `/data/gmr/<pack name>/`.
-- **Not yet:** save states, per-game key mapping, scaling, frame skipping.
+- **Not yet:** save states, scaling, frame skipping.
   A 45 MB pack fills most of the flash cache (~50 MB on a 64 MB console
   with the stock firmware kept), shared by every cached game.
   The launcher's resume-at-boot asks to start paused; with no save state to
@@ -83,6 +91,11 @@ cutscene and the map run at 60 frames a second, and with A (Z) pressed
 every few seconds and then right and jumps, the player reaches level 1-1 and
 plays it (score, lives, timer). The Ogg music decodes on the console (the
 mix carries it from the intro on); heap 216 KB at most, nothing refused.
+
+With the `spelunky.keys` that `gmr_prep.py` writes (A jump, B whip, TIME+A
+bomb, TIME+B rope, GAME+A item, GAME+LEFT/RIGHT run...), all 16 mappings
+load and TIME+A throws a bomb in the level (the HUD's 4 bombs drop to 3, and
+the player, standing on it, dies of it).
 
 Two things the console's C library does differently: it has no floating
 point in printf (numbers are written by `src/fmt.c`, on both builds, checked
