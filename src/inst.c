@@ -39,13 +39,19 @@ static const uint8_t *object_set(int ancestor)    /* NULL: out of memory */
     static uint8_t *sets, *kids;                 /* kids: a bit per object that is a parent */
     static int tag[IS_SLOTS], nbytes, nobj;
     static uint8_t next[IS_SLOTS / IS_WAYS];
+    /* the last answer: a with or a collision test asks for one ancestor
+       over and over (2% of a Maldita Castilla level frame was the lookup) */
+    static int last_anc = -1, last_k = -1;
+    static const uint8_t *last_set;
     Game *g = R->g;
+    if (ancestor == last_anc && nobj == g->nobjects) return last_set;
     if (nobj != g->nobjects) {
         free(sets);
         nbytes = (g->nobjects + 7) / 8;
         sets = malloc((size_t)nbytes * (IS_SLOTS + 1));
         nobj = sets ? g->nobjects : 0;
         for (int k = 0; k < IS_SLOTS; k++) tag[k] = -1;
+        last_anc = -1;
         if (!sets) return NULL;
         kids = sets + (size_t)nbytes * IS_SLOTS;
         memset(kids, 0, (size_t)nbytes);
@@ -63,12 +69,16 @@ static const uint8_t *object_set(int ancestor)    /* NULL: out of memory */
     if (k < 0) {
         k = w * IS_WAYS + next[w];
         next[w] = (uint8_t)((next[w] + 1) % IS_WAYS);
+        if (k == last_k) last_anc = -1;            /* its set is about to change */
         set = sets + (size_t)k * nbytes;
         memset(set, 0, (size_t)nbytes);
         for (int o = 0; o < nobj; o++)
             if (object_is_walk(o, ancestor)) set[o >> 3] |= (uint8_t)(1 << (o & 7));
         tag[k] = ancestor;
     } else set = sets + (size_t)k * nbytes;
+    last_anc = ancestor;
+    last_k = k;
+    last_set = set;
     return set;
 }
 
@@ -808,6 +818,32 @@ static bool mask_bit(const Inst *i, double x, double y, double wx, double wy)
     return (sprite_mask(s, m)[py * stride + px / 8] >> (7 - (px & 7))) & 1;
 }
 
+/* every mask of s has every bit of the bbox set (or s has none): within the
+   bbox, mask_bit is true -- worked out once a sprite */
+static bool mask_full(Sprite *s)
+{
+    if (!s->mask_full) {
+        bool full = true;
+        int stride = (s->w + 7) / 8;
+        for (int m = 0; m < s->nmasks && full; m++) {
+            const uint8_t *mk = sprite_mask(s, m);
+            for (int y = s->bt; y <= s->bb && full; y++)
+                for (int x = s->bl; x <= s->br; x++)
+                    if (x < 0 || y < 0 || x >= s->w || y >= s->h ||
+                        !(mk[y * stride + x / 8] >> (7 - (x & 7)) & 1)) { full = false; break; }
+        }
+        s->mask_full = full ? 1 : 2;
+    }
+    return s->mask_full == 1;
+}
+
+/* an instance whose collision is its box: a full mask, not rotated (mask_bit
+   does not turn with image_angle, and a turned box is a different shape) */
+static bool collides_as_box(const Inst *i)
+{
+    return inst_lk(i)->angle == 0 && mask_full((Sprite *)inst_mask_sprite(i));
+}
+
 bool inst_collide(const Inst *a, double ax, double ay, const Inst *b)
 {
     if (!inst_mask_sprite(a) || !inst_mask_sprite(b)) return false;
@@ -816,6 +852,26 @@ bool inst_collide(const Inst *a, double ax, double ay, const Inst *b)
     inst_bbox(b, b->x, b->y, &bl, &bt, &br, &bb);
     double l = fmax(al, bl), r = fmin(ar, br), t = fmax(at, bt), bo = fmin(ab, bb);
     if (l >= r || t >= bo) return false;
+    /* two boxes: they meet if a pixel centre is in both -- the loop below
+       would stop at the first one. Maldita Castilla: 5% of a level frame
+       was that loop's mask_bit pairs, for boxes. */
+    if (collides_as_box(a) && collides_as_box(b)) {
+        bool hit = ceil(l - 0.5) + 0.5 < r && ceil(t - 0.5) + 0.5 < bo;
+#ifndef GMR_CONSOLE
+        static int check = -1;
+        if (check < 0) check = getenv("GMR_MASK_CHECK") != NULL;
+        if (!check) return hit;
+        bool want = false;
+        for (int py = (int)floor(t); py < (int)ceil(bo) && !want; py++)
+            for (int px = (int)floor(l); px < (int)ceil(r); px++) {
+                double cx = px + 0.5, cy = py + 0.5;
+                if (cx < l || cx >= r || cy < t || cy >= bo) continue;
+                if (mask_bit(a, ax, ay, cx, cy) && mask_bit(b, b->x, b->y, cx, cy)) { want = true; break; }
+            }
+        if (want != hit) { fprintf(stderr, "mask check: box says %d, the masks %d\n", hit, want); abort(); }
+#endif
+        return hit;
+    }
     for (int py = (int)floor(t); py < (int)ceil(bo); py++)
         for (int px = (int)floor(l); px < (int)ceil(r); px++) {
             double cx = px + 0.5, cy = py + 0.5;

@@ -61,6 +61,10 @@ volatile uint32_t gmr_skipped;              /* frames run without drawing */
 volatile uint32_t gmr_tick;                 /* HAL_GetTick() at the last frame: frames / ms */
 volatile uint32_t gmr_direct;               /* drawing straight into the LCD (no off-screen frame) */
 volatile uint32_t gmr_cyc_present;          /* DWT cycles presenting a frame (copy, wait), mean */
+/* for a probe comparing two builds over the same frames: the work (as
+   gmr_cyc_mean counts it) and the presenting, summed in units of 1024
+   cycles, and the frames drawn */
+volatile uint32_t gmr_work_k, gmr_present_k, gmr_drawn, gmr_work_drawn_k;
 volatile uint32_t gmr_heap_size;            /* the heap with DTCM and AHB added */
 enum { ST_ENTRY = 1, ST_HEAP, ST_CACHED, ST_LOADED, ST_RUNNING, ST_FAILED = 0xDEAD };
 
@@ -260,9 +264,14 @@ static void audio_submit(void)
     int n = frame_n;
     audio_mix(mix, n, SAMPLE_RATE);          /* always: voices advance with the game */
     gmr_snd_len = (uint32_t)n;
-    gmr_snd_muted = common_emu_sound_loop_is_muted();
-    int vol = common_emu_sound_get_volume();  /* 0..255 */
-    gmr_snd_vol = (uint32_t)vol;
+    /* the menu's mute and volume, every 4 frames: two calls through the
+       firmware's table, 1% of a frame when made every one */
+    static int vol;
+    if ((gmr_frames & 3) == 0 || gmr_frames < 4) {
+        gmr_snd_muted = common_emu_sound_loop_is_muted();
+        vol = common_emu_sound_get_volume();  /* 0..255 */
+        gmr_snd_vol = (uint32_t)vol;
+    }
     pcm_audio_set(vol, !gmr_snd_muted);
     pcm_audio_enable(1);                     /* in case the menu restarted the DMA */
     {   /* each DMA half takes frame_n samples; what it did not find was silence */
@@ -784,6 +793,10 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         {
             static uint32_t sum, top, k, psum;
             uint32_t c = common_emu_get_dwt_cycles() - c0 - (c2 - c1);
+            gmr_work_k += c >> 10;
+            if (draw) gmr_work_drawn_k += c >> 10;
+            gmr_present_k += (c2 - c1) >> 10;
+            gmr_drawn += draw;
             sum += c;
             psum += c2 - c1;
             if (c > top) top = c;

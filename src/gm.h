@@ -90,6 +90,23 @@ int gm_fmt_g15(char *b, size_t cap, double x);
 
 /* ------------------------------------------------------------ data.win */
 
+/* Words of the game file. memcpy(&v, p, 4) is a call on the console: the
+   core is built with -mno-unaligned-access, so GCC cannot widen a copy from
+   a pointer it does not know is aligned -- it was every instruction the VM
+   dispatched. GMS1's chunks, lists and code are word-aligned (game_load_mem
+   checks the code): ld32 reads such a word as it is; rd32 any address,
+   assembling the bytes when it is not aligned. */
+typedef uint32_t __attribute__((may_alias)) u32_alias;
+static inline uint32_t ld32(const uint32_t *p) { return *(const u32_alias *)(const void *)p; }
+static inline uint32_t rd32(const void *p)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    if (!((uintptr_t)b & 3)) return *(const u32_alias *)(const void *)b;
+    return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
+/* 64 bits from two aligned words (a double or an int64 operand) */
+static inline uint64_t ld64w(const uint32_t *p) { return ld32(p) | (uint64_t)ld32(p + 1) << 32; }
+
 typedef struct Tpag {
     uint16_t sx, sy, sw, sh, tx, ty, tw, th, bw, bh, page;
 } Tpag;
@@ -110,6 +127,8 @@ typedef struct Sprite {
     const uint32_t *frame_offs;
     const uint8_t *mask0;            /* nmasks masks one after another in the
                                         file, 1 bit per pixel, rows padded */
+    uint8_t mask_full;               /* inst.c: 0 not known, 1 every mask fills
+                                        the bbox (a box test is exact), 2 not */
 } Sprite;
 
 /* a font asset (FONT chunk): glyphs are rectangles of one texture entry */
@@ -504,7 +523,7 @@ enum { INCL_RAW = 0, INCL_IMG8 = 1 };
 static inline const char *game_ref_name(const Game *g, const uint8_t *tab, int stride, int k)
 {
     uint32_t o;
-    memcpy(&o, tab + (size_t)stride * k, 4);
+    o = rd32(tab + (size_t)stride * k);
     return o ? (const char *)g->d + o : "";
 }
 static inline const char *game_var_name(const Game *g, int k)
@@ -522,9 +541,10 @@ static inline const char *game_func_name(const Game *g, int k)
 static inline Code game_code(const Game *g, int k)
 {
     uint32_t c, w[5] = { 0 };
-    memcpy(&c, &g->code_list[k], 4);
-    memcpy(w, g->d + c, 8);
-    if (g->bytecode >= 15) memcpy(&w[3], g->d + c + 12, 8);
+    c = ld32(&g->code_list[k]);
+    w[0] = rd32(g->d + c);
+    w[1] = rd32(g->d + c + 4);
+    if (g->bytecode >= 15) { w[3] = rd32(g->d + c + 12); w[4] = rd32(g->d + c + 16); }
     Code r;
     r.name = w[0] ? (const char *)g->d + w[0] : "";
     r.nwords = (int)(w[1] / 4);
@@ -551,7 +571,7 @@ static inline const Tpag *sprite_frame(const Game *g, const Sprite *s, int k)
 {
     if (s->frames) return s->frames[k];
     uint32_t v;
-    memcpy(&v, s->frame_offs + k, 4);
+    v = rd32(s->frame_offs + k);
     return (const Tpag *)(const void *)(g->d + v);
 }
 static inline const uint8_t *sprite_mask(const Sprite *s, int m)
@@ -560,11 +580,21 @@ static inline const uint8_t *sprite_mask(const Sprite *s, int m)
 }
 
 /* string constant k (STRG points at its length, the text follows) */
+/* a STRG entry's length: it is stored before its bytes */
+static inline int game_string_len(const Game *g, uint32_t k)
+{
+    if (k >= (uint32_t)g->nstrings) return 0;
+    uint32_t v, n;
+    v = ld32(g->string_list + k);
+    if (!v) return 0;
+    n = rd32(g->d + v);
+    return (int)n;
+}
+
 static inline const char *game_string(const Game *g, uint32_t k)
 {
     if (k >= (uint32_t)g->nstrings) return "";
-    uint32_t v;
-    memcpy(&v, g->string_list + k, 4);
+    uint32_t v = ld32(g->string_list + k);
     return v ? (const char *)g->d + v + 4 : "";
 }
 const uint8_t *game_incl(const Game *g, const char *rel, int *kind, uint32_t *size);

@@ -13,8 +13,8 @@
 
 static Game *G;
 
-static uint32_t u32(size_t o) { uint32_t v; memcpy(&v, G->d + o, 4); return v; }
-static int32_t  i32(size_t o) { int32_t v; memcpy(&v, G->d + o, 4); return v; }
+static uint32_t u32(size_t o) { return rd32(G->d + o); }
+static int32_t  i32(size_t o) { return (int32_t)rd32(G->d + o); }
 static float    f32(size_t o) { float v; memcpy(&v, G->d + o, 4); return v; }
 static const char *cstr(uint32_t p) { return p ? (const char *)G->d + p : ""; }
 
@@ -54,7 +54,7 @@ static const Tpag *tpag_at(uint32_t p)
     int lo = 0, hi = ntpag_ptrs - 1;
     while (lo <= hi) {
         int m = (lo + hi) / 2;
-        uint32_t v; memcpy(&v, &tpag_ptrs[m], 4);
+        uint32_t v = rd32(&tpag_ptrs[m]);
         if (v == p) return &G->tpags[m];
         if (v < p) lo = m + 1; else hi = m - 1;
     }
@@ -98,8 +98,8 @@ int game_ref(const Game *g, const uint32_t *ins)
 {
     if (g->refs_inline) {
         uint32_t w, o;
-        memcpy(&w, ins, 4);
-        memcpy(&o, ins + 1, 4);
+        w = ld32(ins);
+        o = ld32(ins + 1);
         int idx = (int)(o & 0x00FFFFFF);
         return g->op14[w >> 24] == 0xDA ? (int)(idx | 0x40000000) : idx;
     }
@@ -116,7 +116,7 @@ int game_ref(const Game *g, const uint32_t *ins)
 void room_inst(const Game *g, const Room *rm, int k, RoomInst *ri)
 {
     G = (Game *)g;
-    uint32_t q; memcpy(&q, &rm->inst_list[k], 4);
+    uint32_t q = rd32(&rm->inst_list[k]);
     ri->x = i32(q); ri->y = i32(q + 4); ri->obj = i32(q + 8);
     ri->id = (int)u32(q + 12); ri->code = i32(q + 16);
     ri->sx = f32(q + 20); ri->sy = f32(q + 24);
@@ -127,7 +127,7 @@ void room_bgs(const Game *g, const Room *rm, RoomBg out[8])
 {
     memset(out, 0, 8 * sizeof(RoomBg));
     for (int k = 0; k < rm->nbg && k < 8; k++) {
-        uint32_t b; memcpy(&b, &rm->bg_list[k], 4);
+        uint32_t b = rd32(&rm->bg_list[k]);
         memcpy(&out[k], g->d + b, sizeof(RoomBg));
     }
 }
@@ -136,7 +136,7 @@ void room_views(const Game *g, const Room *rm, RoomView out[8])
 {
     memset(out, 0, 8 * sizeof(RoomView));
     for (int k = 0; k < rm->nview && k < 8; k++) {
-        uint32_t v; memcpy(&v, &rm->view_list[k], 4);
+        uint32_t v = rd32(&rm->view_list[k]);
         memcpy(&out[k], g->d + v, sizeof(RoomView));
     }
     for (int j = 0; j < rm->nvset; j++) out[rm->vset[j].k] = rm->vset[j].v;
@@ -145,7 +145,7 @@ void room_views(const Game *g, const Room *rm, RoomView out[8])
 void room_tile(const Game *g, const Room *rm, int k, RoomTile *rt)
 {
     G = (Game *)g;
-    uint32_t t; memcpy(&t, &rm->tile_list[k], 4);
+    uint32_t t = rd32(&rm->tile_list[k]);
     rt->x = i32(t); rt->y = i32(t + 4); rt->bg = i32(t + 8);
     rt->sx = i32(t + 12); rt->sy = i32(t + 16); rt->w = i32(t + 20);
     rt->h = i32(t + 24); rt->depth = i32(t + 28); rt->id = i32(t + 32);
@@ -461,6 +461,17 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
 
     g->ncodes = chunk_list("CODE", &p);
     g->code_list = p;                            /* read with game_code() */
+    /* the VM reads its words as words (ld32): a code entry off a word
+       boundary would fault on the console -- none has been seen */
+    if ((uintptr_t)g->d & 3 || (uintptr_t)g->code_list & 3) {
+        fprintf(stderr, "the file is not word-aligned in memory\n");
+        return -1;
+    }
+    for (int k = 0; k < g->ncodes; k++)
+        if ((uintptr_t)game_code(g, k).ins & 3) {
+            fprintf(stderr, "code entry %d is not word-aligned\n", k);
+            return -1;
+        }
 
     g->nscripts = chunk_list("SCPT", &p);
     g->script_names = calloc(g->nscripts ? g->nscripts : 1, sizeof(char *));

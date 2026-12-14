@@ -54,16 +54,27 @@ static bool scaled(double a, int prec, uint64_t *out)
 /* ip, a point, then f as prec digits */
 static int put_parts(char *b, size_t cap, bool neg, uint64_t ip, uint64_t f, int prec)
 {
+    /* written backwards from the end of d, in 32-bit arithmetic where the
+       numbers fit (the console has no 64-bit divide: a library call each
+       digit), and copied out as snprintf would: at most cap - 1, then 0 */
     char d[48];
     int n = 0;
-    for (int i = 0; i < prec; i++) { d[n++] = (char)('0' + f % 10); f /= 10; }
-    if (prec > 0) d[n++] = '.';
-    do { d[n++] = (char)('0' + ip % 10); ip /= 10; } while (ip);
-    if (neg) d[n++] = '-';
-    char t[48];
-    for (int i = 0; i < n; i++) t[i] = d[n - 1 - i];
-    t[n] = 0;
-    return snprintf(b, cap, "%s", t);
+    if (f <= 0xFFFFFFFFu) {
+        uint32_t f32 = (uint32_t)f;
+        for (int i = 0; i < prec; i++) { d[47 - n++] = (char)('0' + f32 % 10); f32 /= 10; }
+    } else
+        for (int i = 0; i < prec; i++) { d[47 - n++] = (char)('0' + f % 10); f /= 10; }
+    if (prec > 0) d[47 - n++] = '.';
+    while (ip > 0xFFFFFFFFu) { d[47 - n++] = (char)('0' + ip % 10); ip /= 10; }
+    uint32_t i32 = (uint32_t)ip;
+    do { d[47 - n++] = (char)('0' + i32 % 10); i32 /= 10; } while (i32);
+    if (neg) d[47 - n++] = '-';
+    if (cap) {
+        size_t m = (size_t)n < cap - 1 ? (size_t)n : cap - 1;
+        memcpy(b, d + 48 - n, m);
+        b[m] = 0;
+    }
+    return n;
 }
 
 /* u as decimal digits with a point prec digits from the right */

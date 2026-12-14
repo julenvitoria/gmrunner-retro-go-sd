@@ -45,28 +45,12 @@ Value v_strn(const char *s, int n)
     return v_mks(g);
 }
 
-/* The live string constants, by index: open addressing, linear probing,
-   at most half full; an entry leaves when its string is freed. */
+/* The string constants made so far, by index: open addressing, linear
+   probing, at most half full; an entry stays (see v_dec). */
 static GmStr **itab;
 static uint32_t icap, icount;
 
 static uint32_t ihash(uint32_t k) { return (k * 2654435761u) & (icap - 1); }
-
-static void intern_drop(const GmStr *g)
-{
-    uint32_t h = ihash((uint32_t)g->key);
-    while (itab[h] != g) h = (h + 1) & (icap - 1);
-    itab[h] = NULL;
-    icount--;
-    /* re-place the run after the hole, so lookups do not stop at it */
-    for (uint32_t j = (h + 1) & (icap - 1); itab[j]; j = (j + 1) & (icap - 1)) {
-        GmStr *e = itab[j];
-        itab[j] = NULL;
-        uint32_t q = ihash((uint32_t)e->key);
-        while (itab[q]) q = (q + 1) & (icap - 1);
-        itab[q] = e;
-    }
-}
 
 Value v_strconst(uint32_t k)
 {
@@ -96,7 +80,7 @@ Value v_strconst(uint32_t k)
     if (!s) return v_str("");
     const char *t = game_string(g, k);
     s->rc = 1;
-    s->len = (int)strlen(t);
+    s->len = game_string_len(g, k);
     s->key = (int)k;
     s->s = (char *)t;                            /* never written: strings are immutable */
     uint32_t q = ihash(k);
@@ -106,7 +90,12 @@ Value v_strconst(uint32_t k)
     return v_mks(s);
 }
 
-Value v_str(const char *s) { return v_strn(s, (int)strlen(s)); }
+Value v_str(const char *s)
+{
+    int n = 0;
+    while (s[n]) n++;               /* not strlen: on the console a call through the firmware */
+    return v_strn(s, n);
+}
 
 void v_inc(Value v)
 {
@@ -117,10 +106,12 @@ void v_inc(Value v)
 void v_dec(Value v)
 {
     if (vt(v) == V_STR) {
-        if (--vs(v)->rc == 0) {
-            if (vs(v)->key >= 0) intern_drop(vs(v));
-            free(vs(v));
-        }
+        /* a string constant stays interned at no reference: games make
+           the same ones every frame ('PRESSED', 'RIGHT'...), and on the
+           console each was a malloc, a hash insert and a strlen over the
+           external flash, then a free -- 5% of Maldita Castilla's level.
+           There are at most nstrings of them. */
+        if (--vs(v)->rc == 0 && vs(v)->key < 0) free(vs(v));
     } else if (vt(v) == V_ARR) {
         if (--va(v)->rc == 0) {
             for (int r = 0; r < va(v)->nrows; r++) {
@@ -389,7 +380,14 @@ typedef struct Env {
 static int cmp_vals(Value a, Value b, int *eq)
 {
     if (vt(a) == V_STR && vt(b) == V_STR) {
-        int c = strcmp(vs(a)->s, vs(b)->s);
+        /* the same string (a constant compared with itself, now that
+           constants stay interned) needs no look; else a byte loop here --
+           on the console strcmp is a call through the firmware's table, 2%
+           of Maldita Castilla's level for 'RIGHT' == 'RIGHT' and the like */
+        if (vs(a) == vs(b)) { *eq = 1; return 0; }
+        const unsigned char *p = (const unsigned char *)vs(a)->s, *q = (const unsigned char *)vs(b)->s;
+        while (*p && *p == *q) { p++; q++; }
+        int c = (int)*p - (int)*q;
         *eq = c == 0;
         return c;
     }
@@ -441,7 +439,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 #endif
 #define NEXT do {                                                    \
         if (pc >= n) goto done;                                      \
-        memcpy(&w, &ins[pc], 4);                                     \
+        w = ld32(&ins[pc]);                                          \
         COUNT_OP();                                                  \
         op = g->op14[w >> 24];                                       \
         if (op == 0) op = 0x10 + (int)((w >> 8) & 0xFF);             \
@@ -564,7 +562,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_41: {                              /* pop.v */
         int ref = game_ref(g, &ins[pc]);
-        uint32_t opw; memcpy(&opw, &ins[pc + 1], 4);
+        uint32_t opw = ld32(&ins[pc + 1]);
         int kind = (int)(opw >> 24);
         int it = LOW, index = 0;
         bool arr = false;
@@ -652,12 +650,12 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_c0: {                              /* push */
         switch (T1) {
-        case 0: { double d; memcpy(&d, &ins[pc + 1], 8); PUSH(v_real(d)); pc += 3; break; }
-        case 1: { float fl; memcpy(&fl, &ins[pc + 1], 4); PUSH(v_real(fl)); pc += 2; break; }
-        case 2: case 4: { int32_t v; memcpy(&v, &ins[pc + 1], 4); PUSH(v_real(v)); pc += 2; break; }
-        case 3: { int64_t v; memcpy(&v, &ins[pc + 1], 8); PUSH(v_real((double)v)); pc += 3; break; }
+        case 0: { double d; uint64_t u = ld64w(&ins[pc + 1]); memcpy(&d, &u, 8); PUSH(v_real(d)); pc += 3; break; }
+        case 1: { float fl; uint32_t u = ld32(&ins[pc + 1]); memcpy(&fl, &u, 4); PUSH(v_real(fl)); pc += 2; break; }
+        case 2: case 4: { int32_t v = (int32_t)ld32(&ins[pc + 1]); PUSH(v_real(v)); pc += 2; break; }
+        case 3: { int64_t v = (int64_t)ld64w(&ins[pc + 1]); PUSH(v_real((double)v)); pc += 3; break; }
         case 6: {
-            uint32_t si; memcpy(&si, &ins[pc + 1], 4);
+            uint32_t si = ld32(&ins[pc + 1]);
             PUSH(v_strconst(si));
             pc += 2;
             break;
@@ -665,7 +663,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         case 0xF: PUSH(v_real(LOW)); pc++; break;
         case 5: {
             int ref = game_ref(g, &ins[pc]);
-            uint32_t opw; memcpy(&opw, &ins[pc + 1], 4);
+            uint32_t opw = ld32(&ins[pc + 1]);
             int kind = (int)(opw >> 24);
             int it = LOW, index = 0;
             bool arr = false;

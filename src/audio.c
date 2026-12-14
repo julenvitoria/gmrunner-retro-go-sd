@@ -180,9 +180,11 @@ static bool voice_next(Voice *v, int out_rate, int *l, int *r)
         }
         const int16_t *p = v->pcm + i * v->channels;
         int16_t s0, s1;
-        memcpy(&s0, p, 2);
+        /* not memcpy: a call on the console (see gm.h's rd32), every sample */
+        const uint8_t *pb = (const uint8_t *)p;
+        s0 = (int16_t)(pb[0] | pb[1] << 8);
         s1 = s0;
-        if (v->channels > 1) memcpy(&s1, p + 1, 2);
+        if (v->channels > 1) s1 = (int16_t)(pb[2] | pb[3] << 8);
         *l = s0; *r = s1;
         v->pos += step;
         return true;
@@ -205,18 +207,21 @@ static bool voice_next(Voice *v, int out_rate, int *l, int *r)
         return true;
     }
     if (v->vb) {
+        /* a mono stream decoded as mono: stb_vorbis would spread it to two
+           channels only for the mix to sum them again */
+        int ch = v->channels == 1 ? 1 : 2;
         while (v->buf_pos >= v->buf_n) {
-            v->buf_n = stb_vorbis_get_samples_short_interleaved(v->vb, 2, v->buf, CHUNK * 2);
+            v->buf_n = stb_vorbis_get_samples_short_interleaved(v->vb, ch, v->buf, CHUNK * 2);
             v->buf_pos = 0;
             if (v->buf_n == 0) {
                 if (!v->loop) return false;
                 stb_vorbis_seek_start(v->vb);
-                v->buf_n = stb_vorbis_get_samples_short_interleaved(v->vb, 2, v->buf, CHUNK * 2);
+                v->buf_n = stb_vorbis_get_samples_short_interleaved(v->vb, ch, v->buf, CHUNK * 2);
                 if (v->buf_n == 0) return false;
             }
         }
-        *l = v->buf[v->buf_pos * 2];
-        *r = v->buf[v->buf_pos * 2 + 1];
+        *l = v->buf[v->buf_pos * ch];
+        *r = v->buf[v->buf_pos * ch + ch - 1];
         v->frac += step;
         while (v->frac >= 1) { v->frac -= 1; v->buf_pos++; }
         return true;

@@ -123,6 +123,17 @@ void dyn_free(int k)
     R->dyn[k].used = false;
 }
 
+/* n 32-bit words of vv from q on, two a 64-bit store where q allows (the
+   console's SRAM bus is 64 bits: half the stores of a fill) */
+static inline void fill_words(uint32_t *q, uint32_t vv, int n)
+{
+    if (n > 0 && ((uintptr_t)q & 4)) { *q++ = vv; n--; }
+    uint64_t v2 = vv | (uint64_t)vv << 32;
+    uint64_t *p = (uint64_t *)(void *)q;
+    for (int k = 0; k < n >> 1; k++) p[k] = v2;
+    if (n & 1) q[n - 1] = vv;
+}
+
 void draw_clear(uint32_t bgr)
 {
     if (skipping()) return;
@@ -133,7 +144,8 @@ void draw_clear(uint32_t bgr)
             uint16_t *d = &R->tgt16[y * R->fb16_stride];
             int x = 0, w = R->tgt_w;
             if (((uintptr_t)d & 2) && w > 0) d[x++] = c;     /* to a word boundary */
-            for (; x + 1 < w; x += 2) { uint32_t *q = (uint32_t *)(void *)&d[x]; *q = cc; }
+            fill_words((uint32_t *)(void *)&d[x], cc, (w - x) >> 1);
+            x += (w - x) & ~1;
             if (x < w) d[x] = c;
         }
         return;
@@ -236,7 +248,7 @@ static void img8_open(const uint8_t *p, Img8 *m)
 static void img8_row(const Img8 *m, int y, uint8_t *idx)
 {
     uint32_t o;
-    memcpy(&o, m->rowofs + 4 * y, 4);
+    o = rd32(m->rowofs + 4 * y);
     const uint8_t *r = m->rows + o;
     int x = 0;
     while (x < m->w) {
@@ -429,8 +441,9 @@ static uint16_t dpal16[256];
 /* count the pixels drawn for --stats (main.c): off, the translucent loops
    skip the per-pixel test that counting needs */
 bool draw_count_pixels;
-static uint32_t dmix[256];
-static uint8_t dinv[256];
+/* entry k: dmi[2k] the mix, dmi[2k + 1] the inverse alpha (one 64-bit
+   load for both on the console) */
+static uint32_t dmi[2 * 256];
 /* every entry but 0 fully opaque: an image's literal and repeat tokens never
    hold index 0 (tools/pack.py and rle_row send it as a skip), so each of
    their pixels is a plain store */
@@ -460,15 +473,15 @@ static void draw_palette(const Img8 *m, double alpha)
         dpal[k] = (c & 0xFFFFFF) | (uint32_t)a << 24;
         dpal16[k] = to565(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
         int a5 = (a + 4) >> 3;
-        dmix[k] = spread565(dpal16[k]) * (uint32_t)a5;
-        dinv[k] = (uint8_t)(32 - a5);
+        dmi[2 * k] = spread565(dpal16[k]) * (uint32_t)a5;
+        dmi[2 * k + 1] = (uint32_t)(32 - a5);
         if (k && a != 255) dopaque = false;
     }
     dpal[0] &= 0xFFFFFF;                         /* index 0 is always transparent */
-    dmix[0] = 0;
-    dinv[0] = 32;
+    dmi[0] = 0;
+    dmi[1] = 32;
     /* the rounding folded in: put565's blend is then one multiply-add */
-    for (int k = 0; k < n; k++) dmix[k] += MIX_HALF;
+    for (int k = 0; k < n; k++) dmi[2 * k] += MIX_HALF;
 }
 
 /* n copies of v from d on, two pixels a 32-bit store */
@@ -476,9 +489,7 @@ static inline void fill16(uint16_t *d, uint16_t v, int n)
 {
     if (n < 8) { for (int k = 0; k < n; k++) d[k] = v; return; }
     if ((uintptr_t)d & 2) { *d++ = v; n--; }
-    uint32_t vv = v | (uint32_t)v << 16;
-    uint32_t *q = (uint32_t *)(void *)d;
-    for (int k = 0; k < n >> 1; k++) q[k] = vv;
+    fill_words((uint32_t *)(void *)d, v | (uint32_t)v << 16, n >> 1);
     if (n & 1) d[n - 1] = v;
 }
 
@@ -490,8 +501,48 @@ static inline void fill16(uint16_t *d, uint16_t v, int n)
    results of the branching version, pixel for pixel. */
 static inline void put565(uint16_t *d, int idx)
 {
-    uint32_t x = (spread565(*d) * dinv[idx] + dmix[idx]) >> 5 & SPREAD;
+    uint32_t x = (spread565(*d) * dmi[2 * idx + 1] + dmi[2 * idx]) >> 5 & SPREAD;
     *d = (uint16_t)(x | x >> 16);
+}
+
+/* The translucent loops on their own, with their tables in registers: in
+   draw_part_rot GCC ran out of them and reloaded a table address (or spilled
+   the mix to the stack) every pixel -- 18 instructions a pixel on the
+   console where these take 12-14. An entry the blend would store as it is
+   (inverse alpha 0) is stored, or filled, without it: the same pixels. */
+static __attribute__((noinline)) void blend_lit(uint16_t *restrict d, int step,
+                                                const uint8_t *restrict lit, int n)
+{
+    const uint32_t *restrict t = dmi;
+    const uint16_t *restrict p16 = dpal16;
+    for (int k = 0; k < n; k++, d += step) {
+        unsigned i = lit[k];
+        uint32_t inv = t[2 * i + 1];
+        if (!inv) { *d = p16[i]; continue; }
+        uint32_t x = (spread565(*d) * inv + t[2 * i]) >> 5 & SPREAD;
+        *d = (uint16_t)(x | x >> 16);
+    }
+}
+
+static __attribute__((noinline)) void blend_rep(uint16_t *restrict d, int step, int n,
+                                                uint32_t inv, uint32_t mix)
+{
+    for (int k = 0; k < n; k++, d += step) {
+        uint32_t x = (spread565(*d) * inv + mix) >> 5 & SPREAD;
+        *d = (uint16_t)(x | x >> 16);
+    }
+}
+
+/* a scaled row: destination pixel k shows the row's column colmap[k] */
+static __attribute__((noinline)) void blend_cols(uint16_t *restrict d, const uint8_t *restrict idx,
+                                                 const int16_t *restrict colmap, int n)
+{
+    const uint32_t *restrict t = dmi;
+    for (int k = 0; k < n; k++) {
+        const uint32_t *e = &t[2 * idx[colmap[k]]];
+        uint32_t x = (spread565(d[k]) * e[1] + e[0]) >> 5 & SPREAD;
+        d[k] = (uint16_t)(x | x >> 16);
+    }
 }
 
 static inline void put32(uint32_t *d, int idx)
@@ -533,7 +584,7 @@ static inline __attribute__((always_inline)) void put_run(
             int idx = lit ? lit[k] : rep;
             if (!idx) continue;
             uint32_t c;
-            memcpy(&c, pal + 4 * idx, 4);
+            c = rd32(pal + 4 * idx);
             plot(X, Y, c, tint, alpha);
         }
         return;
@@ -560,16 +611,13 @@ static inline __attribute__((always_inline)) void put_run(
            its pixel as it was. A repeat's palette entry is looked up once. */
         uint16_t *row = &R->tgt16[Y * R->fb16_stride];
         if (lit) {
-            for (int k = 0; k < n; k++, X += step) put565(&row[X], lit[k]);
+            blend_lit(&row[X], step, lit, n);
             if (draw_count_pixels)
                 for (int k = 0; k < n; k++) cnt += (dpal[lit[k]] >> 24) != 0;
         } else if (dpal[rep] >> 24) {
-            uint32_t inv = dinv[rep], mix = dmix[rep];
-            uint16_t *d = &row[X];
-            for (int k = 0; k < n; k++, d += step) {
-                uint32_t x = (spread565(*d) * inv + mix) >> 5 & SPREAD;
-                *d = (uint16_t)(x | x >> 16);
-            }
+            uint32_t inv = dmi[2 * rep + 1];
+            if (!inv) fill16(step > 0 ? &row[X] : &row[X - n + 1], dpal16[rep], n);
+            else blend_rep(&row[X], step, n, inv, dmi[2 * rep]);
             cnt = n;
         }
     } else {
@@ -604,7 +652,7 @@ static inline __attribute__((always_inline)) void fast_rows(
         if (b > cb) b = cb;
         if (a >= b) continue;
         uint32_t o;
-        memcpy(&o, m->rowofs + 4 * ty, 4);
+        o = rd32(m->rowofs + 4 * ty);
         const uint8_t *r = m->rows + o;
         int x = 0;
         if (mode != PUT_PLOT && dopaque && a == 0 && b == m->w) {
@@ -721,7 +769,7 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
                     if (idx) row[k] = dpal16[idx];
                 }
             } else {
-                for (int k = 0; k < n; k++) put565(&row[k], s->idx[colmap[k]]);
+                blend_cols(row, s->idx, colmap, n);
             }
             if (draw_count_pixels)
                 for (int k = 0; k < n; k++) R->st_pixels += (dpal[s->idx[colmap[k]]] >> 24) != 0;
