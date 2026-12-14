@@ -200,8 +200,19 @@ typedef struct Inst {
     double path_pos, path_speed, path_scale, path_orient;
     int path_end;
     double path_x0, path_y0;
-    Value *vars;                     /* one slot per VARI entry */
+    /* the instance's own variables, as a small map: an object uses 2.2 of
+       Maldita Castilla's 239 variable names on average (13 at most), so a
+       slot per name was 3.8 KB an instance for ~40 B of data */
+    struct VarSlot *vs;
+    uint16_t nvs, cap;
 } Inst;
+
+typedef struct VarSlot {
+    uint16_t var;
+    Value v;
+} VarSlot;
+
+Value *inst_var(Inst *i, int var, bool create);   /* NULL if absent */
 
 /* ------------------------------------------------------------ runtime */
 

@@ -95,7 +95,6 @@ static Inst *inst_new(int obj, double x, double y, int id)
 {
     Game *g = R->g;
     Inst *i = calloc(1, sizeof(Inst));
-    i->vars = calloc(g->nvars, sizeof(Value));
     i->id = id > 0 ? id : R->next_id++;
     if (i->id >= R->next_id) R->next_id = i->id + 1;
     i->obj = obj;
@@ -134,10 +133,24 @@ Inst *inst_create(int obj, double x, double y, bool run_create)
     return i;
 }
 
+Value *inst_var(Inst *i, int var, bool create)
+{
+    for (int k = 0; k < i->nvs; k++)
+        if (i->vs[k].var == var) return &i->vs[k].v;
+    if (!create) return NULL;
+    if (i->nvs == i->cap) {
+        i->cap = i->cap ? (uint16_t)(i->cap * 2) : 4;
+        i->vs = realloc(i->vs, i->cap * sizeof(VarSlot));
+    }
+    i->vs[i->nvs].var = (uint16_t)var;
+    i->vs[i->nvs].v = v_real(0);
+    return &i->vs[i->nvs++].v;
+}
+
 static void inst_free(Inst *i)
 {
-    for (int k = 0; k < R->g->nvars; k++) v_dec(i->vars[k]);
-    free(i->vars);
+    for (int k = 0; k < i->nvs; k++) v_dec(i->vs[k].v);
+    free(i->vs);
     free(i);
 }
 

@@ -200,7 +200,8 @@ static Value get_var(Frame *f, int var, int it, bool arr, int index)
         if (h) return v;
     }
     if (!i) return v_real(0);
-    Value *v = &i->vars[var];
+    Value *v = inst_var(i, var, false);
+    if (!v) return v_real(0);
     if (arr) { v = arr_slot(v, index, false); if (!v) return v_real(0); }
     v_inc(*v);
     return *v;
@@ -224,7 +225,7 @@ static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
         if (it == -5) { slot = &R->globals[var]; }
         else {
             if (!i) { v_dec(val); return; }
-            slot = &i->vars[var];
+            slot = inst_var(i, var, true);
         }
     }
     if (arr) {
