@@ -353,6 +353,7 @@ static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
         else {
             if (!i) { v_dec(val); return; }
             slot = inst_var(i, var, true);
+            if (!slot) { v_dec(val); return; }   /* out of memory */
         }
     }
     if (arr) {

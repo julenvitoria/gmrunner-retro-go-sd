@@ -175,18 +175,29 @@ Inst *inst_create(int obj, double x, double y, bool run_create)
     return i;
 }
 
+static inline uint16_t *var_keys(const Inst *i) { return (uint16_t *)(void *)(i->vs + i->cap); }
+
 Value *inst_var(Inst *i, int var, bool create)
 {
+    const uint16_t *key = var_keys(i);
     for (int k = 0; k < i->nvs; k++)
-        if (i->vs[k].var == var) return &i->vs[k].v;
+        if (key[k] == var) return &i->vs[k];
     if (!create) return NULL;
     if (i->nvs == i->cap) {
-        i->cap = i->cap ? (uint16_t)(i->cap * 2) : 4;
-        i->vs = realloc(i->vs, i->cap * sizeof(VarSlot));
+        int cap = i->cap + 4;
+        Value *nb = malloc((sizeof(Value) + sizeof(uint16_t)) * (size_t)cap);
+        if (!nb) return NULL;
+        if (i->nvs) {
+            memcpy(nb, i->vs, sizeof(Value) * i->nvs);
+            memcpy(nb + cap, key, sizeof(uint16_t) * i->nvs);
+        }
+        free(i->vs);
+        i->vs = nb;
+        i->cap = (uint16_t)cap;
     }
-    i->vs[i->nvs].var = (uint16_t)var;
-    i->vs[i->nvs].v = v_real(0);
-    return &i->vs[i->nvs++].v;
+    var_keys(i)[i->nvs] = (uint16_t)var;
+    i->vs[i->nvs] = v_real(0);
+    return &i->vs[i->nvs++];
 }
 
 const InstMove inst_mv0 = { .gravity_dir = 270 };
@@ -214,7 +225,7 @@ static void inst_free(Inst *i)
 {
     free(i->ext);
     free(i->mv);
-    for (int k = 0; k < i->nvs; k++) v_dec(i->vs[k].v);
+    for (int k = 0; k < i->nvs; k++) v_dec(i->vs[k]);
     free(i->vs);
     free(i);
 }
