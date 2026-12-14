@@ -9,6 +9,9 @@
  * --wav writes everything the mixer produced, 44.1 kHz stereo 16-bit.
  * --stats prints, per room, the mean and worst per-frame work: bytecode
  * instructions, engine calls, instances alive, pixels blended.
+ * --draw-every N draws only every Nth frame to the framebuffer, as the
+ * console's frame skip does (Draw events still run): the frames written are
+ * those, and the game's state must be what it is drawing every frame.
  *
  * KEY is left/right/up/down/enter/esc/space, a letter, or a decimal vk code.
  * A press holds the key for LEN frames (default 6).
@@ -42,7 +45,7 @@ int main(int argc, char **argv)
     const char *path = NULL, *out = "gmrunner-out", *start_room = NULL;
     const char *watch = NULL, *wav = NULL, *save = NULL;
     int stats = 0;
-    long frames = 600, every = 60;
+    long frames = 600, every = 60, draw_every = 1;
     int verbose = 0;
     Press press[256];
     int npress = 0;
@@ -65,7 +68,8 @@ int main(int argc, char **argv)
             npress++;
         } else if (!strcmp(argv[i], "-v")) verbose = 1;
         else if (!strcmp(argv[i], "--rgb565")) draw_rgb565 = 1;
-        else if (!strcmp(argv[i], "--stats")) stats = 1;
+        else if (!strcmp(argv[i], "--stats")) stats = 1, draw_count_pixels = true;
+        else if (!strcmp(argv[i], "--draw-every") && i + 1 < argc) draw_every = atol(argv[++i]);
         else if (argv[i][0] != '-' && !path) path = argv[i];
         else { fprintf(stderr, "unknown argument %s\n", argv[i]); return 2; }
     }
@@ -123,6 +127,7 @@ int main(int argc, char **argv)
             }
         int room_before = R->room;
         R->st_ops = R->st_pixels = R->st_calls = 0;
+        draw_skip = draw_every > 1 && (f + 1) % draw_every != 0;   /* the console's frame skip */
         runtime_frame();
         if (stats) {
             if (sroom != room_before && sroom >= 0 && sn > 0)

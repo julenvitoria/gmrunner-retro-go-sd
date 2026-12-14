@@ -46,6 +46,13 @@ volatile uint32_t gmr_stage, gmr_frames, gmr_heap_used, gmr_heap_peak;
 /* and the sound: the menu volume, muted, the half-buffer, the loudest
    sample of the last mix and of what was written */
 volatile uint32_t gmr_snd_vol, gmr_snd_muted, gmr_snd_len, gmr_snd_mixpeak, gmr_snd_outpeak;
+/* and the work: DWT cycles of a game frame (runtime_frame and the sound mix,
+   not the waits), the mean and the most over the last 64 frames. On the
+   console these are real cycles (280 MHz: 4.67 M a frame at 60 fps); under
+   gwemu with -icount 0 they count executed instructions (DWT at 280 MHz,
+   1 ns an instruction: 0.28 a one) */
+volatile uint32_t gmr_cyc_mean, gmr_cyc_max, gmr_cyc_room;
+volatile uint32_t gmr_skipped;              /* frames run without drawing */
 enum { ST_ENTRY = 1, ST_HEAP, ST_CACHED, ST_LOADED, ST_RUNNING, ST_FAILED = 0xDEAD };
 
 static Game game;
@@ -291,6 +298,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
 
     odroid_dialog_choice_t options[] = { ODROID_DIALOG_CHOICE_LAST };
     gmr_stage = ST_RUNNING;
+    common_emu_enable_dwt_cycles();
     for (;;) {
         wdog_refresh();
         bool draw = common_emu_frame_loop();
@@ -299,7 +307,13 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         common_emu_input_loop(&joy, options, &repaint);
         input_read(&joy);
 
+        /* a frame the firmware's pacer will not show (behind time): the game
+           runs it, Draw events and all, but no pixel is written -- drawing
+           is most of a frame's cost (Maldita Castilla: 80%) */
         target_back_buffer();
+        draw_skip = !draw;
+        gmr_skipped += !draw;
+        uint32_t c0 = common_emu_get_dwt_cycles();
         runtime_frame();
         if (R->quit) odroid_system_switch_app(0);
         gmr_frames++;
@@ -317,6 +331,18 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
             audio_restart();
         }
         audio_submit();
+        {
+            static uint32_t sum, top, k;
+            uint32_t c = common_emu_get_dwt_cycles() - c0;
+            sum += c;
+            if (c > top) top = c;
+            if (++k == 64) {
+                gmr_cyc_mean = sum / 64;
+                gmr_cyc_max = top;
+                gmr_cyc_room = (uint32_t)R->room;
+                sum = top = k = 0;
+            }
+        }
         common_emu_sound_sync(false);
     }
 }

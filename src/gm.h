@@ -569,6 +569,8 @@ void  draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, do
                     uint32_t blend, double alpha);
 int   dyn_new(int w, int h, bool surface);   /* index, -1 if out of memory */
 void  draw_target_fb(void);                  /* draw into the framebuffer again */
+extern bool draw_skip;                       /* this frame not shown: no pixels to the framebuffer */
+extern bool draw_count_pixels;               /* R->st_pixels counts translucent pixels too */
 extern int draw_rgb565;                      /* set before runtime_init */
 /* the console's LCD buffer: drawing goes straight there (before runtime_init) */
 void  draw_set_fb16(uint16_t *px, int stride);

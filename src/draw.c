@@ -30,6 +30,13 @@ int draw_rgb565;
 static uint16_t *ext_fb16;
 static int ext_stride;
 
+/* A frame the platform will not show (the console's frame skip): the
+   game's Draw events still run -- games keep state there -- but nothing is
+   written to the framebuffer. Drawing into a surface goes on as ever: it
+   may be read later. */
+bool draw_skip;
+static inline bool skipping(void) { return draw_skip && R->tgt_surface < 0; }
+
 /* Draw into px from now on (the console: the LCD's back buffer, a different
    one every frame); before runtime_init, draw_init takes it instead of
    allocating one. */
@@ -118,6 +125,7 @@ void dyn_free(int k)
 
 void draw_clear(uint32_t bgr)
 {
+    if (skipping()) return;
     if (R->tgt16) {
         uint16_t c = to565(bgr & 0xFF, (bgr >> 8) & 0xFF, (bgr >> 16) & 0xFF);
         uint32_t cc = c | (uint32_t)c << 16;
@@ -162,7 +170,7 @@ static inline void blend16(uint16_t *d, int r, int g, int b, int a, int mode)
 
 static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
 {
-    if ((unsigned)x >= (unsigned)R->tgt_w || (unsigned)y >= (unsigned)R->tgt_h) return;
+    if ((unsigned)x >= (unsigned)R->tgt_w || (unsigned)y >= (unsigned)R->tgt_h || skipping()) return;
     int a = (int)(((src >> 24) & 0xFF) * alpha);
     if (a <= 0) return;
     if (a > 255) a = 255;
@@ -274,7 +282,7 @@ uint32_t *draw_load_image(const char *path, int *w, int *h)
 typedef struct {
     const Tpag *t;
     const uint32_t *pg; int pw;      /* RGBA: a texture page or a dynamic page */
-    bool img8; Img8 m; int row; uint8_t idx[4096];
+    bool img8; Img8 m; int row; uint8_t idx[4096 + 1];   /* + a transparent 0 past the row */
 } Src;
 
 static bool src_open(Src *s, const Tpag *t)
@@ -292,7 +300,7 @@ static bool src_open(Src *s, const Tpag *t)
         int k = t->page & 0x3FFF;
         if (k >= R->nximg) return false;
         img8_open(R->ximg[k], &s->m);
-        if (s->m.w > (int)sizeof s->idx) return false;
+        if (s->m.w > (int)sizeof s->idx - 1) return false;
         s->img8 = true;
         s->row = -1;
         return true;
@@ -302,7 +310,7 @@ static bool src_open(Src *s, const Tpag *t)
         const uint8_t *im = k < R->g->ntpag ? game_tpag_img(R->g, k) : NULL;
         if (!im) return false;
         img8_open(im, &s->m);
-        if (s->m.w > (int)sizeof s->idx) return false;
+        if (s->m.w > (int)sizeof s->idx - 1) return false;
         s->img8 = true;
         s->row = -1;
         return true;
@@ -418,6 +426,9 @@ int draw_ximg_frames(const uint8_t *img, int n, bool removeback, int *fw_out, in
    arithmetic. */
 static uint32_t dpal[256];
 static uint16_t dpal16[256];
+/* count the pixels drawn for --stats (main.c): off, the translucent loops
+   skip the per-pixel test that counting needs */
+bool draw_count_pixels;
 static uint32_t dmix[256];
 static uint8_t dinv[256];
 /* every entry but 0 fully opaque: an image's literal and repeat tokens never
@@ -452,6 +463,10 @@ static void draw_palette(const Img8 *m, double alpha)
         if (k && a != 255) dopaque = false;
     }
     dpal[0] &= 0xFFFFFF;                         /* index 0 is always transparent */
+    dmix[0] = 0;
+    dinv[0] = 32;
+    /* the rounding folded in: put565's blend is then one multiply-add */
+    for (int k = 0; k < n; k++) dmix[k] += MIX_HALF;
 }
 
 /* n copies of v from d on, two pixels a 32-bit store */
@@ -465,11 +480,15 @@ static inline void fill16(uint16_t *d, uint16_t v, int n)
     if (n & 1) d[n - 1] = v;
 }
 
-/* palette entry idx stored at d: the RGB565 target, the RGBA one */
+/* palette entry idx stored at d on the RGB565 target, with no branch: the
+   blend is exact at both ends -- an entry with alpha 252 or more has
+   dinv 0 and dmix its own colour times 32 (+ the rounding, which >> 5
+   drops), so it is stored as it is, the RGB565 an opaque one has; one under
+   4 has dinv 32 and dmix 0 (+ rounding), so d stays what it was -- the
+   results of the branching version, pixel for pixel. */
 static inline void put565(uint16_t *d, int idx)
 {
-    if ((dpal[idx] >> 24) == 255) { *d = dpal16[idx]; return; }
-    uint32_t x = (spread565(*d) * dinv[idx] + dmix[idx] + MIX_HALF) >> 5 & SPREAD;
+    uint32_t x = (spread565(*d) * dinv[idx] + dmix[idx]) >> 5 & SPREAD;
     *d = (uint16_t)(x | x >> 16);
 }
 
@@ -535,12 +554,21 @@ static inline __attribute__((always_inline)) void put_run(
         }
         cnt = n;
     } else if (mode == PUT_565) {
+        /* every pixel through put565, with no test: a transparent one leaves
+           its pixel as it was. A repeat's palette entry is looked up once. */
         uint16_t *row = &R->tgt16[Y * R->fb16_stride];
-        for (int k = 0; k < n; k++, X += step) {
-            int idx = lit ? lit[k] : rep;
-            if (!(dpal[idx] >> 24)) continue;
-            cnt++;
-            put565(&row[X], idx);
+        if (lit) {
+            for (int k = 0; k < n; k++, X += step) put565(&row[X], lit[k]);
+            if (draw_count_pixels)
+                for (int k = 0; k < n; k++) cnt += (dpal[lit[k]] >> 24) != 0;
+        } else if (dpal[rep] >> 24) {
+            uint32_t inv = dinv[rep], mix = dmix[rep];
+            uint16_t *d = &row[X];
+            for (int k = 0; k < n; k++, d += step) {
+                uint32_t x = (spread565(*d) * inv + mix) >> 5 & SPREAD;
+                *d = (uint16_t)(x | x >> 16);
+            }
+            cnt = n;
         }
     } else {
         uint32_t *row = &R->tgt[Y * R->tgt_w];
@@ -670,7 +698,7 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
             tx = sx + (int)u - t->tx;
             if (tx < 0 || tx >= iw) tx = -1;
         }
-        colmap[X - dx0] = (int16_t)tx;
+        colmap[X - dx0] = (int16_t)(tx < 0 ? s->m.w : tx);    /* past the row: index 0 */
         any |= tx >= 0;
     }
     if (!any) return true;
@@ -681,15 +709,26 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
         int ty = sy + (int)v - t->ty;
         if (ty < 0 || ty >= ih) continue;
         if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
+        s->idx[s->m.w] = 0;
+        int n = dx1 - dx0;
+        if (mode == PUT_565) {                   /* straight from the row, through colmap */
+            uint16_t *row = &R->tgt16[Y * R->fb16_stride + dx0];
+            if (dopaque) {
+                for (int k = 0; k < n; k++) {
+                    int idx = s->idx[colmap[k]];
+                    if (idx) row[k] = dpal16[idx];
+                }
+            } else {
+                for (int k = 0; k < n; k++) put565(&row[k], s->idx[colmap[k]]);
+            }
+            if (draw_count_pixels)
+                for (int k = 0; k < n; k++) R->st_pixels += (dpal[s->idx[colmap[k]]] >> 24) != 0;
+            continue;
+        }
         /* the row through colmap into a run: idx 0 where no column */
         static uint8_t run[1024];
-        int n = dx1 - dx0;
-        for (int k = 0; k < n; k++) {
-            int tx = colmap[k];
-            run[k] = tx < 0 ? 0 : s->idx[tx];
-        }
-        if (mode == PUT_565) put_run(PUT_565, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
-        else if (mode == PUT_32) put_run(PUT_32, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
+        for (int k = 0; k < n; k++) run[k] = s->idx[colmap[k]];
+        if (mode == PUT_32) put_run(PUT_32, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
         else put_run(PUT_PLOT, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
     }
     return true;
@@ -703,7 +742,7 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
                    double x, double y, double xs, double ys, double angle,
                    uint32_t blend, double alpha)
 {
-    if (!t || xs == 0 || ys == 0 || sw <= 0 || sh <= 0) return;
+    if (!t || xs == 0 || ys == 0 || sw <= 0 || sh <= 0 || skipping()) return;
     double a = angle == 0 ? 0 : fmod(angle, 360) * M_PI / 180;   /* fmod is a call */
     double ca = a ? cos(a) : 1, sa = a ? sin(a) : 0;
     double X0 = x + draw_ox, Y0 = y + draw_oy;
@@ -794,6 +833,7 @@ void draw_background(int bg, double x, double y, bool htile, bool vtile, double 
    plain fill, anything else goes through plot() */
 void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double alpha)
 {
+    if (skipping()) return;
     int xa = (int)(x1 + draw_ox), xb = (int)(x2 + draw_ox);
     int ya = (int)(y1 + draw_oy), yb = (int)(y2 + draw_oy);
     if (xa < 0) xa = 0;
@@ -855,7 +895,7 @@ void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double al
    pixel along the circumference */
 void draw_circle(double x, double y, double r, bool outline, uint32_t c, double alpha)
 {
-    if (r <= 0) return;
+    if (r <= 0 || skipping()) return;
     if (!outline) {
         for (double dy = -r; dy <= r; dy++) {
             double h = sqrt(r * r - dy * dy);
