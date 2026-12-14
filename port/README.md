@@ -66,7 +66,12 @@ intro and the title draw, GAME passes the intro, the player walks to the
 START door and into the first level -- the same level as on the PC (741
 instances), HUD and all -- runs, jumps and whips, at the game's 30 frames a
 second in gwemu. Heap: 279 KB on the title, 437 KB in the level, 450 KB at
-most, of 552; no allocation refused (`gmr_heap_fails`).
+most, of 552; no allocation refused (`gmr_heap_fails`). Sound: gwemu's
+recording of the SAI (`probe.py --audio-wav`) is silent through the intro,
+as on the PC, and carries the music from the title on, at the level the
+menu volume (31 of 255 by default) gives the PC's mix (`gmr_snd_*` watch
+the mix and what was written). Super Crate Box (240x160, centred) boots to
+its name prompt, and A types a `z` into it.
 
 Two things the console's C library does differently: it has no floating
 point in printf (numbers are written by `src/fmt.c`, on both builds, checked

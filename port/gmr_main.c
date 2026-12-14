@@ -43,6 +43,9 @@
 
 /* Read by a probe (probe.py --watch): how far start-up got, frames run */
 volatile uint32_t gmr_stage, gmr_frames, gmr_heap_used, gmr_heap_peak;
+/* and the sound: the menu volume, muted, the half-buffer, the loudest
+   sample of the last mix and of what was written */
+volatile uint32_t gmr_snd_vol, gmr_snd_muted, gmr_snd_len, gmr_snd_mixpeak, gmr_snd_outpeak;
 enum { ST_ENTRY = 1, ST_HEAP, ST_CACHED, ST_LOADED, ST_RUNNING, ST_FAILED = 0xDEAD };
 
 static Game game;
@@ -129,16 +132,25 @@ static void audio_submit(void)
     if (n > AUDIO_BUFFER_LENGTH) n = AUDIO_BUFFER_LENGTH;
     audio_mix(mix, n, SAMPLE_RATE);          /* always: voices advance with the game */
     int16_t *out = audio_get_active_buffer();
+    gmr_snd_len = (uint32_t)n;
     if (!out) return;
-    if (common_emu_sound_loop_is_muted()) {
+    gmr_snd_muted = common_emu_sound_loop_is_muted();
+    if (gmr_snd_muted) {
         memset(out, 0, (size_t)n * sizeof(int16_t));
         return;
     }
     int vol = common_emu_sound_get_volume();  /* 0..255 */
+    gmr_snd_vol = (uint32_t)vol;
+    int mp = 0, op = 0;
     for (int k = 0; k < n; k++) {
         int s = (mix[2 * k] + mix[2 * k + 1]) * vol >> 9;
         out[k] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
+        int m = mix[2 * k] < 0 ? -mix[2 * k] : mix[2 * k];
+        if (m > mp) mp = m;
+        if ((out[k] < 0 ? -out[k] : out[k]) > op) op = out[k] < 0 ? -out[k] : out[k];
     }
+    if (mp) gmr_snd_mixpeak = (uint32_t)mp;
+    if (op) gmr_snd_outpeak = (uint32_t)op;
 }
 
 /* ------------------------------------------------------- firmware callbacks */
