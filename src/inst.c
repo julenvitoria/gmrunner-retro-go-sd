@@ -70,10 +70,11 @@ static int find_event(int obj, int type, int sub, int *owner)
     Game *g = R->g;
     for (int depth = 0; obj >= 0 && obj < g->nobjects && depth < 64; depth++) {
         Object *o = &g->objects[obj];
-        for (int k = 0; k < o->nev[type]; k++)
-            if (o->ev[type][k].sub == sub) {
+        const Event *ev = obj_ev(o, type);
+        for (int k = 0, n = obj_nev(o, type); k < n; k++)
+            if (ev[k].sub == sub) {
                 if (owner) *owner = obj;
-                return o->ev[type][k].code;
+                return ev[k].code;
             }
         obj = o->parent;
     }
@@ -722,8 +723,9 @@ static void collisions(Inst *a)
     int obj = a->obj;
     for (int depth = 0; obj >= 0 && depth < 64; depth++) {
         Object *ob = &R->g->objects[obj];
-        for (int k = 0; k < ob->nev[EV_COLLISION]; k++) {
-            int target = ob->ev[EV_COLLISION][k].sub;
+        const Event *cev = obj_ev(ob, EV_COLLISION);
+        for (int k = 0, nk = obj_nev(ob, EV_COLLISION); k < nk; k++) {
+            int target = cev[k].sub;
             /* only the nearest definition of this target runs */
             int owner = -1;
             find_event(a->obj, EV_COLLISION, target, &owner);
@@ -740,7 +742,7 @@ static void collisions(Inst *a)
                     inst_moved(a);
                 }
                 run_event_code(a, b, owner, EV_COLLISION, target,
-                               ob->ev[EV_COLLISION][k].code);
+                               cev[k].code);
             }
         }
         obj = ob->parent;

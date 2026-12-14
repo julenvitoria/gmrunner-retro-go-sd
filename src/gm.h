@@ -104,12 +104,18 @@ typedef struct Event {
     int code;                        /* index into codes, -1 none */
 } Event;
 
+/* 56 bytes on ARM (was 128): every object's events sit in one block,
+   g->events; an object's events of type t are evs[evo[t] .. evo[t + 1]) */
 typedef struct Object {
     const char *name;
-    int sprite, visible, solid, depth, persistent, parent, mask;
-    int nev[EV_NTYPES];
-    Event *ev[EV_NTYPES];
+    int sprite, depth, parent, mask;
+    bool visible, solid, persistent;
+    uint16_t evo[EV_NTYPES + 1];
+    const Event *evs;
 } Object;
+
+static inline int obj_nev(const Object *o, int t) { return o->evo[t + 1] - o->evo[t]; }
+static inline const Event *obj_ev(const Object *o, int t) { return o->evs + o->evo[t]; }
 
 typedef struct RoomBg {
     int enabled, foreground, bg, x, y, htiled, vtiled, hspeed, vspeed, stretch;
@@ -179,6 +185,7 @@ typedef struct Game {
     int nsprites; Sprite *sprites;
     int nbgs; Background *bgs;
     int nobjects; Object *objects;
+    Event *events;                   /* every object's, in one block */
     int nrooms; Room *rooms;
     int npaths; Path *paths;
     int ncodes; Code *codes;

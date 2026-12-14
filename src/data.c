@@ -337,36 +337,52 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
     }
 
     g->nobjects = chunk_list("OBJT", &p);
-    g->objects = calloc(g->nobjects, sizeof(Object));
-    for (int i = 0; i < g->nobjects; i++) {
-        uint32_t ob; memcpy(&ob, &p[i], 4);
-        Object *o = &g->objects[i];
-        o->name = cstr(u32(ob));
-        o->sprite = i32(ob + 4); o->visible = (int)u32(ob + 8);
-        o->solid = (int)u32(ob + 12); o->depth = i32(ob + 16);
-        o->persistent = (int)u32(ob + 20); o->parent = i32(ob + 24);
-        o->mask = i32(ob + 28);
-        int vcount = i32(ob + 32 + 32);
-        size_t ev = ob + 32 + 48 + 8 * (vcount > 0 ? vcount : 0);
-        uint32_t *types;
-        int nt = plist(ev, &types);
-        for (int t = 0; t < nt && t < EV_NTYPES; t++) {
-            uint32_t tp; memcpy(&tp, &types[t], 4);
-            uint32_t *subs;
-            int ns = plist(tp, &subs);
-            o->nev[t] = ns;
-            o->ev[t] = calloc(ns ? ns : 1, sizeof(Event));
-            for (int s = 0; s < ns; s++) {
-                uint32_t sp; memcpy(&sp, &subs[s], 4);
-                o->ev[t][s].sub = (int)u32(sp);
-                o->ev[t][s].code = -1;
-                uint32_t *acts;
-                int na = plist(sp + 4, &acts);
-                if (na > 0) {
-                    uint32_t ap; memcpy(&ap, &acts[0], 4);
-                    o->ev[t][s].code = i32(ap + 32);
+    g->objects = calloc(g->nobjects > 0 ? (size_t)g->nobjects : 1, sizeof(Object));
+    /* two passes over the events: count them, then fill one block (one
+       allocation instead of one per object and type, 5,500 for Spelunky) */
+    size_t nevents = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) {
+            g->events = calloc(nevents ? nevents : 1, sizeof(Event));
+            nevents = 0;
+        }
+        for (int i = 0; i < g->nobjects; i++) {
+            uint32_t ob; memcpy(&ob, &p[i], 4);
+            Object *o = &g->objects[i];
+            int vcount = i32(ob + 32 + 32);
+            size_t ev = ob + 32 + 48 + 8 * (vcount > 0 ? vcount : 0);
+            uint32_t *types;
+            int nt = plist(ev, &types);
+            if (pass == 1) {
+                o->name = cstr(u32(ob));
+                o->sprite = i32(ob + 4); o->visible = u32(ob + 8) != 0;
+                o->solid = u32(ob + 12) != 0; o->depth = i32(ob + 16);
+                o->persistent = u32(ob + 20) != 0; o->parent = i32(ob + 24);
+                o->mask = i32(ob + 28);
+                o->evs = g->events + nevents;
+            }
+            size_t base = nevents;
+            for (int t = 0; t < EV_NTYPES; t++) {
+                if (pass == 1) o->evo[t] = (uint16_t)(nevents - base);
+                if (t >= nt) continue;
+                uint32_t tp; memcpy(&tp, &types[t], 4);
+                uint32_t *subs;
+                int ns = plist(tp, &subs);
+                for (int s = 0; s < ns; s++, nevents++) {
+                    if (pass == 0) continue;
+                    Event *e = &g->events[nevents];
+                    uint32_t sp; memcpy(&sp, &subs[s], 4);
+                    e->sub = (int)u32(sp);
+                    e->code = -1;
+                    uint32_t *acts;
+                    int na = plist(sp + 4, &acts);
+                    if (na > 0) {
+                        uint32_t ap; memcpy(&ap, &acts[0], 4);
+                        e->code = i32(ap + 32);
+                    }
                 }
             }
+            if (pass == 1) o->evo[EV_NTYPES] = (uint16_t)(nevents - base);
         }
     }
 
