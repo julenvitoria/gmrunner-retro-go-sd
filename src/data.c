@@ -593,3 +593,60 @@ const uint8_t *game_incl(const Game *g, const char *rel, int *kind, uint32_t *si
     }
     return NULL;
 }
+
+/* ------------------------------------------------------------ rebase */
+
+void game_rebase(Game *g, const uint8_t *data)
+{
+    if (!data || data == g->d) return;
+    Rebase r = { g->d, g->d + g->size, data - g->d };
+    REBASE(&r, g->d);
+    REBASE(&r, g->name);
+    REBASE(&r, g->string_list);
+    REBASE(&r, g->tpags);
+    REBASE(&r, tpag_ptrs);
+    for (int i = 0; i < g->ntex; i++) REBASE(&r, g->tex_png[i]);
+    for (int i = 0; i < g->nsprites; i++) {
+        Sprite *s = &g->sprites[i];
+        REBASE(&r, s->name);
+        REBASE(&r, s->frame_offs);
+        REBASE(&r, s->mask0);
+        if (s->frames)
+            for (int k = 0; k < s->nframes; k++) REBASE(&r, s->frames[k]);
+    }
+    for (int i = 0; i < g->nbgs; i++) {
+        REBASE(&r, g->bgs[i].name);
+        REBASE(&r, g->bgs[i].tpag);
+    }
+    for (int i = 0; i < g->nfonts; i++) {
+        GameFont *f = &g->fonts[i];
+        REBASE(&r, f->name);
+        REBASE(&r, f->tpag);
+        for (int c = 0; c < 256; c++) REBASE(&r, f->glyph[c]);
+    }
+    for (int i = 0; i < g->nobjects; i++) REBASE(&r, g->objects[i].name);
+    for (int i = 0; i < g->nrooms; i++) {
+        Room *rm = &g->rooms[i];
+        REBASE(&r, rm->name);
+        REBASE(&r, rm->caption);
+        REBASE(&r, rm->inst_list);
+        REBASE(&r, rm->tile_list);
+        REBASE(&r, rm->bg_list);
+        REBASE(&r, rm->view_list);
+    }
+    for (int i = 0; i < g->npaths; i++) {
+        REBASE(&r, g->paths[i].name);
+        REBASE(&r, g->paths[i].pt);       /* the file's own points, read in place */
+    }
+    REBASE(&r, g->code_list);
+    for (int i = 0; i < g->nscripts; i++) REBASE(&r, g->script_names[i]);
+    for (int i = 0; i < g->nsounds; i++) REBASE(&r, g->sounds[i].name);
+    for (int i = 0; i < g->naudio; i++) REBASE(&r, g->audio[i]);
+    REBASE(&r, g->img8);
+    REBASE(&r, g->vari_tab);
+    REBASE(&r, g->func_tab);
+    REBASE(&r, g->incl);
+    vm_rebase(&r);
+    audio_rebase(&r);
+    draw_rebase();
+}

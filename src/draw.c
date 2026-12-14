@@ -440,12 +440,14 @@ static bool dopaque;
 
 static inline uint32_t spread565(uint32_t p) { return (p | p << 16) & SPREAD; }
 
+static const uint8_t *pal_last;           /* draw_palette's: dpal is for it */
+void draw_rebase(void) { pal_last = NULL; }
+
 static void draw_palette(const Img8 *m, double alpha)
 {
-    static const uint8_t *last;
     static double last_alpha;
-    if (m->pal == last && alpha == last_alpha) return;
-    last = m->pal;
+    if (m->pal == pal_last && alpha == last_alpha) return;
+    pal_last = m->pal;
     last_alpha = alpha;
     int n = m->npal < 256 ? m->npal : 256;
     dopaque = true;

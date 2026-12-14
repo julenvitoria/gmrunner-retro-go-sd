@@ -324,29 +324,30 @@ static void audio_pace(void)
    .core_entry with no gap) and the heap's regions, TLSF's control structure
    with them. Loaded over the same addresses after the same start-up, every
    pointer in it still holds, as long as the memory is where it was: the
-   same core (a CRC of its code), the same regions, and the pack at the same
-   place in the flash cache -- the cache is a ring, and other games cached
-   after this one may overwrite it, and it is cached again elsewhere. The
-   header says where everything was; a state that does not match is refused,
-   not loaded. Free heap blocks are zeroed first, and 256-byte chunks of
-   zeros are not written. */
+   same core (a CRC of its code) and the same regions. The pack may have
+   moved: the flash cache is a ring, other games cached after this one may
+   overwrite it, and it is cached again elsewhere -- then, the same pack
+   (its size, and a CRC of its first and last 64 KB), every pointer into it
+   follows it (game_rebase). The header says where everything was; a state
+   that does not match is refused, not loaded. Free heap blocks are zeroed
+   first, and 256-byte chunks of zeros are not written. */
 static void fail(const char *what, const char *detail);
 extern uint32_t __CORE_INIT_ARRAY_END__, __RAM_EMU_START__;
 unsigned int crc32_le(unsigned int crc, const unsigned char *buf, unsigned int len);
 
 #define SS_MAGIC    0x53524D47u              /* "GMRS" */
-#define SS_VERSION  1
+#define SS_VERSION  2
 #define SS_CHUNK    256
 #define SS_REGIONS  5
 #define SS_MAP      1024                     /* bytes of chunk map: 2 MB of regions */
 typedef struct {
     uint32_t magic, version, code_crc, total;
-    uint32_t pack_base, pack_size, nreg;
+    uint32_t pack_base, pack_size, pack_fp, nreg;
     uint32_t base[SS_REGIONS], size[SS_REGIONS];
 } SsHeader;
 
 static const uint8_t *pack_base;
-static uint32_t pack_size;
+static uint32_t pack_size, pack_fp;          /* pack_fp: CRC of its first and last 64 KB */
 static uint8_t ss_boot_pending;
 static int8_t ss_boot_slot;
 /* for a probe: 1 save, 2 load, 3 save and load it 120 frames on (the test
@@ -354,6 +355,7 @@ static int8_t ss_boot_slot;
    frame after a load, which must agree */
 volatile uint32_t gmr_ss_request;
 volatile uint32_t gmr_ss_saves, gmr_ss_loads, gmr_ss_refused, gmr_ss_errors, gmr_ss_bytes;
+volatile uint32_t gmr_ss_rebased;           /* loads that found the pack moved */
 volatile uint32_t gmr_ss_hash_save, gmr_ss_hash_load;
 static uint32_t ss_test_load_at, ss_hash_next;  /* 1: hash for a save, 2: for a load */
 static const char ss_test_path[] = "/roms/gmr/gmr_ss_test.sav";
@@ -367,6 +369,7 @@ static void ss_header(SsHeader *h)
     h->code_crc = crc32_le(0, (const unsigned char *)code, end - code);
     h->pack_base = (uint32_t)pack_base;
     h->pack_size = pack_size;
+    h->pack_fp = pack_fp;
     h->base[0] = end;
     h->size[0] = (uint32_t)&__CORE_BSS_END__ - end;
     void *mem[SS_REGIONS - 1];
@@ -485,8 +488,8 @@ static bool load_state(const char *path)
     int mb = -1;
     long len = -1;
     if (fread(&h, sizeof h, 1, f) == 1 && h.magic == SS_MAGIC && h.version == SS_VERSION &&
-        h.code_crc == want.code_crc && h.pack_base == want.pack_base &&
-        h.pack_size == want.pack_size && h.nreg == want.nreg && ss_regions_fit(&h, &want)) {
+        h.code_crc == want.code_crc && h.pack_size == want.pack_size &&
+        h.pack_fp == want.pack_fp && h.nreg == want.nreg && ss_regions_fit(&h, &want)) {
         uint32_t bits = 0;
         for (uint32_t r = 0; r < h.nreg; r++) bits += ss_chunks(&h, (int)r);
         mb = (int)((bits + 7) / 8);
@@ -496,10 +499,12 @@ static bool load_state(const char *path)
             mb = -1;
     }
     if (mb < 0) {                           /* another core, layout or pack place: refused */
-        printf("gmrunner: save state refused: code %08lx/%08lx pack %08lx/%08lx size %lu/%lu\n",
+        printf("gmrunner: save state refused: code %08lx/%08lx pack %08lx/%08lx size %lu/%lu "
+               "fp %08lx/%08lx\n",
                (unsigned long)h.code_crc, (unsigned long)want.code_crc,
                (unsigned long)h.pack_base, (unsigned long)want.pack_base,
-               (unsigned long)h.pack_size, (unsigned long)want.pack_size);
+               (unsigned long)h.pack_size, (unsigned long)want.pack_size,
+               (unsigned long)h.pack_fp, (unsigned long)want.pack_fp);
         for (uint32_t r = 0; r < want.nreg; r++)
             printf("gmrunner:   region %lu %08lx+%lu / %08lx+%lu\n", (unsigned long)r,
                    (unsigned long)h.base[r], (unsigned long)h.size[r],
@@ -509,8 +514,9 @@ static bool load_state(const char *path)
         return false;
     }
     /* from here on memory is overwritten: what must outlive it is kept here */
-    uint32_t keep[7] = { gmr_ss_saves, gmr_ss_loads + 1, gmr_ss_refused, gmr_ss_errors,
-                         gmr_ss_bytes, gmr_ss_hash_save, gmr_stage };
+    bool moved = h.pack_base != want.pack_base;
+    uint32_t keep[8] = { gmr_ss_saves, gmr_ss_loads + 1, gmr_ss_refused, gmr_ss_errors,
+                         gmr_ss_bytes, gmr_ss_hash_save, gmr_stage, gmr_ss_rebased + moved };
     pcm_audio_enable(0);                     /* the ring is in the BSS */
     bool ok = ss_runs(&h, map, f, true);
     fclose(f);
@@ -518,6 +524,13 @@ static bool load_state(const char *path)
     gmr_ss_saves = keep[0]; gmr_ss_loads = keep[1]; gmr_ss_refused = keep[2];
     gmr_ss_errors = keep[3]; gmr_ss_bytes = keep[4]; gmr_ss_hash_save = keep[5];
     gmr_stage = keep[6];
+    gmr_ss_rebased = keep[7];
+    if (moved) {                             /* the pack was cached again elsewhere */
+        pack_base = (const uint8_t *)want.pack_base;
+        game_rebase(&game, pack_base);
+        printf("gmrunner: save state: the pack moved %08lx -> %08lx\n",
+               (unsigned long)h.pack_base, (unsigned long)want.pack_base);
+    }
     gmr_ss_request = 0;
     ss_boot_pending = 0;
     ss_test_load_at = 0;
@@ -696,6 +709,11 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     gmr_stage = ST_CACHED;
     pack_base = data;
     pack_size = size;
+    {
+        uint32_t n = size < 65536 ? size : 65536;
+        pack_fp = crc32_le(0, data, n);
+        pack_fp = crc32_le(pack_fp, data + size - n, n);
+    }
     if (game_load_mem(&game, data, size)) fail("not a pack this runner reads", ACTIVE_FILE->name);
 
     int w, h;

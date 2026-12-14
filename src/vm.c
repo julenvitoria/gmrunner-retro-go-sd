@@ -190,10 +190,10 @@ static Value *arr_slot(Value *var, int index, bool grow)
 /* -------------------------------------------------------------- warnings */
 
 /* what is a name from the game file or a literal: kept as a pointer */
+static const char *seen[128];
+static int nseen;
 void unimplemented(const char *what)
 {
-    static const char *seen[128];
-    static int nseen;
     for (int i = 0; i < nseen; i++)
         if (!strcmp(seen[i], what)) return;
     if (nseen < 128) seen[nseen++] = what;
@@ -732,4 +732,11 @@ done:
     if (base + hw > vm_stack_peak) vm_stack_peak = base + hw;
     vtop = base;
     return ret;
+}
+
+void vm_rebase(const Rebase *r)
+{
+    for (uint32_t h = 0; h < icap; h++)
+        if (itab[h]) REBASE(r, itab[h]->s);
+    for (int i = 0; i < nseen; i++) REBASE(r, seen[i]);
 }

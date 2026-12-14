@@ -253,6 +253,21 @@ typedef struct Game {
 } Game;
 
 int  game_load(Game *g, const char *path);   /* 0 ok, prints the reason (PC) */
+/* the game file is now at data (the same bytes, elsewhere): every pointer
+   into it -- the Game's, string constants', voices' -- follows it. For a
+   save state loaded where the file was cached at another address. */
+void game_rebase(Game *g, const uint8_t *data);
+typedef struct { const uint8_t *lo, *hi; ptrdiff_t delta; } Rebase;  /* [lo, hi] */
+static inline const void *rebase_ptr(const Rebase *r, const void *p)
+{
+    const uint8_t *q = (const uint8_t *)p;
+    return q && q >= r->lo && q <= r->hi ? (const void *)(q + r->delta) : p;
+}
+#define REBASE(r, p) ((p) = (__typeof__(p))(uintptr_t)rebase_ptr((r), (p)))
+void vm_rebase(const Rebase *r);       /* vm.c: string constants */
+void audio_rebase(const Rebase *r);    /* audio.c: the voices */
+void vorbis_rebase(void *vb, const unsigned char *lo, const unsigned char *hi, long delta);
+void draw_rebase(void);                /* draw.c: caches keyed by a file pointer */
 int  game_load_mem(Game *g, const uint8_t *data, size_t size);  /* in place */
 int  game_ref(const Game *g, const uint32_t *ins); /* -1 if none */
 int  game_find_room(const Game *g, const char *name);

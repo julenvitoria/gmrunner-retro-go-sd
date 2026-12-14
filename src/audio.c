@@ -284,3 +284,14 @@ void audio_init(void)
 {
     next_handle = R->g->nsounds + 100000;
 }
+
+void audio_rebase(const Rebase *r)
+{
+    for (int k = 0; k < VOICES; k++) {
+        Voice *v = &voices[k];
+        if (!v->used) continue;
+        REBASE(r, v->pcm);
+        REBASE(r, v->adp);
+        if (v->vb) vorbis_rebase(v->vb, r->lo, r->hi, (long)r->delta);
+    }
+}

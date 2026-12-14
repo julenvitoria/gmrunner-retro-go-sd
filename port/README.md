@@ -57,10 +57,15 @@ was downloaded (zip, apk, 7z, a directory), see the main README.
   first, 256-byte chunks of zeros left out: Maldita Castilla's intro
   ~330 KB) and read back over the same addresses. That holds only while the
   memory is where it was, so the header records it -- a CRC of the core's
-  code, every region, and where the pack is in the flash cache -- and a
-  state that does not match is refused, not loaded: one from another core
-  build, or after other games cached since have overwritten this pack (the
-  cache is a ring) and it was cached again elsewhere. The heap's DTCM and
+  code and every region -- and a state that does not match (another core
+  build) is refused, not loaded. The pack may have moved: the flash cache is
+  a ring, and games cached since may have overwritten it, so it was cached
+  again elsewhere. Then, the same pack (size, CRC of its first and last
+  64 KB), every pointer into it is moved after it (`game_rebase`: the
+  Game's, string constants', playing voices' and Ogg decoders'); the PC's
+  `--rebase-at FRAME` moves the file mid-run and makes the old copy
+  unreadable, and Maldita Castilla (pack and data.win), Spelunky and Super
+  Crate Box play on frame for frame, sound and all. The heap's DTCM and
   AHB parts are rounded to 4 KB and capped (96 and 44 KB), as the firmware's
   own use of AHB moves its free space from one start-up to another. Under
   gwemu: saved from the menu, reloaded after another start-up; Power off,

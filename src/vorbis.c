@@ -11,3 +11,15 @@
 #define STB_VORBIS_FAST_HUFFMAN_LENGTH 8
 #define STB_VORBIS_DIVIDES_IN_CODEBOOK
 #include "../third_party/stb_vorbis.c"
+
+/* audio.c's voice decoding from the game file, now delta further on (gm.h
+   cannot come here: its R and stb_vorbis's macros clash) */
+void vorbis_rebase(void *vb, const unsigned char *lo, const unsigned char *hi, long delta)
+{
+    stb_vorbis *f = vb;
+    if (f->stream_start >= lo && f->stream_start <= hi) {
+        f->stream += delta;
+        f->stream_start += delta;
+        f->stream_end += delta;
+    }
+}

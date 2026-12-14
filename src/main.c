@@ -12,6 +12,10 @@
  * --draw-every N draws only every Nth frame to the framebuffer, as the
  * console's frame skip does (Draw events still run): the frames written are
  * those, and the game's state must be what it is drawing every frame.
+ * --rebase-at FRAME (up to 8) moves the game file before that frame, as a
+ * console save state finds its pack cached elsewhere: a copy at a new
+ * address, game_rebase(), and the old one made unreadable -- a pointer left
+ * behind faults; the run must be the same frame for frame.
  *
  * KEY is left/right/up/down/enter/esc/space, a letter, or a decimal vk code.
  * A press holds the key for LEN frames (default 6).
@@ -22,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 
 typedef struct { long frame; int key, len; } Press;
 
@@ -47,6 +52,7 @@ int main(int argc, char **argv)
     const char *watch = NULL, *wav = NULL, *save = NULL;
     int stats = 0;
     long frames = 600, every = 60, draw_every = 1;
+    long rebase_at[8]; int nrebase = 0;
     int verbose = 0;
     Press press[256];
     int npress = 0;
@@ -71,12 +77,14 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--rgb565")) draw_rgb565 = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1, draw_count_pixels = true;
         else if (!strcmp(argv[i], "--draw-every") && i + 1 < argc) draw_every = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--rebase-at") && i + 1 < argc && nrebase < 8)
+            rebase_at[nrebase++] = atol(argv[++i]);
         else if (argv[i][0] != '-' && !path) path = argv[i];
         else { fprintf(stderr, "unknown argument %s\n", argv[i]); return 2; }
     }
     if (!path) {
         fprintf(stderr, "usage: gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]"
-                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--rgb565] [--save DIR] [--stats] [-v]\n");
+                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--rgb565] [--save DIR] [--stats] [--rebase-at FRAME] [-v]\n");
         return 2;
     }
     Game g;
@@ -125,6 +133,22 @@ int main(int argc, char **argv)
             if (f >= press[k].frame && f < press[k].frame + press[k].len) {
                 R->key[press[k].key] = 1;
                 R->keyboard_lastkey = press[k].key;
+            }
+        for (int k = 0; k < nrebase; k++)
+            if (f == rebase_at[k]) {
+                /* the file moves, as a save state finds it cached elsewhere:
+                   a copy at a new address, every pointer moved to it, and
+                   the old one made unreadable -- a pointer left behind faults */
+                uint8_t *nd = mmap(NULL, g.size, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (nd == MAP_FAILED) { perror("mmap"); return 1; }
+                memcpy(nd, g.d, g.size);
+                mprotect(nd, g.size, PROT_READ);
+                const uint8_t *old = g.d;
+                game_rebase(&g, nd);
+                mprotect((void *)((uintptr_t)old & ~(uintptr_t)4095),
+                         g.size + ((uintptr_t)old & 4095), PROT_NONE);
+                if (verbose) printf("frame %ld: game file moved %p -> %p\n", f, (void *)old, (void *)nd);
             }
         int room_before = R->room;
         R->st_ops = R->st_pixels = R->st_calls = 0;
