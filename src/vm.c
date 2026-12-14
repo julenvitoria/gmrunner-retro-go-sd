@@ -6,8 +6,12 @@
  * double/int32/string/variable and every Pop and Call carry one more word
  * (two for a double). Stack order of the compound forms, from the game:
  *   x[i] = v      push v; push inst; push i; pop.v [array]
+ *   x[i] op= v    push inst; push i; dup 1; push.v [array]; ...; pop.i [array]
+ *                 (value on TOP for the pop.i form)
  *   x[i]          push inst; push i; push.v [array]
  *   e.x           push e; push.v [stacktop]
+ *   e.x = v       push v; push e; pop.v [stacktop]
+ *   e.x op= v     push e; dup 0; push.v [stacktop]; ...; pop.i [stacktop]
  *   f(a, b)       push b; push a; call f(argc=2)      (arg0 on top)
  *   with (t) {}   push t; pushenv ->popenv; body; popenv ->body
  */
@@ -367,6 +371,13 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             int kind = (int)(opw >> 24);
             int it = low, index = 0;
             bool arr = false;
+            /* A compound assignment (x.v += 1, a[i] *= 2) is emitted as pop.i.*
+               and leaves the VALUE on top, the instance/index under it; a plain
+               one (pop.v.*) pushes the value first. Read in the wrong order the
+               instance id lands in the variable: Maldita Castilla's
+               `nnn.hspeed *= -1.5` sent the player off at 103,440 px a frame. */
+            bool value_on_top = t1 == 2 && (kind == 0x00 || kind == 0x80);
+            Value val = value_on_top ? POP() : v_real(0);
             if (kind == 0x00) {
                 index = (int)to_int(st[sp - 1]); v_dec(POP());
                 Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
@@ -374,7 +385,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             } else if (kind == 0x80) {
                 Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
             }
-            Value val = POP();
+            if (!value_on_top) val = POP();
             if (ref >= 0) set_var(&f, ref, it, arr, index, val);
             else v_dec(val);
             pc += 2;

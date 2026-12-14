@@ -16,8 +16,9 @@ build, 288×216, 435 objects, 71 rooms, 1,779 code entries):
 - all 44,373 instructions decode; the 101 engine functions it calls are
   implemented (`src/builtins.c`), none reported missing;
 - boots through the arcade self-test, the intro, the title screen, the king's
-  cutscene and the chapter map into level 1-1, where the player walks, jumps
-  and attacks under a scripted input and the view scrolls with him;
+  cutscene and the chapter map into level 1-1; under a scripted input the
+  player walks, jumps and attacks through the whole level, the view scrolls
+  with him, and he reaches level 1-2;
 - runs headless at several hundred frames per second on a PC.
 
 Not yet: sound output (sounds are timed, not played), rotated sprites,
@@ -35,7 +36,9 @@ build/gmrunner /path/to/data.win --frames 3600 --every 300 \
 
 `--press FRAME:KEY[:LEN]` holds a key for LEN frames (default 6); KEY is
 `left/right/up/down/enter/esc/space`, a letter, or a vk code. Every
-`--every` frames the framebuffer is written as `frameNNNNN.png`.
+`--every` frames the framebuffer is written as `frameNNNNN.png`, and with
+`--watch OBJECT` the position, speed and sprite of that object's instances are
+printed: how a runaway value is found without a debugger.
 
 ## Tools (`tools/`, Python)
 
@@ -56,7 +59,9 @@ build/gmrunner /path/to/data.win --frames 3600 --every 300 \
   12 bytes (name, occurrences, first address) and each referencing
   instruction's operand holds the distance to the next in its low 24 bits.
 - Stack order: `x[i] = v` is `push v; push inst; push i; pop [array]`;
-  `e.x` is `push e; push.v [stacktop]`; call arguments are pushed last-first;
+  `e.x` is `push e; push.v [stacktop]`; a COMPOUND assignment (`e.x *= 2`,
+  `a[i] += 1`) pops with `pop.i` and leaves the value ON TOP of the
+  instance/index, the reverse of a plain one; call arguments are pushed last-first;
   `with` is `pushenv` (to the `popenv`) and `popenv` (back to the body).
 - `rem` is GML `div` (integer division), `mod` is `mod`.
 

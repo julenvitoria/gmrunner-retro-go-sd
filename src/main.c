@@ -2,6 +2,7 @@
  *
  *   gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]
  *                     [--press FRAME:KEY[:LEN]]... [--room NAME] [-v]
+ *                     [--watch OBJECT]
  *
  * KEY is left/right/up/down/enter/esc/space, a letter, or a decimal vk code.
  * A press holds the key for LEN frames (default 6).
@@ -30,6 +31,7 @@ static int parse_key(const char *s)
 int main(int argc, char **argv)
 {
     const char *path = NULL, *out = "gmrunner-out", *start_room = NULL;
+    const char *watch = NULL;
     long frames = 600, every = 60;
     int verbose = 0;
     Press press[256];
@@ -39,6 +41,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = atol(argv[++i]);
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "--room") && i + 1 < argc) start_room = argv[++i];
+        else if (!strcmp(argv[i], "--watch") && i + 1 < argc) watch = argv[++i];
         else if (!strcmp(argv[i], "--press") && i + 1 < argc && npress < 256) {
             char buf[64];
             snprintf(buf, sizeof buf, "%s", argv[++i]);
@@ -54,7 +57,7 @@ int main(int argc, char **argv)
     }
     if (!path) {
         fprintf(stderr, "usage: gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]"
-                        " [--press FRAME:KEY[:LEN]] [--room NAME] [-v]\n");
+                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [-v]\n");
         return 2;
     }
     Game g;
@@ -80,6 +83,20 @@ int main(int argc, char **argv)
         runtime_frame();
         if (verbose && R->room != room_before)
             printf("frame %ld: room %s\n", f, g.rooms[R->room].name);
+        if (watch && every > 0 && (f + 1) % every == 0) {
+            int n = 0;
+            for (int k = 0; k < R->ninst; k++) {
+                Inst *i = R->inst[k];
+                if (i->dead || strcmp(g.objects[i->obj].name, watch)) continue;
+                printf("frame %ld %s#%d x=%.1f y=%.1f h=%.2f v=%.2f spr=%s img=%.1f "
+                       "vis=%d act=%d\n", f + 1, watch, i->id, i->x, i->y, i->hspeed,
+                       i->vspeed, i->sprite >= 0 ? g.sprites[i->sprite].name : "-",
+                       i->image_index, i->visible, i->active);
+                n++;
+            }
+            if (!n) printf("frame %ld %s: none (lives=%g health=%g room=%s)\n", f + 1,
+                           watch, R->lives, R->health, g.rooms[R->room].name);
+        }
         if (every > 0 && (f + 1) % every == 0) {
             char p[512];
             snprintf(p, sizeof p, "%s/frame%05ld.png", out, f + 1);
