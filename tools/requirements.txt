@@ -1,0 +1,5 @@
+# tools/gmr_prep.py and tools/pack.py: pip install -r tools/requirements.txt
+numpy
+Pillow
+soundfile      # Ogg: decoding effects, re-encoding music (libsndfile >= 1.1 for Vorbis)
+py7zr          # only for .7z sources

@@ -1,0 +1,73 @@
+name: Build gmrunner
+
+# Every push and pull request: the PC runner built and tested (make, make
+# test), and the console core (port/gmr.bin, with the core SDK vendored in
+# port/sdk) built with Arm's toolchain; both kept as the run's artifacts,
+# with the game-prep tools zipped. A tag v* also makes a release of them --
+# as a DRAFT: nothing is public until it is published by hand.
+
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # tags: the core's version comes from git describe
+
+      - name: Install tools
+        run: |
+          python3 -m pip install pillow
+          wget -q -O toolchain.tar.xz \
+            https://gitlab.arm.com/api/v4/projects/tooling%2Fgnu-toolchains-for-arm/packages/generic/gnu-toolchain/15.2.rel1/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz
+          tar -xf toolchain.tar.xz -C "$RUNNER_TEMP"
+          # on PATH too: pack_core.py runs arm-none-eabi-nm / objcopy by name
+          echo "$RUNNER_TEMP/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi/bin" >> "$GITHUB_PATH"
+          echo "GCC_PATH=$RUNNER_TEMP/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi/bin" >> "$GITHUB_ENV"
+
+      - name: PC runner and tests
+        run: |
+          make -j$(nproc)
+          make test
+
+      - name: Console core
+        run: make -C port -j$(nproc) GCC_PATH="$GCC_PATH"
+
+      - name: Game-prep tools
+        run: |
+          name="gmrunner-tools-${GITHUB_REF_NAME//\//-}"
+          mkdir -p "dist/$name"
+          cp tools/gmr_prep.py tools/pack.py tools/gmkeys.py tools/gmwin.py tools/disasm.py \
+             tools/requirements.txt "dist/$name/"
+          (cd dist && zip -qr "$name.zip" "$name")
+          echo "TOOLS_ZIP=dist/$name.zip" >> "$GITHUB_ENV"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmrunner-${{ github.sha }}
+          path: |
+            port/gmr.bin
+            port/build/gmr_core.elf
+            port/build/gmr_core.map
+            ${{ env.TOOLS_ZIP }}
+          if-no-files-found: error
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            port/gmr.bin
+            ${{ env.TOOLS_ZIP }}
