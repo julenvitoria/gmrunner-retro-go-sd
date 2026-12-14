@@ -2,7 +2,7 @@
  *
  *   gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]
  *                     [--press FRAME:KEY[:LEN]]... [--room NAME] [-v]
- *                     [--watch OBJECT] [--wav FILE]
+ *                     [--watch OBJECT] [--wav FILE] [--rgb565]
  *
  * --wav writes everything the mixer produced, 44.1 kHz stereo 16-bit.
  * --stats prints, per room, the mean and worst per-frame work: bytecode
@@ -58,13 +58,14 @@ int main(int argc, char **argv)
             press[npress].len = c ? atoi(c) : 6;
             npress++;
         } else if (!strcmp(argv[i], "-v")) verbose = 1;
+        else if (!strcmp(argv[i], "--rgb565")) draw_rgb565 = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1;
         else if (argv[i][0] != '-' && !path) path = argv[i];
         else { fprintf(stderr, "unknown argument %s\n", argv[i]); return 2; }
     }
     if (!path) {
         fprintf(stderr, "usage: gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]"
-                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--stats] [-v]\n");
+                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--rgb565] [--stats] [-v]\n");
         return 2;
     }
     Game g;

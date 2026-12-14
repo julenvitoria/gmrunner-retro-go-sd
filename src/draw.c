@@ -22,12 +22,42 @@
 #endif
 
 double draw_ox, draw_oy;
+#ifdef GMR_CONSOLE
+int draw_rgb565 = 1;
+#else
+int draw_rgb565;
+#endif
+static uint16_t *ext_fb16;
+static int ext_stride;
+
+void draw_set_fb16(uint16_t *px, int stride)
+{
+    ext_fb16 = px;
+    ext_stride = stride;
+}
+
+void draw_target_fb(void)
+{
+    R->tgt = R->fb;
+    R->tgt16 = R->fb16;
+    R->tgt_w = R->fb_w; R->tgt_h = R->fb_h; R->tgt_surface = -1;
+}
+
+static inline uint16_t to565(int r, int g, int b)
+{
+    return (uint16_t)((r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3);
+}
 
 void draw_init(void)
 {
     Game *g = R->g;
-    R->fb = calloc((size_t)R->fb_w * R->fb_h, 4);
-    R->tgt = R->fb; R->tgt_w = R->fb_w; R->tgt_h = R->fb_h; R->tgt_surface = -1;
+    if (draw_rgb565) {
+        R->fb16 = ext_fb16 ? ext_fb16 : calloc((size_t)R->fb_w * R->fb_h, 2);
+        R->fb16_stride = ext_fb16 ? ext_stride : R->fb_w;
+    } else {
+        R->fb = calloc((size_t)R->fb_w * R->fb_h, 4);
+    }
+    draw_target_fb();
     R->pages = calloc(g->ntex ? g->ntex : 1, sizeof(uint32_t *));
     R->page_w = calloc(g->ntex ? g->ntex : 1, sizeof(int));
     R->page_h = calloc(g->ntex ? g->ntex : 1, sizeof(int));
@@ -79,8 +109,40 @@ void dyn_free(int k)
 
 void draw_clear(uint32_t bgr)
 {
+    if (R->tgt16) {
+        uint16_t c = to565(bgr & 0xFF, (bgr >> 8) & 0xFF, (bgr >> 16) & 0xFF);
+        for (int y = 0; y < R->tgt_h; y++)
+            for (int x = 0; x < R->tgt_w; x++) R->tgt16[y * R->fb16_stride + x] = c;
+        return;
+    }
     uint32_t c = (bgr & 0xFFFFFF) | 0xFF000000u;
     for (int k = 0; k < R->tgt_w * R->tgt_h; k++) R->tgt[k] = c;
+}
+
+/* blend into an RGB565 pixel: the RGBA arithmetic on the pixel's channels
+   widened to 8 bits */
+static inline void blend16(uint16_t *d, int r, int g, int b, int a, int mode)
+{
+    if (mode == 0 && a >= 255) { *d = to565(r, g, b); return; }
+    int p = *d;
+    int dr = (p >> 8 & 0xF8) | p >> 13, dg = (p >> 3 & 0xFC) | (p >> 9 & 3);
+    int db = (p << 3 & 0xF8) | (p >> 2 & 7);
+    if (mode == 1) {
+        dr += r * a / 255; dg += g * a / 255; db += b * a / 255;
+        if (dr > 255) dr = 255;
+        if (dg > 255) dg = 255;
+        if (db > 255) db = 255;
+    } else if (mode == 3) {
+        dr -= r * a / 255; dg -= g * a / 255; db -= b * a / 255;
+        if (dr < 0) dr = 0;
+        if (dg < 0) dg = 0;
+        if (db < 0) db = 0;
+    } else {
+        dr += (r - dr) * a / 255;
+        dg += (g - dg) * a / 255;
+        db += (b - db) * a / 255;
+    }
+    *d = to565(dr, dg, db);
 }
 
 static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
@@ -96,6 +158,7 @@ static inline void plot(int x, int y, uint32_t src, uint32_t tint, double alpha)
         b = b * ((tint >> 16) & 0xFF) / 255;
     }
     R->st_pixels++;
+    if (R->tgt16) { blend16(&R->tgt16[y * R->fb16_stride + x], r, g, b, a, R->blend_mode); return; }
     uint32_t *d = &R->tgt[y * R->tgt_w + x];
     int dr = *d & 0xFF, dg = (*d >> 8) & 0xFF, db = (*d >> 16) & 0xFF;
     int da = (*d >> 24) & 0xFF;
@@ -135,6 +198,10 @@ static inline void put(bool simple, int X, int Y, uint32_t c, uint32_t tint, dou
     if (a <= 0) return;
     if (a > 255) a = 255;
     R->st_pixels++;
+    if (R->tgt16) {
+        blend16(&R->tgt16[Y * R->fb16_stride + X], c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, a, 0);
+        return;
+    }
     uint32_t *d = &R->tgt[Y * R->tgt_w + X];
     if (a == 255) { *d = c | 0xFF000000u; return; }
     int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
@@ -564,6 +631,20 @@ void draw_text(double x, double y, const char *str)
 #ifndef GMR_CONSOLE
 int fb_write_png(const char *path)
 {
+    if (R->fb16) {                               /* widen to RGBA for the file */
+        uint32_t *t = malloc((size_t)R->fb_w * R->fb_h * 4);
+        if (!t) return -1;
+        for (int y = 0; y < R->fb_h; y++)
+            for (int x = 0; x < R->fb_w; x++) {
+                int p = R->fb16[y * R->fb16_stride + x];
+                int r = (p >> 8 & 0xF8) | p >> 13, g = (p >> 3 & 0xFC) | (p >> 9 & 3);
+                int b = (p << 3 & 0xF8) | (p >> 2 & 7);
+                t[y * R->fb_w + x] = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u;
+            }
+        int ok = stbi_write_png(path, R->fb_w, R->fb_h, 4, t, R->fb_w * 4);
+        free(t);
+        return ok ? 0 : -1;
+    }
     return stbi_write_png(path, R->fb_w, R->fb_h, 4, R->fb, R->fb_w * 4) ? 0 : -1;
 }
 #endif

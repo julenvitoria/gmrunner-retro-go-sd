@@ -903,7 +903,7 @@ FN(surface_set_target)
     int s = (int)N(0);
     if (!surf_ok(s) || !dyn_pixels(s)) return v_real(0);
     if (R->tgt_surface < 0) { R->tgt_ox = draw_ox; R->tgt_oy = draw_oy; }
-    R->tgt = R->dyn[s].px; R->tgt_w = R->dyn[s].w; R->tgt_h = R->dyn[s].h;
+    R->tgt = R->dyn[s].px; R->tgt16 = NULL; R->tgt_w = R->dyn[s].w; R->tgt_h = R->dyn[s].h;
     R->tgt_surface = s;
     draw_ox = draw_oy = 0;                        /* surface coordinates */
     return v_real(1);
@@ -912,7 +912,7 @@ FN(surface_reset_target)
 {
     UNUSED;
     if (R->tgt_surface < 0) return v_real(0);
-    R->tgt = R->fb; R->tgt_w = R->fb_w; R->tgt_h = R->fb_h; R->tgt_surface = -1;
+    draw_target_fb();
     draw_ox = R->tgt_ox; draw_oy = R->tgt_oy;
     return v_real(0);
 }

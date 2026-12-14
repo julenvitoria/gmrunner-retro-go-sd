@@ -564,7 +564,7 @@ static void draw_frame(void)
     RoomView *v = &R->view[0];
     bool use_view = R->views_enabled && v->enabled;
     /* a surface target left set by the game ends with the frame */
-    R->tgt = R->fb; R->tgt_w = R->fb_w; R->tgt_h = R->fb_h; R->tgt_surface = -1;
+    draw_target_fb();
     draw_ox = use_view ? -v->xview : 0;
     draw_oy = use_view ? -v->yview : 0;
     draw_clear(rm && rm->draw_bgcolor ? rm->bgcolor : 0);

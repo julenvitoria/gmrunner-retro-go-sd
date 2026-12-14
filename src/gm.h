@@ -286,6 +286,9 @@ typedef struct Runtime {
     /* render target: the framebuffer, or a surface between
        surface_set_target and surface_reset_target */
     uint32_t *tgt; int tgt_w, tgt_h, tgt_surface;
+    /* an RGB565 framebuffer (the console's LCD format; --rgb565 on the PC)
+       instead of the RGBA one: tgt16 is set while it is the target */
+    uint16_t *fb16, *tgt16; int fb16_stride;
     double tgt_ox, tgt_oy;           /* draw_ox/oy to restore */
     /* RGBA images made at run time: surfaces and sprite_create_from_surface.
        A Tpag whose page has DYN_PAGE set reads dyn[page & 0x7FFF]. */
@@ -352,6 +355,10 @@ void  draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, do
                     double x, double y, double xs, double ys, double angle,
                     uint32_t blend, double alpha);
 int   dyn_new(int w, int h, bool surface);   /* index, -1 if out of memory */
+void  draw_target_fb(void);                  /* draw into the framebuffer again */
+extern int draw_rgb565;                      /* set before runtime_init */
+/* the console's LCD buffer: drawing goes straight there (before runtime_init) */
+void  draw_set_fb16(uint16_t *px, int stride);
 uint32_t *dyn_pixels(int k);                 /* allocates a surface's on first use */
 void  dyn_free(int k);
 #define DYN_PAGE 0x8000

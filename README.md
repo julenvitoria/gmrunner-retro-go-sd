@@ -136,7 +136,10 @@ that room. Every
 `--every` frames the framebuffer is written as `frameNNNNN.png`, and with
 `--watch OBJECT` the position, speed and sprite of that object's instances are
 printed: how a runaway value is found without a debugger. `--wav FILE`
-records the mixed sound (44.1 kHz stereo). `--stats` prints, per room, the
+records the mixed sound (44.1 kHz stereo). `--rgb565` draws into an RGB565
+framebuffer, the console's LCD format (the console build always does, into
+the buffer `draw_set_fb16` gives it); the frames written are widened back
+to RGBA. `--stats` prints, per room, the
 mean and worst per-frame work: bytecode instructions, engine calls, instances
 alive, pixels written -- the numbers the Game & Watch budget is made of.
 
