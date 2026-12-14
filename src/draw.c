@@ -191,29 +191,6 @@ static inline bool simple_draw(uint32_t tint, double alpha)
 {
     return (tint & 0xFFFFFF) == 0xFFFFFF && R->blend_mode == 0;
 }
-static inline void put(bool simple, int X, int Y, uint32_t c, uint32_t tint, double alpha)
-{
-    if (!simple) { plot(X, Y, c, tint, alpha); return; }
-    int a = alpha == 1 ? (int)(c >> 24) : (int)(((c >> 24) & 0xFF) * alpha);
-    if (a <= 0) return;
-    if (a > 255) a = 255;
-    R->st_pixels++;
-    if (R->tgt16) {
-        blend16(&R->tgt16[Y * R->fb16_stride + X], c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, a, 0);
-        return;
-    }
-    uint32_t *d = &R->tgt[Y * R->tgt_w + X];
-    if (a == 255) { *d = c | 0xFF000000u; return; }
-    int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
-    int dr = *d & 0xFF, dg = (*d >> 8) & 0xFF, db = (*d >> 16) & 0xFF;
-    int da = (*d >> 24) & 0xFF;
-    dr += (r - dr) * a / 255;
-    dg += (g - dg) * a / 255;
-    db += (b - db) * a / 255;
-    da += (255 - da) * a / 255;
-    *d = (uint32_t)dr | dg << 8 | db << 16 | (uint32_t)(R->tgt == R->fb ? 255 : da) << 24;
-}
-
 /* ---- a pack's images (IMG8): 8-bit rows with an RGBA palette ---------- */
 
 typedef struct {
@@ -310,22 +287,62 @@ static inline bool src_texel(Src *s, int bx, int by, uint32_t *c)
     return true;
 }
 
-/* the palette a simple draw uses: with alpha != 1, a copy whose alpha bytes
-   already hold plot's (int)(a * alpha), clamped -- so put() sees alpha 1 */
-static const uint8_t *draw_palette(const Img8 *m, bool simple, double *alpha)
+/* A simple draw's palette, prepared once per image and alpha (the last one
+   is kept: tiles and glyphs repeat the same image): dpal holds each entry
+   with plot()'s effective alpha (int)(a * alpha), clamped, and dpal16 its
+   RGB565 colour. put_idx then stores an opaque pixel with one write. */
+static uint32_t dpal[256];
+static uint16_t dpal16[256];
+static void draw_palette(const Img8 *m, double alpha)
 {
-    static uint32_t pal[256];
-    if (!simple || *alpha == 1 || m->npal > 256) return m->pal;
-    for (int k = 0; k < m->npal; k++) {
+    static const uint8_t *last;
+    static double last_alpha;
+    if (m->pal == last && alpha == last_alpha) return;
+    last = m->pal;
+    last_alpha = alpha;
+    int n = m->npal < 256 ? m->npal : 256;
+    for (int k = 0; k < n; k++) {
         uint32_t c;
         memcpy(&c, m->pal + 4 * k, 4);
-        int a = (int)(((c >> 24) & 0xFF) * *alpha);
+        int a = alpha == 1 ? (int)(c >> 24) : (int)(((c >> 24) & 0xFF) * alpha);
         if (a < 0) a = 0;
         if (a > 255) a = 255;
-        pal[k] = (c & 0xFFFFFF) | (uint32_t)a << 24;
+        dpal[k] = (c & 0xFFFFFF) | (uint32_t)a << 24;
+        dpal16[k] = to565(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
     }
-    *alpha = 1;
-    return (const uint8_t *)pal;
+}
+
+/* pixel idx of an image at (X, Y), inside the target; a draw that is not
+   simple goes through plot with the image's own palette */
+static inline void put_idx(bool simple, const uint8_t *pal, int X, int Y, int idx,
+                           uint32_t tint, double alpha)
+{
+    if (!simple) {
+        uint32_t c;
+        memcpy(&c, pal + 4 * idx, 4);
+        plot(X, Y, c, tint, alpha);
+        return;
+    }
+    uint32_t c = dpal[idx];
+    int a = (int)(c >> 24);
+    if (a == 0) return;
+    R->st_pixels++;
+    if (R->tgt16) {
+        uint16_t *d = &R->tgt16[Y * R->fb16_stride + X];
+        if (a == 255) *d = dpal16[idx];
+        else blend16(d, c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, a, 0);
+        return;
+    }
+    uint32_t *d = &R->tgt[Y * R->tgt_w + X];
+    if (a == 255) { *d = c; return; }
+    int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+    int dr = *d & 0xFF, dg = (*d >> 8) & 0xFF, db = (*d >> 16) & 0xFF;
+    int da = (*d >> 24) & 0xFF;
+    dr += (r - dr) * a / 255;
+    dg += (g - dg) * a / 255;
+    db += (b - db) * a / 255;
+    da += (255 - da) * a / 255;
+    *d = (uint32_t)dr | dg << 8 | db << 16 | (uint32_t)(R->tgt == R->fb ? 255 : da) << 24;
 }
 
 /* The common case on a pack: no rotation, scale 1 or -1 (mirrored). The
@@ -345,7 +362,8 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
     /* rectangle column j is image column j + sx - tx */
     int jx0 = t->tx - sx, jy0 = t->ty - sy;
     const bool simple = simple_draw(blend, alpha);
-    const uint8_t *pal = draw_palette(m, simple, &alpha);
+    const uint8_t *pal = m->pal;
+    if (simple) draw_palette(m, alpha);
     for (int j = 0; j < sh; j++) {
         int ty = j - jy0;                       /* image row */
         if (ty < 0 || ty >= ih) continue;
@@ -377,9 +395,7 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
                 if (!idx) continue;
                 int jj = tx + jx0;              /* rectangle column */
                 int X = xs > 0 ? jj - cx : cx - jj;
-                uint32_t col;
-                memcpy(&col, pal + 4 * idx, 4);
-                put(simple, X, Y, col, blend, alpha);
+                put_idx(simple, pal, X, Y, idx, blend, alpha);
             }
             x += n;
         }
@@ -411,7 +427,8 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
     }
     if (!any) return true;
     const bool simple = simple_draw(blend, alpha);
-    const uint8_t *pal = draw_palette(&s->m, simple, &alpha);
+    const uint8_t *pal = s->m.pal;
+    if (simple) draw_palette(&s->m, alpha);
     for (int Y = dy0; Y < dy1; Y++) {
         double v = (Y + 0.5 - Y0) / ys + py;
         if (v < 0 || v >= sh) continue;
@@ -421,9 +438,7 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
         for (int X = dx0; X < dx1; X++) {
             int tx = colmap[X - dx0];
             if (tx < 0 || !s->idx[tx]) continue;
-            uint32_t c;
-            memcpy(&c, pal + 4 * s->idx[tx], 4);
-            put(simple, X, Y, c, blend, alpha);
+            put_idx(simple, pal, X, Y, s->idx[tx], blend, alpha);
         }
     }
     return true;
