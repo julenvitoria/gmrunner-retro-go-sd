@@ -217,6 +217,58 @@ static inline bool src_texel(Src *s, int bx, int by, uint32_t *c)
     return true;
 }
 
+/* The common case on a pack: no rotation, scale 1 or -1 (mirrored). The
+   general path's mapping, worked out exactly: destination column X shows
+   column j = X + floor(0.5 - X0) of the rectangle (j = floor(X0 - 0.5) - X
+   when mirrored), the same for rows. So each source row is walked once
+   through its RLE tokens, transparent runs are skipped whole, and nothing
+   is divided. Identical pixels to the general path. */
+static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, double Y0,
+                           int xs, int ys, uint32_t blend, double alpha)
+{
+    const Tpag *t = s->t;
+    const Img8 *m = &s->m;
+    int cx = xs > 0 ? (int)floor(0.5 - X0) : (int)floor(X0 - 0.5);
+    int cy = ys > 0 ? (int)floor(0.5 - Y0) : (int)floor(Y0 - 0.5);
+    int iw = m->w < t->tw ? m->w : t->tw, ih = m->h < t->th ? m->h : t->th;
+    /* rectangle column j is image column j + sx - tx */
+    int jx0 = t->tx - sx, jy0 = t->ty - sy;
+    for (int j = 0; j < sh; j++) {
+        int ty = j - jy0;                       /* image row */
+        if (ty < 0 || ty >= ih) continue;
+        int Y = ys > 0 ? j - cy : cy - j;
+        if ((unsigned)Y >= (unsigned)R->tgt_h) continue;
+        /* image columns [a, b) are inside the rectangle */
+        int a = -jx0 > 0 ? -jx0 : 0, b = sw - jx0 < iw ? sw - jx0 : iw;
+        if (a >= b) continue;
+        uint32_t o;
+        memcpy(&o, m->rowofs + 4 * ty, 4);
+        const uint8_t *r = m->rows + o;
+        int x = 0;
+        while (x < b) {
+            uint8_t c = *r++;
+            int n;
+            const uint8_t *lit = NULL;
+            int rep = 0;
+            if (!(c & 0x80)) { x += (c & 0x7F) + 1; continue; }
+            n = (c & 0x3F) + 1;
+            if (!(c & 0x40)) { lit = r; r += n; } else rep = *r++;
+            int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
+            for (int tx = lo; tx < hi; tx++) {
+                int idx = lit ? lit[tx - x] : rep;
+                if (!idx) continue;
+                int jj = tx + jx0;              /* rectangle column */
+                int X = xs > 0 ? jj - cx : cx - jj;
+                if ((unsigned)X >= (unsigned)R->tgt_w) continue;
+                uint32_t col;
+                memcpy(&col, m->pal + 4 * idx, 4);
+                plot(X, Y, col, blend, alpha);
+            }
+            x += n;
+        }
+    }
+}
+
 /* Draw the rectangle (sx,sy,sw,sh) of a texture entry's FULL bounds (bw x
    bh, of which only tw x th at tx,ty is stored). The rectangle's point
    (px,py), relative to its corner, lands at room position (x,y); it is
@@ -231,6 +283,12 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
     double a = fmod(angle, 360) * M_PI / 180;
     double ca = a ? cos(a) : 1, sa = a ? sin(a) : 0;
     double X0 = x + draw_ox, Y0 = y + draw_oy;
+    if (s.img8 && a == 0 && (xs == 1 || xs == -1) && (ys == 1 || ys == -1)) {
+        /* the pivot only moves the rectangle's corner */
+        draw_img8_fast(&s, sx, sy, sw, sh, X0 - px * xs, Y0 - py * ys,
+                       (int)xs, (int)ys, blend, alpha);
+        return;
+    }
     /* destination bounds: the four corners, forward-mapped */
     double mnx = 1e30, mny = 1e30, mxx = -1e30, mxy = -1e30;
     for (int k = 0; k < 4; k++) {
