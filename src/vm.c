@@ -422,250 +422,305 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
                      if (sp > hw) hw = sp; } while (0)
 #define POP() (sp > 0 ? st[--sp] : v_real(0))
 
-    int pc = 0;
-    while (pc < n) {
-        uint32_t w;
-        memcpy(&w, &ins[pc], 4);
-        R->st_ops++;
-        int op = g->op14[w >> 24];
-        if (op == 0) op = 0x10 + (int)((w >> 8) & 0xFF);   /* bytecode 15 cmp */
-        int t1 = (int)((w >> 16) & 0xF);
-        int16_t low = (int16_t)(w & 0xFFFF);
-        /* branches: signed words in 23 bits (bytecode 15 leaves bit 23
-           clear on popenv's backward jump; 14 never needs it) */
-        int32_t boff = (int32_t)(w << 9) >> 9;
-        switch (op) {
-        case 0x03: {                              /* conv t1 -> t2 */
-            int t2 = (int)((w >> 20) & 0xF);
-            if (sp > 0 && (t2 == 2 || t2 == 3) && vt(st[sp - 1]) == V_REAL)
-                st[sp - 1].r = (double)(int64_t)st[sp - 1].r;
-            else if (sp > 0 && t2 == 4) {
-                Value v = st[sp - 1];
-                st[sp - 1] = v_real(v_truthy(v));
-                v_dec(v);
-            }
-            (void)t1;
-            pc++;
-            break;
+    /* Threaded dispatch: every handler ends by decoding the next
+       instruction and jumping straight to its handler (GCC's labels as
+       values), instead of returning to one switch: no bounds check and no
+       jump back, and each handler's jump is predicted on its own. A
+       handler takes only the fields it uses: T1 the type, LOW the low 16
+       bits, BOFF a branch's signed word offset in 23 bits (bytecode 15
+       leaves bit 23 clear on popenv's backward jump; 14 never needs it).
+       op is 0x10 + kind for bytecode 15's cmp (op14 gives it 0), up to
+       0x10F. */
+#define T1 ((int)((w >> 16) & 0xF))
+#define LOW ((int16_t)(w & 0xFFFF))
+#define BOFF ((int32_t)(w << 9) >> 9)
+#ifdef GMR_CONSOLE
+#define COUNT_OP() ((void)0)
+#else
+#define COUNT_OP() (R->st_ops++)
+#endif
+#define NEXT do {                                                    \
+        if (pc >= n) goto done;                                      \
+        memcpy(&w, &ins[pc], 4);                                     \
+        COUNT_OP();                                                  \
+        op = g->op14[w >> 24];                                       \
+        if (op == 0) op = 0x10 + (int)((w >> 8) & 0xFF);             \
+        goto *jt[op];                                                \
+    } while (0)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverride-init"
+    static const void *const jt[0x110] = {
+        [0 ... 0x10F] = &&op_bad,
+        [0x03] = &&op_03,
+        [0x04] = &&op_arith,
+        [0x05] = &&op_arith,
+        [0x06] = &&op_arith,
+        [0x07] = &&op_arith,
+        [0x08] = &&op_arith,
+        [0x09] = &&op_arith,
+        [0x0A] = &&op_arith,
+        [0x0B] = &&op_arith,
+        [0x0C] = &&op_arith,
+        [0x0F] = &&op_arith,
+        [0x10] = &&op_arith,
+        [0x0D] = &&op_0d,
+        [0x0E] = &&op_0e,
+        [0x11] = &&op_11,
+        [0x12] = &&op_11,
+        [0x13] = &&op_11,
+        [0x14] = &&op_11,
+        [0x15] = &&op_11,
+        [0x16] = &&op_11,
+        [0x41] = &&op_41,
+        [0x82] = &&op_82,
+        [0x9D] = &&op_9d,
+        [0x9E] = &&op_9e,
+        [0x9F] = &&op_9f,
+        [0xB7] = &&op_b7,
+        [0xB8] = &&op_b8,
+        [0xB9] = &&op_b8,
+        [0xBB] = &&op_bb,
+        [0xBC] = &&op_bc,
+        [0xC0] = &&op_c0,
+        [0xDA] = &&op_da,
+        [0xFF] = &&op_ff,
+    };
+#pragma GCC diagnostic pop
+    int pc = 0, op;
+    uint32_t w;
+    NEXT;
+    op_03: {                              /* conv t1 -> t2 */
+        int t2 = (int)((w >> 20) & 0xF);
+        if (sp > 0 && (t2 == 2 || t2 == 3) && vt(st[sp - 1]) == V_REAL)
+            st[sp - 1].r = (double)(int64_t)st[sp - 1].r;
+        else if (sp > 0 && t2 == 4) {
+            Value v = st[sp - 1];
+            st[sp - 1] = v_real(v_truthy(v));
+            v_dec(v);
         }
-        case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09:
-        case 0x0A: case 0x0B: case 0x0C: case 0x0F: case 0x10: {
-            Value b = POP(), a = POP(), r;
-            if (op == 0x08 && vt(a) == V_STR && vt(b) == V_STR) {
-                int la = vs(a)->len, lb = vs(b)->len;
-                GmStr *s = str_new(la + lb);
-                memcpy(s->s, vs(a)->s, la);
-                memcpy(s->s + la, vs(b)->s, lb);
-                r = v_mks(s);
-            } else {
-                double x = v_num(a), y = v_num(b);
-                switch (op) {
-                case 0x04: r = v_real(x * y); break;
-                case 0x05: r = v_real(y != 0 ? x / y : 0); break;
-                case 0x06: r = v_real(y != 0 ? trunc(x / y) : 0); break;
-                case 0x07: r = v_real(y != 0 ? fmod(x, y) : 0); break;
-                case 0x08: r = v_real(x + y); break;
-                case 0x09: r = v_real(x - y); break;
-                case 0x0A: r = v_real((double)(to_int(a) & to_int(b))); break;
-                case 0x0B: r = v_real((double)(to_int(a) | to_int(b))); break;
-                case 0x0C: r = v_real((double)(to_int(a) ^ to_int(b))); break;
-                case 0x0F: r = v_real((double)(to_int(a) << to_int(b))); break;
-                default:   r = v_real((double)(to_int(a) >> to_int(b))); break;
-                }
-            }
-            v_dec(a); v_dec(b);
-            PUSH(r);
-            pc++;
-            break;
-        }
-        case 0x0D: {                              /* neg */
-            Value a = POP();
-            PUSH(v_real(-v_num(a)));
-            v_dec(a);
-            pc++;
-            break;
-        }
-        case 0x0E: {                              /* not: logical on bool */
-            Value a = POP();
-            if (t1 == 4) PUSH(v_real(!v_truthy(a)));
-            else PUSH(v_real((double)(~to_int(a))));
-            v_dec(a);
-            pc++;
-            break;
-        }
-        case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: {
-            Value b = POP(), a = POP();
-            int eq, c2 = cmp_vals(a, b, &eq);
-            bool r;
+        pc++;
+        NEXT;
+    }
+    op_arith: {                           /* mul div rem mod add sub and or xor shl shr */
+        Value b = POP(), a = POP(), r;
+        if (op == 0x08 && vt(a) == V_STR && vt(b) == V_STR) {
+            int la = vs(a)->len, lb = vs(b)->len;
+            GmStr *s = str_new(la + lb);
+            memcpy(s->s, vs(a)->s, la);
+            memcpy(s->s + la, vs(b)->s, lb);
+            r = v_mks(s);
+        } else {
+            double x = v_num(a), y = v_num(b);
             switch (op) {
-            case 0x11: r = !eq && c2 < 0; break;
-            case 0x12: r = eq || c2 < 0; break;
-            case 0x13: r = eq; break;
-            case 0x14: r = !eq; break;
-            case 0x15: r = eq || c2 > 0; break;
-            default:   r = !eq && c2 > 0; break;
+            case 0x04: r = v_real(x * y); break;
+            case 0x05: r = v_real(y != 0 ? x / y : 0); break;
+            case 0x06: r = v_real(y != 0 ? trunc(x / y) : 0); break;
+            case 0x07: r = v_real(y != 0 ? fmod(x, y) : 0); break;
+            case 0x08: r = v_real(x + y); break;
+            case 0x09: r = v_real(x - y); break;
+            case 0x0A: r = v_real((double)(to_int(a) & to_int(b))); break;
+            case 0x0B: r = v_real((double)(to_int(a) | to_int(b))); break;
+            case 0x0C: r = v_real((double)(to_int(a) ^ to_int(b))); break;
+            case 0x0F: r = v_real((double)(to_int(a) << to_int(b))); break;
+            default:   r = v_real((double)(to_int(a) >> to_int(b))); break;
             }
-            v_dec(a); v_dec(b);
-            PUSH(v_real(r));
+        }
+        v_dec(a); v_dec(b);
+        PUSH(r);
+        pc++;
+        NEXT;
+    }
+    op_0d: {                              /* neg */
+        Value a = POP();
+        PUSH(v_real(-v_num(a)));
+        v_dec(a);
+        pc++;
+        NEXT;
+    }
+    op_0e: {                              /* not: logical on bool */
+        Value a = POP();
+        if (T1 == 4) PUSH(v_real(!v_truthy(a)));
+        else PUSH(v_real((double)(~to_int(a))));
+        v_dec(a);
+        pc++;
+        NEXT;
+    }
+    op_11: {
+        Value b = POP(), a = POP();
+        int eq, c2 = cmp_vals(a, b, &eq);
+        bool r;
+        switch (op) {
+        case 0x11: r = !eq && c2 < 0; break;
+        case 0x12: r = eq || c2 < 0; break;
+        case 0x13: r = eq; break;
+        case 0x14: r = !eq; break;
+        case 0x15: r = eq || c2 > 0; break;
+        default:   r = !eq && c2 > 0; break;
+        }
+        v_dec(a); v_dec(b);
+        PUSH(v_real(r));
+        pc++;
+        NEXT;
+    }
+    op_41: {                              /* pop.v */
+        int ref = game_ref(g, &ins[pc]);
+        uint32_t opw; memcpy(&opw, &ins[pc + 1], 4);
+        int kind = (int)(opw >> 24);
+        int it = LOW, index = 0;
+        bool arr = false;
+        /* A compound assignment (x.v += 1, a[i] *= 2) is emitted as pop.i.*
+           and leaves the VALUE on top, the instance/index under it; a plain
+           one (pop.v.*) pushes the value first. Read in the wrong order the
+           instance id lands in the variable: Maldita Castilla's
+           `nnn.hspeed *= -1.5` sent the player off at 103,440 px a frame. */
+        bool value_on_top = T1 == 2 && (kind == 0x00 || kind == 0x80);
+        Value val = value_on_top ? POP() : v_real(0);
+        if (kind == 0x00) {
+            index = (int)to_int(st[sp - 1]); v_dec(POP());
+            Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
+            arr = true;
+        } else if (kind == 0x80) {
+            Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
+        }
+        if (!value_on_top) val = POP();
+        if (ref >= 0) set_var(&f, ref, it, arr, index, val);
+        else v_dec(val);
+        pc += 2;
+        NEXT;
+    }
+    op_82: {                              /* dup */
+        int k = (w & 0xFF) + 1;
+        for (int j = 0; j < k; j++) {
+            Value v = st[sp - k + j];
+            v_inc(v);
+            PUSH(v);
+        }
+        pc++;
+        NEXT;
+    }
+    op_9d: ret = POP(); goto done;        /* ret */
+    op_9e: goto done;                     /* exit */
+    op_9f: v_dec(POP()); pc++; NEXT;      /* popz */
+    op_b7: pc += BOFF; NEXT;
+    op_b8: {
+        Value v = POP();
+        bool t = v_truthy(v);
+        v_dec(v);
+        if ((op == 0xB8) == t) pc += BOFF; else pc++;
+        NEXT;
+    }
+    op_bb: {                              /* pushenv */
+        Value tv = POP();
+        int target = (int)to_int(tv);
+        v_dec(tv);
+        if (nenv >= 32) { fprintf(stderr, "with nested too deep\n"); goto done; }
+        Env *e = &env[nenv++];
+        e->self = f.self; e->other = f.other;
+        Inst **lst = NULL;
+        e->n = target_list(target, f.self, f.other, &lst);
+        e->list = lst;
+        e->idx = 0;
+        if (e->n == 0) { pc += BOFF; NEXT; }
+        f.other = e->self;
+        f.self = lst[0];
+        pc++;
+        NEXT;
+    }
+    op_bc: {                              /* popenv */
+        if (nenv == 0) { pc++; NEXT; }
+        Env *e = &env[nenv - 1];
+        if ((w & 0x00FFFFFF) == 0xF00000) {    /* break/exit inside the with: */
+            e->idx = e->n;                     /* drop the environment, no loop */
+            f.self = e->self; f.other = e->other;
+            free(e->list);
+            nenv--;
             pc++;
+            NEXT;
+        }
+        e->idx++;
+        while (e->idx < e->n && e->list[e->idx]->dead) e->idx++;
+        if (e->idx < e->n) {
+            f.self = e->list[e->idx];
+            pc += BOFF;
+        } else {
+            f.self = e->self; f.other = e->other;
+            free(e->list);
+            nenv--;
+            pc++;
+        }
+        NEXT;
+    }
+    op_c0: {                              /* push */
+        switch (T1) {
+        case 0: { double d; memcpy(&d, &ins[pc + 1], 8); PUSH(v_real(d)); pc += 3; break; }
+        case 1: { float fl; memcpy(&fl, &ins[pc + 1], 4); PUSH(v_real(fl)); pc += 2; break; }
+        case 2: case 4: { int32_t v; memcpy(&v, &ins[pc + 1], 4); PUSH(v_real(v)); pc += 2; break; }
+        case 3: { int64_t v; memcpy(&v, &ins[pc + 1], 8); PUSH(v_real((double)v)); pc += 3; break; }
+        case 6: {
+            uint32_t si; memcpy(&si, &ins[pc + 1], 4);
+            PUSH(v_strconst(si));
+            pc += 2;
             break;
         }
-        case 0x41: {                              /* pop.v */
+        case 0xF: PUSH(v_real(LOW)); pc++; break;
+        case 5: {
             int ref = game_ref(g, &ins[pc]);
             uint32_t opw; memcpy(&opw, &ins[pc + 1], 4);
             int kind = (int)(opw >> 24);
-            int it = low, index = 0;
+            int it = LOW, index = 0;
             bool arr = false;
-            /* A compound assignment (x.v += 1, a[i] *= 2) is emitted as pop.i.*
-               and leaves the VALUE on top, the instance/index under it; a plain
-               one (pop.v.*) pushes the value first. Read in the wrong order the
-               instance id lands in the variable: Maldita Castilla's
-               `nnn.hspeed *= -1.5` sent the player off at 103,440 px a frame. */
-            bool value_on_top = t1 == 2 && (kind == 0x00 || kind == 0x80);
-            Value val = value_on_top ? POP() : v_real(0);
             if (kind == 0x00) {
-                index = (int)to_int(st[sp - 1]); v_dec(POP());
+                Value ix = POP(); index = (int)to_int(ix); v_dec(ix);
                 Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
                 arr = true;
             } else if (kind == 0x80) {
                 Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
             }
-            if (!value_on_top) val = POP();
-            if (ref >= 0) set_var(&f, ref, it, arr, index, val);
-            else v_dec(val);
+            PUSH(ref >= 0 ? get_var(&f, ref, it, arr, index) : v_real(0));
             pc += 2;
             break;
         }
-        case 0x82: {                              /* dup */
-            int k = (w & 0xFF) + 1;
-            for (int j = 0; j < k; j++) {
-                Value v = st[sp - k + j];
-                v_inc(v);
-                PUSH(v);
-            }
-            pc++;
-            break;
-        }
-        case 0x9D: ret = POP(); goto done;        /* ret */
-        case 0x9E: goto done;                     /* exit */
-        case 0x9F: v_dec(POP()); pc++; break;     /* popz */
-        case 0xB7: pc += boff; break;
-        case 0xB8: case 0xB9: {
-            Value v = POP();
-            bool t = v_truthy(v);
-            v_dec(v);
-            if ((op == 0xB8) == t) pc += boff; else pc++;
-            break;
-        }
-        case 0xBB: {                              /* pushenv */
-            Value tv = POP();
-            int target = (int)to_int(tv);
-            v_dec(tv);
-            if (nenv >= 32) { fprintf(stderr, "with nested too deep\n"); goto done; }
-            Env *e = &env[nenv++];
-            e->self = f.self; e->other = f.other;
-            Inst **lst = NULL;
-            e->n = target_list(target, f.self, f.other, &lst);
-            e->list = lst;
-            e->idx = 0;
-            if (e->n == 0) { pc += boff; break; }
-            f.other = e->self;
-            f.self = lst[0];
-            pc++;
-            break;
-        }
-        case 0xBC: {                              /* popenv */
-            if (nenv == 0) { pc++; break; }
-            Env *e = &env[nenv - 1];
-            if ((w & 0x00FFFFFF) == 0xF00000) {    /* break/exit inside the with: */
-                e->idx = e->n;                     /* drop the environment, no loop */
-                f.self = e->self; f.other = e->other;
-                free(e->list);
-                nenv--;
-                pc++;
-                break;
-            }
-            e->idx++;
-            while (e->idx < e->n && e->list[e->idx]->dead) e->idx++;
-            if (e->idx < e->n) {
-                f.self = e->list[e->idx];
-                pc += boff;
-            } else {
-                f.self = e->self; f.other = e->other;
-                free(e->list);
-                nenv--;
-                pc++;
-            }
-            break;
-        }
-        case 0xC0: {                              /* push */
-            switch (t1) {
-            case 0: { double d; memcpy(&d, &ins[pc + 1], 8); PUSH(v_real(d)); pc += 3; break; }
-            case 1: { float fl; memcpy(&fl, &ins[pc + 1], 4); PUSH(v_real(fl)); pc += 2; break; }
-            case 2: case 4: { int32_t v; memcpy(&v, &ins[pc + 1], 4); PUSH(v_real(v)); pc += 2; break; }
-            case 3: { int64_t v; memcpy(&v, &ins[pc + 1], 8); PUSH(v_real((double)v)); pc += 3; break; }
-            case 6: {
-                uint32_t si; memcpy(&si, &ins[pc + 1], 4);
-                PUSH(v_strconst(si));
-                pc += 2;
-                break;
-            }
-            case 0xF: PUSH(v_real(low)); pc++; break;
-            case 5: {
-                int ref = game_ref(g, &ins[pc]);
-                uint32_t opw; memcpy(&opw, &ins[pc + 1], 4);
-                int kind = (int)(opw >> 24);
-                int it = low, index = 0;
-                bool arr = false;
-                if (kind == 0x00) {
-                    Value ix = POP(); index = (int)to_int(ix); v_dec(ix);
-                    Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
-                    arr = true;
-                } else if (kind == 0x80) {
-                    Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
-                }
-                PUSH(ref >= 0 ? get_var(&f, ref, it, arr, index) : v_real(0));
-                pc += 2;
-                break;
-            }
-            default:
-                fprintf(stderr, "push of type %d in %s\n", t1, c->name);
-                goto done;
-            }
-            break;
-        }
-        case 0xDA: {                              /* call */
-            int ref = game_ref(g, &ins[pc]);
-            int argn = (uint16_t)low;
-            Value args[16];
-            for (int k = 0; k < argn; k++) {
-                Value a = POP();
-                if (k < 16) args[k] = a; else v_dec(a);
-            }
-            if (argn > 16) argn = 16;
-            Value r = v_real(0);
-            R->st_calls++;
-            vtop = base + sp;                     /* a nested vm_run starts above */
-            if (ref >= 0) {
-                int fi = ref & 0x3FFFFFFF;
-                BuiltinFn b;
-                if (g->func_script[fi] >= 0)        /* one of the game's scripts */
-                    r = vm_run(g->script_code[g->func_script[fi]], f.self, f.other, argn, args);
-                else if ((b = func_fn[fi]))
-                    r = b(f.self, f.other, argn, args);
-                else unimplemented(game_func_name(g, fi));
-            }
-            for (int k = 0; k < argn; k++) v_dec(args[k]);
-            PUSH(r);
-            pc += 2;
-            break;
-        }
-        case 0xFF: pc++; break;                   /* break: debugger trap */
         default:
-            fprintf(stderr, "opcode %02x in %s at %d\n", op, c->name, pc);
+            fprintf(stderr, "push of type %d in %s\n", T1, c->name);
             goto done;
         }
+        NEXT;
     }
+    op_da: {                              /* call */
+        int ref = game_ref(g, &ins[pc]);
+        int argn = (uint16_t)LOW;
+        Value args[16];
+        for (int k = 0; k < argn; k++) {
+            Value a = POP();
+            if (k < 16) args[k] = a; else v_dec(a);
+        }
+        if (argn > 16) argn = 16;
+        Value r = v_real(0);
+        R->st_calls++;
+        vtop = base + sp;                     /* a nested vm_run starts above */
+        if (ref >= 0) {
+            int fi = ref & 0x3FFFFFFF;
+            BuiltinFn b;
+            if (g->func_script[fi] >= 0)        /* one of the game's scripts */
+                r = vm_run(g->script_code[g->func_script[fi]], f.self, f.other, argn, args);
+            else if ((b = func_fn[fi]))
+                r = b(f.self, f.other, argn, args);
+            else unimplemented(game_func_name(g, fi));
+        }
+        for (int k = 0; k < argn; k++) v_dec(args[k]);
+        PUSH(r);
+        pc += 2;
+        NEXT;
+    }
+    op_ff: pc++; NEXT;                    /* break: debugger trap */
+    op_bad:
+        fprintf(stderr, "opcode %02x in %s at %d\n", op, c->name, pc);
+        goto done;
+#undef NEXT
+#undef T1
+#undef LOW
+#undef BOFF
+#undef COUNT_OP
     goto done;
 overflow:
     fprintf(stderr, "stack overflow in %s\n", c->name);

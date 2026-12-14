@@ -135,7 +135,10 @@ hash index of them (Spelunky's player looked through ~89 names for each of
 ~570 reads a frame): 5.67 M, for 8 KB more in the level (611 KB). The
 mixer visited all 32 voices for every sample; it now runs each playing
 voice over a block of 256 into 32-bit sums, clamped once (the same
-output, bit for bit): 5.44 M.
+output, bit for bit): 5.44 M. The VM's handlers end by decoding the next
+instruction and jumping straight to its handler (labels as values), each
+taking only the fields it uses, and the console build counts no ops:
+5.23 M (the VM itself -19%), 1.7 KB more code.
 
 It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
 which leaves a `with` early (`break`/`exit` inside one); a room's creation
