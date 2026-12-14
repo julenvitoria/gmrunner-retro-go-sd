@@ -34,6 +34,8 @@ was downloaded (zip, apk, 7z, a directory), see the main README.
   (Zelda's START/SELECT -> Space/Shift). PAUSE/SET is the firmware's menu.
 - **Saves** go to `/data/gmr/<pack name>/`.
 - **Not yet:** save states, per-game key mapping, scaling, frame skipping.
+  A 45 MB pack fills most of the flash cache (~50 MB on a 64 MB console
+  with the stock firmware kept), shared by every cached game.
   The launcher's resume-at-boot asks to start paused; with no save state to
   hold still for, the core starts running.
 
@@ -73,6 +75,14 @@ as on the PC, and carries the music from the title on, at the level the
 menu volume (31 of 255 by default) gives the PC's mix (`gmr_snd_*` watch
 the mix and what was written). Super Crate Box (240x160, centred) boots to
 its name prompt, and A types a `z` into it.
+
+Maldita Castilla (bytecode 14, 288x216 centred, `gmr_prep.py` from its
+folder: 45.5 MB, music kept as Ogg): the firmware takes ~65 s of gwemu time
+to cache the pack into flash, then the ROM check, intro, title, the king's
+cutscene and the map run at 60 frames a second, and with A (Z) pressed
+every few seconds and then right and jumps, the player reaches level 1-1 and
+plays it (score, lives, timer). The Ogg music decodes on the console (the
+mix carries it from the intro on); heap 216 KB at most, nothing refused.
 
 Two things the console's C library does differently: it has no floating
 point in printf (numbers are written by `src/fmt.c`, on both builds, checked
