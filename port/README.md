@@ -58,6 +58,17 @@ was downloaded (zip, apk, 7z, a directory), see the main README.
 - **Sound** is mixed at 22,050 Hz, and a voice at another rate is stepped
   through without a filter: `gmr_prep.py` resamples (low-passed) whatever
   is faster when it packs, so nothing is stepped over on the console.
+  A frame's mix goes into a 4,096-sample ring that the firmware's SAI DMA
+  interrupt plays from (`pcm_attach`/`pcm_fill`), at most three frames
+  queued; a frame draws only with more than one queued, else it runs
+  without drawing and the queue refills. Written straight into the DMA
+  half, as at first, a frame over 16.7 ms left the half playing the sound
+  of two frames before and the next frame wrote over the one after: under
+  gwemu `--icount 2`, Maldita Castilla to level 1-1, 294 halves overwritten
+  and 301 played stale in 5,595 frames, and 199 stretches of the SAI's
+  recording a copy of the audio 33 ms before -- the crackle heard on the
+  console. With the ring: none, no silence (`gmr_snd_under`, the samples
+  the DMA did not find, is 0), and as many frames drawn (5,413 of 5,752).
   The launcher's resume-at-boot asks to start paused; with no save state to
   hold still for, the core starts running.
 

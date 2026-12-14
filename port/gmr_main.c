@@ -11,9 +11,10 @@
    (draw_set_fb16), its frame centred on the 320x240 panel, and the buffers
    swap at the end of the frame. Every frame is cleared by the runner
    (draw_frame), so nothing relies on the previous frame being there.
-   Sound: the runner's stereo mix at SAMPLE_RATE, summed to mono, scaled by
-   the menu volume, one DMA half-buffer per game frame. Pacing: the
-   firmware's frame loop at the room's speed, and the audio DMA. */
+   Sound: the runner's stereo mix at SAMPLE_RATE, summed to mono, a game
+   frame's worth into a ring the firmware's DMA interrupt plays from (the
+   menu volume applied there). Pacing: the firmware's frame loop at the
+   room's speed, and the ring, kept at most two frames full. */
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -48,6 +49,8 @@ volatile uint32_t gmr_stage, gmr_frames, gmr_heap_used, gmr_heap_peak;
 /* and the sound: the menu volume, muted, the half-buffer, the loudest
    sample of the last mix and of what was written */
 volatile uint32_t gmr_snd_vol, gmr_snd_muted, gmr_snd_len, gmr_snd_mixpeak, gmr_snd_outpeak;
+volatile uint32_t gmr_snd_under;            /* samples the DMA found the ring without (silence) */
+volatile uint32_t gmr_snd_fill;             /* samples queued when the last frame's were added */
 /* and the work: DWT cycles of a game frame (runtime_frame and the sound mix,
    not the waits), the mean and the most over the last 64 frames. On the
    console these are real cycles (280 MHz: 4.67 M a frame at 60 fps); under
@@ -212,41 +215,104 @@ static int room_speed(void)
     return s > 0 ? s : 30;
 }
 
+/* The mix goes into a ring that the firmware's SAI DMA interrupt empties
+   (pcm_fill: one DMA half at a time, the menu volume applied there), not
+   into the DMA half itself. Written straight into the half, the frame's
+   sound had to land before that half started playing: a frame over 16.7 ms
+   -- which a game running behind, as Maldita Castilla does with frames
+   skipped, has every few frames -- left the half to play its sound of two
+   frames before, and the next frame, run without waiting, wrote over the
+   one after. Now the loop waits only while QUEUE frames of sound are
+   queued: the game keeps the DMA's pace as before, and a frame up to that
+   late is absorbed by the queue instead of heard. */
+#define RING 4096                           /* samples, a power of two: 186 ms */
+static int16_t ring[RING];
+static volatile uint16_t ring_head, ring_tail;
+static int frame_n;                         /* samples a game frame */
+#define QUEUE 3                             /* frames of sound queued at most */
+static uint32_t snd_edges;                  /* dma_counter, and the ring's tail, at the last frame */
+static uint16_t snd_tail;
+
+static int ring_fill(void) { return (ring_head - ring_tail) & (RING - 1); }
+
 static void audio_restart(void)
 {
-    int n = SAMPLE_RATE / speed;
-    if (n > AUDIO_BUFFER_LENGTH) n = AUDIO_BUFFER_LENGTH;
+    frame_n = SAMPLE_RATE / speed;
+    if (frame_n > AUDIO_BUFFER_LENGTH) frame_n = AUDIO_BUFFER_LENGTH;
     common_emu_state.frame_time_10us = (int16_t)(100000 / speed);
     audio_stop_playing();
     audio_clear_buffers();
-    audio_start_playing((uint16_t)n);
+    audio_start_playing((uint16_t)frame_n);  /* drops the ring's owner: take it back */
+    pcm_attach(ring, RING, &ring_head, &ring_tail);
+    pcm_audio_enable(1);
+    snd_edges = dma_counter;
+    snd_tail = ring_tail;
+}
+
+static void audio_release(void)
+{
+    pcm_audio_enable(0);
+    audio_stop_playing();
 }
 
 static void audio_submit(void)
 {
-    int n = audio_get_buffer_length();
-    if (n > AUDIO_BUFFER_LENGTH) n = AUDIO_BUFFER_LENGTH;
+    int n = frame_n;
     audio_mix(mix, n, SAMPLE_RATE);          /* always: voices advance with the game */
-    int16_t *out = audio_get_active_buffer();
     gmr_snd_len = (uint32_t)n;
-    if (!out) return;
     gmr_snd_muted = common_emu_sound_loop_is_muted();
-    if (gmr_snd_muted) {
-        memset(out, 0, (size_t)n * sizeof(int16_t));
-        return;
-    }
     int vol = common_emu_sound_get_volume();  /* 0..255 */
     gmr_snd_vol = (uint32_t)vol;
+    pcm_audio_set(vol, !gmr_snd_muted);
+    pcm_audio_enable(1);                     /* in case the menu restarted the DMA */
+    {   /* each DMA half takes frame_n samples; what it did not find was silence */
+        uint32_t e = dma_counter;
+        uint16_t tl = ring_tail;
+        int due = (int)(e - snd_edges) * n, took = (tl - snd_tail) & (RING - 1);
+        if (due > took && !gmr_snd_muted && gmr_frames > 8
+            && e - snd_edges <= QUEUE + 4)  /* not the game held (menu, load) */
+            gmr_snd_under += (uint32_t)(due - took);
+        snd_edges = e;
+        snd_tail = tl;
+    }
+    int fill = ring_fill();
+    gmr_snd_fill = (uint32_t)fill;
+    if (fill + n >= RING) return;            /* cannot happen while paced */
+    uint16_t h = ring_head;
     int mp = 0, op = 0;
     for (int k = 0; k < n; k++) {
-        int s = (mix[2 * k] + mix[2 * k + 1]) * vol >> 9;
-        out[k] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
+        int s = (mix[2 * k] + mix[2 * k + 1]) >> 1;
+        ring[h] = (int16_t)s;
+        h = (uint16_t)((h + 1) & (RING - 1));
         int m = mix[2 * k] < 0 ? -mix[2 * k] : mix[2 * k];
         if (m > mp) mp = m;
-        if ((out[k] < 0 ? -out[k] : out[k]) > op) op = out[k] < 0 ? -out[k] : out[k];
+        int o = (s < 0 ? -s : s) * vol >> 8;
+        if (o > op) op = o;
     }
+    __asm__ volatile("" ::: "memory");      /* the samples before the head that shows them */
+    ring_head = h;
     if (mp) gmr_snd_mixpeak = (uint32_t)mp;
     if (op) gmr_snd_outpeak = (uint32_t)op;
+}
+
+/* whether the frame about to run may draw: a drawn frame can take more
+   than a DMA half (Maldita Castilla's do, on the console), so it starts
+   only with more than one frame of sound queued; otherwise the frame runs
+   without drawing, which is quick, and the queue fills back up. The
+   firmware's pacer would let the game fall two frames behind before it
+   skipped a drawing -- the whole queue. */
+static bool audio_can_draw(void)
+{
+    return ring_fill() > frame_n;
+}
+
+/* the frame's pacing: no more than QUEUE frames of sound queued */
+static void audio_pace(void)
+{
+    while (ring_fill() > (QUEUE - 1) * frame_n) {
+        uint32_t d = dma_counter;
+        while (dma_counter == d) cpumon_sleep();
+    }
 }
 
 /* ------------------------------------------------------- firmware callbacks */
@@ -271,6 +337,7 @@ static void sleep_wake(void)
 static void fail(const char *what, const char *detail)
 {
     gmr_stage = ST_FAILED;
+    audio_release();
     printf("gmrunner: %s %s\n", what, detail ? detail : "");
     gw_firmware_abi()->draw_error_screen("gmrunner", what, detail ? detail : "");
     lcd_swap();
@@ -384,7 +451,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     common_emu_enable_dwt_cycles();
     for (;;) {
         wdog_refresh();
-        bool draw = common_emu_frame_loop();
+        bool draw = common_emu_frame_loop() && audio_can_draw();
         odroid_gamepad_state_t joy;
         odroid_input_read_gamepad(&joy);
         common_emu_input_loop(&joy, options, &repaint);
@@ -397,7 +464,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         gmr_skipped += !draw;
         uint32_t c0 = common_emu_get_dwt_cycles();
         runtime_frame();
-        if (R->quit) odroid_system_switch_app(0);
+        if (R->quit) { audio_release(); odroid_system_switch_app(0); }
         gmr_frames++;
         gmr_tick = HAL_GetTick();
         if ((gmr_frames & 31) == 0) {
@@ -432,6 +499,6 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
                 sum = top = k = 0;
             }
         }
-        common_emu_sound_sync(false);
+        audio_pace();
     }
 }
