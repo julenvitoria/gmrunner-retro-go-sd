@@ -175,10 +175,11 @@ typedef struct Room {
        room_inst()/room_tile() when the room loads (a copy of every room's
        would cost 166 KB of RAM in Super Crate Box); so do its backgrounds
        and views, read with room_bgs()/room_views() (760 bytes a room), but
-       for the views room_set_view() gave it: views_set, 8 of them */
-    int ninst, ntiles, nbg, nview;
+       for the views room_set_view() gave it: nvset of them, each with its
+       index (Spelunky sets view 0 of 29 rooms) */
+    int ninst, ntiles, nbg, nview, nvset;
     const uint32_t *inst_list, *tile_list, *bg_list, *view_list;
-    RoomView *views_set;
+    struct RoomViewSet { int k; RoomView v; } *vset;
 } Room;
 
 typedef struct PathPt { float x, y, speed; } PathPt;

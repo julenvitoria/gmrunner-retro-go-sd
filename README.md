@@ -85,6 +85,7 @@ RGB565 framebuffer, which the console takes from the LCD instead.
 | instance variable names shared by object (up to 4 orders), sized at once | 669 KB | 655 KB |
 | rooms' backgrounds and views read in the file | 654 KB | 643 KB |
 | code entries and variable/function names read in the file | 624 KB | 617 KB |
+| `room_set_view` keeps only the views it sets | 618 KB | 603 KB |
 
 Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
 Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,

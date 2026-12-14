@@ -134,12 +134,12 @@ void room_bgs(const Game *g, const Room *rm, RoomBg out[8])
 
 void room_views(const Game *g, const Room *rm, RoomView out[8])
 {
-    if (rm->views_set) { memcpy(out, rm->views_set, 8 * sizeof(RoomView)); return; }
     memset(out, 0, 8 * sizeof(RoomView));
     for (int k = 0; k < rm->nview && k < 8; k++) {
         uint32_t v; memcpy(&v, &rm->view_list[k], 4);
         memcpy(&out[k], g->d + v, sizeof(RoomView));
     }
+    for (int j = 0; j < rm->nvset; j++) out[rm->vset[j].k] = rm->vset[j].v;
 }
 
 void room_tile(const Game *g, const Room *rm, int k, RoomTile *rt)
