@@ -125,7 +125,7 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_SOLID: return v_real(i->solid);
     case B_PERSISTENT: return v_real(i->persistent);
     case B_MASK: return v_real(i->mask);
-    case B_ALARM: return v_real(ix >= 0 && ix < NALARM ? i->alarm[ix] : -1);
+    case B_ALARM: return v_real(ix >= 0 && ix < NALARM && i->ext ? i->ext->alarm[ix] : -1);
     case B_OBJECT: return v_real(i->obj);
     case B_ID: return v_real(i->id);
     case B_BBOX_L: inst_bbox(i, i->x, i->y, &l, &t, &r, &bo); return v_real(floor(l));
@@ -133,10 +133,10 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_BBOX_T: inst_bbox(i, i->x, i->y, &l, &t, &r, &bo); return v_real(floor(t));
     case B_BBOX_B: inst_bbox(i, i->x, i->y, &l, &t, &r, &bo); return v_real(ceil(bo) - 1);
     case B_PATH_INDEX: return v_real(i->path);
-    case B_PATH_POS: return v_real(i->path_pos);
-    case B_PATH_SPEED: return v_real(i->path_speed);
-    case B_PATH_SCALE: return v_real(i->path_scale);
-    case B_PATH_ORIENT: return v_real(i->path_orient);
+    case B_PATH_POS: return v_real(i->ext ? i->ext->path_pos : 0);
+    case B_PATH_SPEED: return v_real(i->ext ? i->ext->path_speed : 0);
+    case B_PATH_SCALE: return v_real(i->ext ? i->ext->path_scale : 1);
+    case B_PATH_ORIENT: return v_real(i->ext ? i->ext->path_orient : 0);
     case B_SPRITE_W: {
         Game *g = R->g;
         return v_real(i->sprite >= 0 ? g->sprites[i->sprite].w * i->xscale : 0);
@@ -238,11 +238,11 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_SOLID: i->solid = v_truthy(val); return true;
     case B_PERSISTENT: i->persistent = v_truthy(val); return true;
     case B_MASK: i->mask = (int)x; inst_moved(i); return true;
-    case B_ALARM: if (ix >= 0 && ix < NALARM) i->alarm[ix] = x; return true;
-    case B_PATH_POS: i->path_pos = x; return true;
-    case B_PATH_SPEED: i->path_speed = x; return true;
-    case B_PATH_SCALE: i->path_scale = x; return true;
-    case B_PATH_ORIENT: i->path_orient = x; return true;
+    case B_ALARM: if (ix >= 0 && ix < NALARM && inst_ext(i)) i->ext->alarm[ix] = x; return true;
+    case B_PATH_POS: if (inst_ext(i)) i->ext->path_pos = x; return true;
+    case B_PATH_SPEED: if (inst_ext(i)) i->ext->path_speed = x; return true;
+    case B_PATH_SCALE: if (inst_ext(i)) i->ext->path_scale = x; return true;
+    case B_PATH_ORIENT: if (inst_ext(i)) i->ext->path_orient = x; return true;
     case B_IMAGE_NUMBER: case B_OBJECT: case B_ID: case B_BBOX_L: case B_BBOX_R:
     case B_BBOX_T: case B_BBOX_B: case B_PATH_INDEX: case B_SPRITE_W: case B_SPRITE_H:
         return true;
@@ -599,26 +599,27 @@ FN(action_set_alarm)
 {
     UNUSED;
     int a = (int)N(1);
-    if (self && a >= 0 && a < NALARM) self->alarm[a] = N(0);
+    if (self && a >= 0 && a < NALARM && inst_ext(self)) self->ext->alarm[a] = N(0);
     return v_real(0);
 }
 
 FN(path_start)
 {
     UNUSED;
-    if (!self) return v_real(0);
+    InstExt *e = self ? inst_ext(self) : NULL;
+    if (!e) return v_real(0);
     self->path = (int)N(0);
-    self->path_speed = N(1);
-    self->path_end = (int)N(2);
-    self->path_pos = 0;
+    e->path_speed = N(1);
+    e->path_end = (int)N(2);
+    e->path_pos = 0;
     if (self->path >= 0 && self->path < R->g->npaths && v_truthy(A(3))) {
         PathPt p0;
         memcpy(&p0, &R->g->paths[self->path].pt[0], sizeof p0);
-        self->path_x0 = p0.x;
-        self->path_y0 = p0.y;
+        e->path_x0 = p0.x;
+        e->path_y0 = p0.y;
     } else {
-        self->path_x0 = self->x;
-        self->path_y0 = self->y;
+        e->path_x0 = self->x;
+        e->path_y0 = self->y;
     }
     return v_real(0);
 }

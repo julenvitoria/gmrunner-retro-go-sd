@@ -156,8 +156,6 @@ static Inst *inst_new(int obj, double x, double y, int id)
     i->alpha = 1;
     i->blend = 0xFFFFFF;
     i->path = -1;
-    i->path_scale = 1;
-    for (int k = 0; k < NALARM; k++) i->alarm[k] = -1;
     if (R->ninst == R->cap) {
         R->cap = R->cap ? R->cap * 2 : 256;
         R->inst = realloc(R->inst, R->cap * sizeof(Inst *));
@@ -191,8 +189,19 @@ Value *inst_var(Inst *i, int var, bool create)
     return &i->vs[i->nvs++].v;
 }
 
+InstExt *inst_ext(Inst *i)
+{
+    if (i->ext) return i->ext;
+    InstExt *e = calloc(1, sizeof *e);
+    if (!e) return NULL;
+    for (int k = 0; k < NALARM; k++) e->alarm[k] = -1;
+    e->path_scale = 1;
+    return i->ext = e;
+}
+
 static void inst_free(Inst *i)
 {
+    free(i->ext);
     for (int k = 0; k < i->nvs; k++) v_dec(i->vs[k].v);
     free(i->vs);
     free(i);
@@ -632,24 +641,25 @@ static void motion(Inst *i)
         i->hspeed += i->gravity * cos(rad);
         i->vspeed -= i->gravity * sin(rad);
     }
-    if (i->path >= 0 && i->path < R->g->npaths) {
+    if (i->path >= 0 && i->path < R->g->npaths && i->ext) {
         Path *p = &R->g->paths[i->path];
+        InstExt *pe = i->ext;
         if (p->length > 0) {
-            i->path_pos += i->path_speed / (p->length * i->path_scale);
+            pe->path_pos += pe->path_speed / (p->length * pe->path_scale);
             bool ended = false;
-            if (i->path_pos >= 1 || i->path_pos < 0) {
-                switch (i->path_end) {
-                case 1: i->path_pos = fmod(i->path_pos + 1, 1); break;
-                case 2: i->path_pos = fmod(i->path_pos + 1, 1);
-                        i->path_x0 = i->x; i->path_y0 = i->y; break;
-                case 3: i->path_speed = -i->path_speed;
-                        i->path_pos = i->path_pos < 0 ? 0 : 1; break;
-                default: i->path_pos = i->path_pos < 0 ? 0 : 1; ended = true; break;
+            if (pe->path_pos >= 1 || pe->path_pos < 0) {
+                switch (pe->path_end) {
+                case 1: pe->path_pos = fmod(pe->path_pos + 1, 1); break;
+                case 2: pe->path_pos = fmod(pe->path_pos + 1, 1);
+                        pe->path_x0 = i->x; pe->path_y0 = i->y; break;
+                case 3: pe->path_speed = -pe->path_speed;
+                        pe->path_pos = pe->path_pos < 0 ? 0 : 1; break;
+                default: pe->path_pos = pe->path_pos < 0 ? 0 : 1; ended = true; break;
                 }
                 event_perform(i, i, EV_OTHER, 8);
             }
             /* position along the polyline */
-            double want = i->path_pos * p->length, acc = 0;
+            double want = pe->path_pos * p->length, acc = 0;
             int segs = p->n - 1 + (p->closed ? 1 : 0);
             PathPt a, b;
             memcpy(&a, &p->pt[0], sizeof a);
@@ -668,8 +678,8 @@ static void motion(Inst *i)
                 acc += sl;
             }
             PathPt p0; memcpy(&p0, &p->pt[0], sizeof p0);
-            i->x = i->path_x0 + (px - p0.x) * i->path_scale;
-            i->y = i->path_y0 + (py - p0.y) * i->path_scale;
+            i->x = pe->path_x0 + (px - p0.x) * pe->path_scale;
+            i->y = pe->path_y0 + (py - p0.y) * pe->path_scale;
             inst_moved(i);
             if (ended) i->path = -1;
         }
@@ -879,11 +889,13 @@ static void ev_step(Inst *i) { event_perform(i, i, EV_STEP, 0); }
 static void ev_end(Inst *i) { event_perform(i, i, EV_STEP, 2); }
 static void ev_alarms(Inst *i)
 {
+    if (!i->ext) return;
     for (int a = 0; a < NALARM && !i->dead; a++) {
-        if (i->alarm[a] < 0) continue;
-        i->alarm[a] -= 1;
-        if (i->alarm[a] <= 0) {
-            i->alarm[a] = -1;
+        double *al = i->ext->alarm;
+        if (al[a] < 0) continue;
+        al[a] -= 1;
+        if (al[a] <= 0) {
+            al[a] = -1;
             event_perform(i, i, EV_ALARM, a);
         }
     }

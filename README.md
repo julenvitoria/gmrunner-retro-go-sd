@@ -61,20 +61,27 @@ box re-files the instance; `GMR_GRID_CHECK=1` makes the PC build check each
 grid answer against a full scan and abort on a difference (none in the
 Spelunky, Super Crate Box and Maldita Castilla runs).
 
-Memory, measured with massif on a 32-bit PC build (4-byte pointers, as on
-the console; the pack is mapped, as flash will be), over the same run into
-the level: about 1.38 MB of heap in the level, 150 KB of it the RGB565
-framebuffer the console takes from the LCD. The instances are 270 KB (384
-bytes each on ARM, 96 of them alarms), their variables 213 KB, the tables
-copied out of the pack about 230 KB. Spelunky's effects are Ogg, and every
-Ogg that plays holds a Vorbis decoder: 348 KB at the peak. `pack.py` now
-decodes Ogg sounds of up to 10 s (`--ogg-max`) to IMA ADPCM: the peak went
-from 1,571 to 1,393 KB, with the same pixels and log and the mix at 33.7 dB
-SNR. The music's one decoder is still 174 KB; `--ogg-max 1000` converts it
-too (1,217 KB peak) at the price of a 12.8 MB pack instead of 7.1;
-`--music-rate 22050` decodes the music to mono 22.05 kHz ADPCM instead --
-the console has one speaker -- for the same 1,217 KB and an 8.2 MB pack
-(the mono mix against the stereo one: 25.5 dB SNR below 8 kHz).
+Memory, measured with massif on a 32-bit PC build with `-malign-double`
+(4-byte pointers and 8-byte-aligned doubles, as on the console; without the
+flag i386 packs doubles to 4 and reads low), over the same run into the
+level; the pack is mapped, as flash will be. Figures include the 150 KB
+RGB565 framebuffer, which the console takes from the LCD instead.
+
+| step | peak | in the level |
+|---|---|---|
+| all sounds Ogg | ~1,700 KB | ~1,510 KB |
+| effects to ADPCM (`--ogg-max`, default 10 s) | 1,526 KB | 1,507 KB |
+| music too, mono 22.05 kHz (`--music-rate 22050`) | 1,351 KB | 1,333 KB |
+| `Inst` 384 -> 224 bytes, `Value` 16 -> 12 | 1,107 KB | 1,095 KB |
+
+Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
+Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,
+pixels and log are unchanged; the effects mix at 33.7 dB SNR, the mono
+music against the stereo at 25.5 dB below 8 kHz; the pack is 7.1 MB, or
+8.2 with the music converted. An instance's alarms and path state (152
+bytes) now live apart, made on the first write: a level's 700 blocks never
+set one. A `Value` puts its payload first and is packed to 4-byte
+alignment, which a Cortex-M7 loads a double from at no cost.
 
 Then the drawing, half of what was left. An image with no partial alpha
 stores each pixel of its row tokens as it is (the format never puts index 0

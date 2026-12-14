@@ -28,13 +28,18 @@ typedef struct GmStr {
 
 struct GmArr;
 
-typedef struct Value {
-    uint8_t t;
+/* 12 bytes, not 16: the payload first and the struct packed to 4-byte
+   alignment, so the type byte no longer pads out a second 8-byte word. A
+   Cortex-M7 loads a double from any word-aligned address (VLDR/LDRD), so
+   nothing is slower; every instance variable, global, array element and
+   map value is a third smaller. */
+typedef struct __attribute__((packed, aligned(4))) Value {
     union {
         double r;
         GmStr *s;
         struct GmArr *a;
     };
+    uint8_t t;
 } Value;
 
 /* GMS1 arrays: up to two dimensions, rows grown on write. Copy semantics
@@ -214,6 +219,17 @@ void room_tile(const Game *g, const Room *rm, int k, RoomTile *out);
 
 #define NALARM 12
 
+/* What most instances never use -- a Spelunky level's 700 blocks set no
+   alarm and follow no path -- kept apart and made on the first write
+   (inst_ext): 152 bytes an instance saved. Without it the alarms read -1,
+   path_position/speed/orientation 0 and path_scale 1. */
+typedef struct InstExt {
+    double alarm[NALARM];
+    double path_pos, path_speed, path_scale, path_orient;
+    double path_x0, path_y0;
+    int path_end;
+} InstExt;
+
 typedef struct Inst {
     int id, obj;
     bool active, dead, created;
@@ -226,11 +242,8 @@ typedef struct Inst {
     int blend;
     int depth;
     bool visible, solid, persistent;
-    double alarm[NALARM];
-    int path;
-    double path_pos, path_speed, path_scale, path_orient;
-    int path_end;
-    double path_x0, path_y0;
+    int path;                        /* -1: none */
+    InstExt *ext;                    /* NULL until an alarm or path is written */
     /* the instance's own variables, as a small map: an object uses 2.2 of
        Maldita Castilla's 239 variable names on average (13 at most), so a
        slot per name was 3.8 KB an instance for ~40 B of data */
@@ -249,6 +262,7 @@ typedef struct VarSlot {
 } VarSlot;
 
 Value *inst_var(Inst *i, int var, bool create);   /* NULL if absent */
+InstExt *inst_ext(Inst *i);                       /* made on demand; NULL if out of memory */
 
 /* ------------------------------------------------------------ runtime */
 
