@@ -130,7 +130,9 @@ slot per ancestor number and rebuilt each other ~70 times a frame: four
 ways now, and an object nothing inherits from needs no set at all. And
 `instance_exists` reads a count per object of live, active instances
 (kept by the few writes of `dead`, `active` and `obj`) instead of
-scanning: 6.24 M.
+scanning: 6.24 M. A shape of 16 or more instance variable names keeps a
+hash index of them (Spelunky's player looked through ~89 names for each of
+~570 reads a frame): 5.67 M, for 8 KB more in the level (611 KB).
 
 It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
 which leaves a `with` early (`break`/`exit` inside one); a room's creation

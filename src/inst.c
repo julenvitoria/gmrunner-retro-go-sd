@@ -271,8 +271,42 @@ Inst *inst_create(int obj, double x, double y, bool run_create)
 #define VSHAPES 4
 typedef struct VarShape {
     uint16_t n, cap;
+    /* from VS_HASHED names on: open addressing over the names, slot + 1
+       (0 empty), icap a power of two at least 1.5 n (Spelunky's player
+       has ~150 variables and asks for them ~570 times a frame) */
+    uint16_t *idx, icap;
     uint16_t key[];
 } VarShape;
+#define VS_HASHED 16
+
+static inline uint32_t vs_hash(int var, uint16_t icap)
+{
+    return ((uint32_t)var * 2654435761u >> 16) & (icap - 1u);
+}
+
+static void vs_index_add(VarShape *s, int slot)
+{
+    uint32_t h = vs_hash(s->key[slot], s->icap);
+    while (s->idx[h]) h = (h + 1) & (s->icap - 1u);
+    s->idx[h] = (uint16_t)(slot + 1);
+}
+
+/* after a name is appended: index it, the index made or grown as need be
+   (out of memory: no index, the names are searched) */
+static void vs_index(VarShape *s)
+{
+    if (s->n < VS_HASHED) return;
+    if (s->idx && 2u * s->icap >= 3u * s->n) { vs_index_add(s, s->n - 1); return; }
+    unsigned cap = 32;
+    while (2u * cap < 3u * s->n) cap *= 2;
+    if (cap > 0x8000) { free(s->idx); s->idx = NULL; return; }
+    uint16_t *ni = calloc(cap, sizeof(uint16_t));
+    free(s->idx);
+    s->idx = ni;
+    if (!ni) return;
+    s->icap = (uint16_t)cap;
+    for (int k = 0; k < s->n; k++) vs_index_add(s, k);
+}
 typedef struct ObjShapes { VarShape *v[VSHAPES]; } ObjShapes;
 
 static inline uint16_t *var_keys(const Inst *i) { return (uint16_t *)(void *)(i->vs + i->cap); }
@@ -318,11 +352,14 @@ static int shape_take(Inst *i, int var)
         if (!s) {                                /* begun from the instance's names */
             memcpy(ns->key, cur, sizeof(uint16_t) * n);
             ns->n = (uint16_t)n;
+            ns->idx = NULL;
+            ns->icap = 0;
         }
         ns->cap = (uint16_t)cap;
         os->v[j] = s = ns;
     }
     s->key[s->n++] = (uint16_t)var;
+    vs_index(s);
     return j + 1;
 }
 
@@ -351,9 +388,20 @@ bool inst_unshare(Inst *i)
 
 Value *inst_var(Inst *i, int var, bool create)
 {
-    const uint16_t *key = inst_keys(i);
-    for (int k = 0; k < i->nvs; k++)
-        if (key[k] == var) return &i->vs[k];
+    const VarShape *sh = i->vshape ? R->shapes[i->obj]->v[i->vshape - 1] : NULL;
+    if (sh && sh->idx) {                         /* its names are the shape's first nvs */
+        for (uint32_t h = vs_hash(var, sh->icap); sh->idx[h]; h = (h + 1) & (sh->icap - 1u)) {
+            int k = sh->idx[h] - 1;
+            if (sh->key[k] == var) {
+                if (k < i->nvs) return &i->vs[k];
+                break;
+            }
+        }
+    } else {
+        const uint16_t *key = sh ? sh->key : var_keys(i);
+        for (int k = 0; k < i->nvs; k++)
+            if (key[k] == var) return &i->vs[k];
+    }
     if (!create) return NULL;
     int n = i->nvs;
     if (n == 0 || i->vshape) {
