@@ -80,6 +80,8 @@ RGB565 framebuffer, which the console takes from the LCD instead.
 | instance variables: names apart from values, grown 4 at a time | 801 KB | 782 KB |
 | the IMG8 image tables read in the file | 778 KB | 769 KB |
 | `Value` 12 -> 8 bytes, NaN-boxed | 726 KB | 717 KB |
+| scale, angle, alpha and blend apart, `Inst` 168 -> 144 | 707 KB | 694 KB |
+| `Sprite` 56 -> 36 bytes, 16-bit fields | 690 KB | 677 KB |
 
 Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
 Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,

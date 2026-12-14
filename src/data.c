@@ -286,12 +286,18 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
         uint32_t s; memcpy(&s, &p[i], 4);
         Sprite *sp = &g->sprites[i];
         sp->name = cstr(u32(s));
-        sp->w = (int)u32(s + 4); sp->h = (int)u32(s + 8);
-        sp->bl = i32(s + 12); sp->br = i32(s + 16);
-        sp->bb = i32(s + 20); sp->bt = i32(s + 24);
-        sp->ox = i32(s + 48); sp->oy = i32(s + 52);
+        int32_t f16[8] = { i32(s + 4), i32(s + 8), i32(s + 12), i32(s + 16),
+                           i32(s + 20), i32(s + 24), i32(s + 48), i32(s + 52) };
         size_t o = s + 56;
-        sp->nframes = (int)u32(o);
+        uint32_t nfr = u32(o), nmk = u32(o + 4 + 4 * (size_t)nfr);
+        bool fits = nfr <= 0xFFFF && nmk <= 0xFFFF;
+        for (int k = 0; k < 8; k++) fits = fits && f16[k] >= INT16_MIN && f16[k] <= INT16_MAX;
+        if (!fits) { fprintf(stderr, "sprite %s: a size or count past 16 bits\n", sp->name); return -1; }
+        sp->w = (int16_t)f16[0]; sp->h = (int16_t)f16[1];
+        sp->bl = (int16_t)f16[2]; sp->br = (int16_t)f16[3];
+        sp->bb = (int16_t)f16[4]; sp->bt = (int16_t)f16[5];
+        sp->ox = (int16_t)f16[6]; sp->oy = (int16_t)f16[7];
+        sp->nframes = (uint16_t)nfr;
         /* the file's list serves as it is when each offset is an entry in
            place (texture entries not copied): two allocations a sprite saved */
         bool inplace = true;
@@ -306,7 +312,7 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
             sp->frames = fr;
         }
         o += 4 + 4 * sp->nframes;
-        sp->nmasks = (int)u32(o);
+        sp->nmasks = (uint16_t)nmk;
         o += 4;
         sp->mask0 = g->d + o;
     }

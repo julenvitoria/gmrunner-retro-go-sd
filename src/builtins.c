@@ -113,11 +113,11 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_SPRITE: return v_real(i->sprite);
     case B_IMAGE_INDEX: return v_real(i->image_index);
     case B_IMAGE_SPEED: return v_real(i->image_speed);
-    case B_XSCALE: return v_real(i->xscale);
-    case B_YSCALE: return v_real(i->yscale);
-    case B_ANGLE: return v_real(i->angle);
-    case B_ALPHA: return v_real(i->alpha);
-    case B_BLEND: return v_real(i->blend);
+    case B_XSCALE: return v_real(inst_lk(i)->xscale);
+    case B_YSCALE: return v_real(inst_lk(i)->yscale);
+    case B_ANGLE: return v_real(inst_lk(i)->angle);
+    case B_ALPHA: return v_real(inst_lk(i)->alpha);
+    case B_BLEND: return v_real(inst_lk(i)->blend);
     case B_IMAGE_NUMBER: return v_real(image_number(i));
     case B_IMAGE_SINGLE: return v_real(i->image_speed == 0 ? i->image_index : -1);
     case B_DEPTH: return v_real(i->depth);
@@ -139,11 +139,11 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_PATH_ORIENT: return v_real(i->ext ? i->ext->path_orient : 0);
     case B_SPRITE_W: {
         Game *g = R->g;
-        return v_real(i->sprite >= 0 ? g->sprites[i->sprite].w * i->xscale : 0);
+        return v_real(i->sprite >= 0 ? g->sprites[i->sprite].w * inst_lk(i)->xscale : 0);
     }
     case B_SPRITE_H: {
         Game *g = R->g;
-        return v_real(i->sprite >= 0 ? g->sprites[i->sprite].h * i->yscale : 0);
+        return v_real(i->sprite >= 0 ? g->sprites[i->sprite].h * inst_lk(i)->yscale : 0);
     }
     }
     *handled = false;
@@ -226,11 +226,28 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
         return true;
     case B_IMAGE_INDEX: i->image_index = x; return true;
     case B_IMAGE_SPEED: i->image_speed = x; return true;
-    case B_XSCALE: i->xscale = x; inst_moved(i); return true;
-    case B_YSCALE: i->yscale = x; inst_moved(i); return true;
-    case B_ANGLE: i->angle = x; return true;
-    case B_ALPHA: i->alpha = x; return true;
-    case B_BLEND: i->blend = (int)x; return true;
+    /* a default written to an instance with none makes none: Spelunky sets
+       image_xscale = 1 on things that never flip */
+    case B_XSCALE:
+        if (!i->lk && x == 1) return true;
+        if (inst_lkw(i)) { i->lk->xscale = x; inst_moved(i); }
+        return true;
+    case B_YSCALE:
+        if (!i->lk && x == 1) return true;
+        if (inst_lkw(i)) { i->lk->yscale = x; inst_moved(i); }
+        return true;
+    case B_ANGLE:
+        if (!i->lk && x == 0) return true;
+        if (inst_lkw(i)) i->lk->angle = x;
+        return true;
+    case B_ALPHA:
+        if (!i->lk && x == 1) return true;
+        if (inst_lkw(i)) i->lk->alpha = x;
+        return true;
+    case B_BLEND:
+        if (!i->lk && (int)x == 0xFFFFFF) return true;
+        if (inst_lkw(i)) i->lk->blend = (int)x;
+        return true;
     case B_IMAGE_SINGLE:
         if (x >= 0) { i->image_index = x; i->image_speed = 0; }
         else i->image_speed = 1;
@@ -855,7 +872,8 @@ FN(draw_self)
     UNUSED;
     if (self && self->sprite >= 0)
         draw_sprite(self->sprite, (int)floor(self->image_index), self->x, self->y,
-                    self->xscale, self->yscale, self->angle, (uint32_t)self->blend, self->alpha);
+                    inst_lk(self)->xscale, inst_lk(self)->yscale, inst_lk(self)->angle,
+                    (uint32_t)inst_lk(self)->blend, inst_lk(self)->alpha);
     return v_real(0);
 }
 FN(draw_background) { UNUSED; draw_background((int)N(0), N(1), N(2), false, false, 1); return v_real(0); }
@@ -978,6 +996,8 @@ static int sprite_from_frames(int base, int first, int n, int fw, int h, int ox,
                               const char *name)
 {
     Game *g = R->g;
+    if (fw < 0 || h < 0 || fw > INT16_MAX || h > INT16_MAX || n > 0xFFFF || ox < INT16_MIN ||
+        ox > INT16_MAX || oy < INT16_MIN || oy > INT16_MAX) return -1;   /* Sprite's 16 bits */
     Tpag *t = calloc((size_t)n, sizeof(Tpag));
     const Tpag **frames = calloc((size_t)n, sizeof(Tpag *));
     Sprite *ns = realloc(g->sprites, sizeof(Sprite) * (size_t)(g->nsprites + 1));
@@ -994,10 +1014,10 @@ static int sprite_from_frames(int base, int first, int n, int fw, int h, int ox,
     Sprite *sp = &g->sprites[g->nsprites];
     memset(sp, 0, sizeof *sp);
     sp->name = name;
-    sp->w = fw; sp->h = h;
-    sp->bl = 0; sp->br = fw - 1; sp->bt = 0; sp->bb = h - 1;
-    sp->ox = ox; sp->oy = oy;
-    sp->nframes = n;
+    sp->w = (int16_t)fw; sp->h = (int16_t)h;
+    sp->bl = 0; sp->br = (int16_t)(fw - 1); sp->bt = 0; sp->bb = (int16_t)(h - 1);
+    sp->ox = (int16_t)ox; sp->oy = (int16_t)oy;
+    sp->nframes = (uint16_t)n;
     sp->frames = frames;
     return g->nsprites++;
 }

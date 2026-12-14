@@ -90,18 +90,19 @@ typedef struct Tpag {
 } Tpag;
 _Static_assert(sizeof(Tpag) == 22, "Tpag is the file's TPAG entry, used in place");
 
+/* 36 bytes (56 with ints: Spelunky has 820); every field is checked to
+   fit at load */
 typedef struct Sprite {
     const char *name;
-    int w, h;
-    int bl, br, bb, bt;              /* bbox left, right, bottom, top */
-    int ox, oy;
-    int nframes;
+    int16_t w, h;
+    int16_t bl, br, bb, bt;          /* bbox left, right, bottom, top */
+    int16_t ox, oy;
+    uint16_t nframes, nmasks;
     /* frame k: frames[k] when there is that array (a sprite made at run
        time, or a file whose texture entries are copied); else the entry at
        the file offset frame_offs[k] -- the file's own list, no RAM */
     const Tpag **frames;
     const uint32_t *frame_offs;
-    int nmasks;
     const uint8_t *mask0;            /* nmasks masks one after another in the
                                         file, 1 bit per pixel, rows padded */
 } Sprite;
@@ -272,18 +273,25 @@ typedef struct InstMove {
                                         direction even while speed is 0 */
 } InstMove;
 
+/* How it is drawn, apart too: a block is never scaled, turned, faded or
+   tinted (36 bytes) */
+typedef struct InstLook {
+    double xscale, yscale, angle, alpha;
+    int blend;
+} InstLook;
+
 typedef struct Inst {
     int id, obj;
     bool active, dead, created;
     double x, y, xprev, yprev, xstart, ystart;
     int sprite, mask;
-    double image_index, image_speed, xscale, yscale, angle, alpha;
-    int blend;
+    double image_index, image_speed;
     int depth;
     bool visible, solid, persistent;
     int path;                        /* -1: none */
     InstExt *ext;                    /* NULL until an alarm or path is written */
     InstMove *mv;                    /* NULL until a speed, gravity or friction is */
+    InstLook *lk;                    /* NULL until a scale, angle, alpha or blend is */
     /* the instance's own variables, as a small map: an object uses 2.2 of
        Maldita Castilla's 239 variable names on average (13 at most), so a
        slot per name was 3.8 KB an instance for ~40 B of data. One block:
@@ -304,6 +312,9 @@ InstExt *inst_ext(Inst *i);                       /* made on demand; NULL if out
 InstMove *inst_mvw(Inst *i);                      /* to write: made on demand; NULL if out of memory */
 extern const InstMove inst_mv0;                   /* what an instance with none reads */
 static inline const InstMove *inst_mv(const Inst *i) { return i->mv ? i->mv : &inst_mv0; }
+InstLook *inst_lkw(Inst *i);                      /* to write: made on demand; NULL if out of memory */
+extern const InstLook inst_lk0;                   /* scale 1, angle 0, alpha 1, blend white */
+static inline const InstLook *inst_lk(const Inst *i) { return i->lk ? i->lk : &inst_lk0; }
 
 /* ------------------------------------------------------------ runtime */
 

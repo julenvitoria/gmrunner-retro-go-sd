@@ -152,9 +152,6 @@ static Inst *inst_new(int obj, double x, double y, int id)
     i->solid = o->solid;
     i->persistent = o->persistent;
     i->image_speed = 1;
-    i->xscale = i->yscale = 1;
-    i->alpha = 1;
-    i->blend = 0xFFFFFF;
     i->path = -1;
     if (R->ninst == R->cap) {
         R->cap = R->cap ? R->cap * 2 : 256;
@@ -211,6 +208,17 @@ InstMove *inst_mvw(Inst *i)
     return i->mv = m;
 }
 
+const InstLook inst_lk0 = { .xscale = 1, .yscale = 1, .alpha = 1, .blend = 0xFFFFFF };
+
+InstLook *inst_lkw(Inst *i)
+{
+    if (i->lk) return i->lk;
+    InstLook *l = malloc(sizeof *l);
+    if (!l) return NULL;
+    *l = inst_lk0;
+    return i->lk = l;
+}
+
 InstExt *inst_ext(Inst *i)
 {
     if (i->ext) return i->ext;
@@ -225,6 +233,7 @@ static void inst_free(Inst *i)
 {
     free(i->ext);
     free(i->mv);
+    free(i->lk);
     for (int k = 0; k < i->nvs; k++) v_dec(i->vs[k]);
     free(i->vs);
     free(i);
@@ -494,10 +503,11 @@ void inst_bbox(const Inst *i, double x, double y,
 {
     const Sprite *s = inst_mask_sprite(i);
     if (!s) { *l = *r = x; *t = *b = y; return; }
-    double x1 = x + (s->bl - s->ox) * i->xscale;
-    double x2 = x + (s->br + 1 - s->ox) * i->xscale;
-    double y1 = y + (s->bt - s->oy) * i->yscale;
-    double y2 = y + (s->bb + 1 - s->oy) * i->yscale;
+    const InstLook *k = inst_lk(i);
+    double x1 = x + (s->bl - s->ox) * k->xscale;
+    double x2 = x + (s->br + 1 - s->ox) * k->xscale;
+    double y1 = y + (s->bt - s->oy) * k->yscale;
+    double y2 = y + (s->bb + 1 - s->oy) * k->yscale;
     /* plain compares: fmin/fmax are library calls (they handle NaN) */
     if (x1 <= x2) { *l = x1; *r = x2; } else { *l = x2; *r = x1; }
     if (y1 <= y2) { *t = y1; *b = y2; } else { *t = y2; *b = y1; }
@@ -512,8 +522,9 @@ static bool mask_bit(const Inst *i, double x, double y, double wx, double wy)
         int n = s->nmasks;
         m = ((int)floor(i->image_index) % n + n) % n;
     }
-    double lx = (wx - x) / (i->xscale ? i->xscale : 1) + s->ox;
-    double ly = (wy - y) / (i->yscale ? i->yscale : 1) + s->oy;
+    const InstLook *k = inst_lk(i);
+    double lx = (wx - x) / (k->xscale ? k->xscale : 1) + s->ox;
+    double ly = (wy - y) / (k->yscale ? k->yscale : 1) + s->oy;
     int px = (int)floor(lx), py = (int)floor(ly);
     if (px < 0 || py < 0 || px >= s->w || py >= s->h) return false;
     int stride = (s->w + 7) / 8;
@@ -580,11 +591,12 @@ static void load_room(int room, bool first)
         Inst *dup = inst_by_id(ri->id);
         if (dup) continue;
         Inst *i = inst_new(ri->obj, ri->x, ri->y, (int)ri->id);
-        i->xscale = ri->sx;
-        i->yscale = ri->sy;
-        i->angle = ri->rot;
-        i->blend = (int)(ri->color & 0xFFFFFF);
-        i->alpha = ((ri->color >> 24) & 0xFF) / 255.0;
+        InstLook l = { ri->sx, ri->sy, ri->rot, ((ri->color >> 24) & 0xFF) / 255.0,
+                       (int)(ri->color & 0xFFFFFF) };
+        if (l.xscale != 1 || l.yscale != 1 || l.angle != 0 || l.alpha != 1 || l.blend != 0xFFFFFF) {
+            InstLook *w = inst_lkw(i);
+            if (w) *w = l;
+        }
         placed[R->ninst - 1 - start] = k;        /* which list entry it came from */
     }
     int end = R->ninst;
@@ -857,9 +869,11 @@ static void draw_instances(void)
         if (i->dead) continue;
         if (has_event(i->obj, EV_DRAW, 0))
             event_perform(i, i, EV_DRAW, 0);
-        else if (i->sprite >= 0)
+        else if (i->sprite >= 0) {
+            const InstLook *lk = inst_lk(i);
             draw_sprite(i->sprite, (int)floor(i->image_index), i->x, i->y,
-                        i->xscale, i->yscale, i->angle, (uint32_t)i->blend, i->alpha);
+                        lk->xscale, lk->yscale, lk->angle, (uint32_t)lk->blend, lk->alpha);
+        }
     }
     free(tl);
     free(l);
