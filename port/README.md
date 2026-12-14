@@ -2,7 +2,8 @@
 
 `make -C port` builds `port/gmr.bin`, a Retro-Go SD **external core**: copy it
 to `/cores/` on the card and the launcher shows a **GameMaker** tab listing
-`/roms/gmr/*.gmr` (packs made with `tools/pack.py`).
+`/roms/gmr/*.gmr`: packs made with `tools/gmr_prep.py` from the game as it
+was downloaded (zip, apk, 7z, a directory), see the main README.
 
 | file | what |
 |---|---|

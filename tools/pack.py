@@ -195,6 +195,8 @@ def pack_images(w):
 
 
 SKIP = {"data.win", "game.droid", "game.ios", "game.unx"}
+# a build's runtime, not the game's files: the console runs none of it
+SKIP_EXT = (".exe", ".dll", ".so", ".dylib", ".gmr")
 IMAGE_EXT = (".png", ".gif", ".jpg", ".jpeg", ".bmp")
 
 
@@ -204,8 +206,8 @@ def pack_included(root):
     for d, dirs, files in os.walk(root):
         dirs.sort()
         for f in sorted(files):
-            if f.lower() in SKIP or f.lower().endswith(".gmr"):
-                continue                          # the game itself, an old pack
+            if f.lower() in SKIP or f.lower().endswith(SKIP_EXT):
+                continue                          # the game itself, the runtime, an old pack
             path = os.path.join(d, f)
             rel = os.path.relpath(path, root).replace(os.sep, "/")
             data = open(path, "rb").read()
@@ -383,27 +385,14 @@ def pack_sounds(w, ogg_max=10.0, music_rate=0):
 # -------------------------------------------------------------------- main
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("data_win")
-    p.add_argument("out")
-    p.add_argument("--ogg-max", type=float, default=10.0, metavar="SECONDS",
-                   help="decode Ogg sounds up to this long to IMA ADPCM "
-                        "(0 keeps every Ogg); default 10")
-    p.add_argument("--music-rate", type=int, default=0, metavar="HZ",
-                   help="decode the longer Ogg sounds (music) too, to IMA ADPCM "
-                        "at HZ (22050 suits the console's speaker); default: "
-                        "kept as Ogg")
-    p.add_argument("--include", metavar="DIR",
-                   help="the game's included files (the data.win's directory "
-                        "less the data.win itself) to carry in an INCL chunk")
-    a = p.parse_args()
+def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log=print):
+    """data_win -> the pack at out_path; returns what went into it (a dict,
+    for tools/gmr_prep.py). log takes each line of the report."""
     t0 = time.time()
-    w = DataWin(a.data_win)
+    w = DataWin(data_win)
     img, nimg, nquant = pack_images(w)
     t1 = time.time()
-    snd, sstats = pack_sounds(w, a.ogg_max, a.music_rate)
+    snd, sstats = pack_sounds(w, ogg_max, music_rate)
     t2 = time.time()
     # every chunk in its original order; TXTR -> IMG8, AUDO -> SNDA. Pointers
     # in the copied chunks are ABSOLUTE file offsets, so a chunk may only be
@@ -412,8 +401,8 @@ def main():
     order = list(w.chunks)
     first = min(order.index("TXTR"), order.index("AUDO"))
     if set(order[first:]) - {"TXTR", "AUDO"}:
-        sys.exit(f"chunks after TXTR/AUDO: {order[first:]}; "
-                 f"their pointers would move -- not supported")
+        raise ValueError(f"chunks after TXTR/AUDO: {order[first:]}; "
+                         f"their pointers would move -- not supported")
     out = bytearray(b"FORM\0\0\0\0")
     o = 8
     while o < len(w.d):
@@ -432,24 +421,51 @@ def main():
         for addr, k in at.items():
             opw = struct.unpack_from("<I", out, addr + 4)[0]
             struct.pack_into("<I", out, addr + 4, (opw & 0xFF000000) | k)
-    if a.include:
-        incl, ni, nr = pack_included(a.include)
+    ni = nr = 0
+    if include:
+        incl, ni, nr = pack_included(include)
         out += b"INCL" + struct.pack("<I", len(incl)) + incl
-        print(f"included: {ni} images, {nr} other files -> INCL {len(incl) / 1e6:.2f} MB")
+        log(f"included: {ni} images, {nr} other files -> INCL {len(incl) / 1e6:.2f} MB")
     out += b"PACK" + struct.pack("<III", 8, 1, 1)
     struct.pack_into("<I", out, 4, len(out) - 8)
-    with open(a.out, "wb") as f:
+    with open(out_path, "wb") as f:
         f.write(out)
-    print(f"{nimg} images ({nquant} quantized) -> IMG8 {len(img) / 1e6:.2f} MB "
-          f"(was TXTR {w.chunks['TXTR'][1] / 1e6:.2f} MB of PNG) in {t1 - t0:.0f} s")
-    print(f"sounds: WAV {sstats['wav_in'] / 1e6:.2f} MB -> ADPCM "
-          f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg decoded {sstats['ogg_in'] / 1e6:.2f} MB -> "
-          f"ADPCM {sstats['ogg_adpcm'] / 1e6:.2f} MB; Ogg {sstats['ogg'] / 1e6:.2f} MB "
-          f"({sstats['ogg_kept']} sounds) copied in {t2 - t1:.0f} s")
+    log(f"{nimg} images ({nquant} quantized) -> IMG8 {len(img) / 1e6:.2f} MB "
+        f"(was TXTR {w.chunks['TXTR'][1] / 1e6:.2f} MB of PNG) in {t1 - t0:.0f} s")
+    log(f"sounds: WAV {sstats['wav_in'] / 1e6:.2f} MB -> ADPCM "
+        f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg decoded {sstats['ogg_in'] / 1e6:.2f} MB -> "
+        f"ADPCM {sstats['ogg_adpcm'] / 1e6:.2f} MB; Ogg {sstats['ogg'] / 1e6:.2f} MB "
+        f"({sstats['ogg_kept']} sounds) copied in {t2 - t1:.0f} s")
     if sstats["no_decoder"]:
-        print("soundfile is not installed: Ogg effects kept as Ogg "
-              "(each holds a Vorbis decoder in RAM while it plays)")
-    print(f"{a.out}: {len(out) / 1e6:.2f} MB (data.win {len(w.d) / 1e6:.2f} MB)")
+        log("soundfile is not installed: Ogg effects kept as Ogg "
+            "(each holds a Vorbis decoder in RAM while it plays)")
+    log(f"{out_path}: {len(out) / 1e6:.2f} MB (data.win {len(w.d) / 1e6:.2f} MB)")
+    return {"bytes": len(out), "data_bytes": len(w.d), "bytecode": w.d[w.chunks["GEN8"][0] + 1],
+            "images": nimg, "quantized": nquant, "img8_bytes": len(img),
+            "included_images": ni, "included_files": nr, "sounds": sstats}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("data_win")
+    p.add_argument("out")
+    p.add_argument("--ogg-max", type=float, default=10.0, metavar="SECONDS",
+                   help="decode Ogg sounds up to this long to IMA ADPCM "
+                        "(0 keeps every Ogg); default 10")
+    p.add_argument("--music-rate", type=int, default=0, metavar="HZ",
+                   help="decode the longer Ogg sounds (music) too, to IMA ADPCM "
+                        "at HZ (22050 suits the console's speaker); default: "
+                        "kept as Ogg")
+    p.add_argument("--include", metavar="DIR",
+                   help="the game's included files (the data.win's directory "
+                        "less the data.win itself and any executable) to carry "
+                        "in an INCL chunk")
+    a = p.parse_args()
+    try:
+        build_pack(a.data_win, a.out, a.ogg_max, a.music_rate, a.include)
+    except ValueError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

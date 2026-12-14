@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Prepare a GameMaker Studio 1.x game for the Game & Watch core, in one step.
+
+    gmr_prep.py SOURCE [--out-dir DIR | --out FILE] [--json]
+
+SOURCE is whatever the game came as:
+
+    a .zip, or an .exe that is a self-extracting zip (a GameMaker
+             "single runtime executable" build)
+    an .apk   (Android: the game is assets/game.droid)
+    a .7z     (needs the py7zr module)
+    a directory, or the game data file itself (data.win, game.droid,
+             game.unx, game.ios)
+
+It finds the game data in it (by those names, else any file that is a
+GameMaker FORM with a GEN8 chunk; the largest when there are several),
+checks it is bytecode 14, 15 or 16, and writes the .gmr pack with the
+console's settings (tools/pack.py does the work):
+
+  - every sound effect to IMA ADPCM; the music (Ogg longer than --ogg-max
+    seconds) too, at 22050 Hz, when the pack then stays within --max-mb
+    (32 MB by default), else kept as Ogg. ADPCM music needs no Vorbis
+    decoder in the console's RAM (~100 KB a track playing: that is what
+    lets Spelunky's levels fit) and no CPU to decode, but takes ~11 KB a
+    second of music where Ogg takes 1.5-2: Maldita Castilla's 70 minutes
+    would make a 51 MB pack instead of 45, more than the console's flash
+    cache can comfortably hold. The decision is made from the Ogg files'
+    lengths before anything is decoded; --music-rate HZ (or 0, Ogg) forces
+    it. The flash cache is what is left of the external flash beside the
+    firmware (about 50 MB on a 64 MB console), shared by every game cached;
+  - the game's included files (the data file's directory, without the
+    runtime's .exe/.dll/.so) carried in the pack, images converted.
+
+Archives are read in place and only the game's own directory is extracted,
+to a temporary directory beside the output that is removed afterwards
+(--keep-temp keeps it); nothing from the source is ever run. Paths that
+would leave that directory (absolute, "..") or are links are refused.
+
+For scripts (a "game prep" step): --json prints one JSON object on stdout
+and sends the report to stderr. Its fields: ok, source, data_file, name,
+bytecode, out, bytes (pack size), data_bytes, images, quantized,
+included_files, included_images, music ("adpcm@22050", "ogg" or "none"),
+music_seconds, music_kept_ogg (sounds left as Ogg), warnings (list),
+error (when ok is false). Exit status: 0 done, 1 failed,
+2 bad usage. --force overwrites an existing output; without it an existing
+pack is an error.
+
+Copy the pack to /roms/gmr/ on the card, and the core to /cores/gmr.bin
+(port/README.md).
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+DATA_NAMES = ("data.win", "game.droid", "game.unx", "game.ios")
+ARCHIVE_EXT = (".zip", ".apk", ".exe", ".7z")
+
+
+class PrepError(Exception):
+    pass
+
+
+def gm_bytecode(head):
+    """the bytecode version from a file's first bytes, or None if it is not
+    a GameMaker FORM whose first chunk is GEN8"""
+    if len(head) < 18 or head[:4] != b"FORM" or head[8:12] != b"GEN8":
+        return None
+    return head[17]
+
+
+def file_head(path, n=64):
+    with open(path, "rb") as f:
+        return f.read(n)
+
+
+# ------------------------------------------------------------------ archives
+
+class Archive:
+    """the members of a zip/apk/exe-zip or 7z, read without extracting all"""
+
+    def __init__(self, path):
+        self.path = path
+        self.kind = None
+        if path.lower().endswith(".7z"):
+            try:
+                import py7zr  # noqa: F401
+            except ImportError:
+                raise PrepError("a .7z needs the py7zr module (pip install py7zr), "
+                                "or extract it and give the directory")
+            import py7zr
+            self.z = py7zr.SevenZipFile(path, "r")
+            self.kind = "7z"
+            self.members = [(i.filename, i.uncompressed, i.is_directory)
+                            for i in self.z.list()]
+        else:
+            try:
+                self.z = zipfile.ZipFile(path)       # finds an SFX zip's directory too
+            except zipfile.BadZipFile:
+                raise PrepError(f"{path}: not a zip archive"
+                                + (" (an .exe that is not a self-extracting zip: "
+                                   "a GameMaker 8 or older game, or a build this "
+                                   "tool cannot open)" if path.lower().endswith(".exe") else ""))
+            self.kind = "zip"
+            self.members = [(i.filename, i.file_size, i.is_dir()) for i in self.z.infolist()]
+
+    def read_head(self, name, n=64):
+        if self.kind == "zip":
+            with self.z.open(name) as f:
+                return f.read(n)
+        return None                                  # 7z: by name only
+
+    def extract(self, names, dest):
+        dest = os.path.realpath(dest)
+        for name in names:
+            target = os.path.realpath(os.path.join(dest, name))
+            if (name.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", name)
+                    or not target.startswith(dest + os.sep)):
+                raise PrepError(f"refusing archive member outside the target: {name!r}")
+        if self.kind == "zip":
+            for name in names:
+                info = self.z.getinfo(name)
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise PrepError(f"refusing a link in the archive: {name!r}")
+                self.z.extract(info, dest)
+        else:
+            self.z.reset()
+            self.z.extract(path=dest, targets=list(names))
+
+    def close(self):
+        self.z.close()
+
+
+def find_in_archive(arc):
+    """(the data member, its directory prefix) of the game in an archive"""
+    files = [(n, s) for n, s, d in arc.members if not d]
+    named = [(n, s) for n, s in files if os.path.basename(n).lower() in DATA_NAMES]
+    if arc.path.lower().endswith(".apk"):
+        named = [(n, s) for n, s in named if n.startswith("assets/")] or named
+    cands = named
+    if not cands and arc.kind == "zip":                # any GameMaker FORM, by content
+        cands = [(n, s) for n, s in files if s > 1024 and gm_bytecode(arc.read_head(n)) is not None]
+    if not cands:
+        raise PrepError(f"{arc.path}: no GameMaker Studio game data in it "
+                        f"(looked for {', '.join(DATA_NAMES)})")
+    name = max(cands, key=lambda c: c[1])[0]
+    others = [n for n, _ in cands if n != name]
+    return name, os.path.dirname(name), others
+
+
+def find_in_dir(root):
+    found = []
+    for d, dirs, files in os.walk(root):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            if os.path.islink(p):
+                continue
+            if f.lower() in DATA_NAMES or (os.path.getsize(p) > 1024 and
+                                           gm_bytecode(file_head(p)) is not None):
+                found.append(p)
+    if not found:
+        raise PrepError(f"{root}: no GameMaker Studio game data in it "
+                        f"(looked for {', '.join(DATA_NAMES)} and any GameMaker FORM file)")
+    best = max(found, key=os.path.getsize)
+    return best, [p for p in found if p != best]
+
+
+def default_name(source):
+    base = os.path.basename(os.path.normpath(source))
+    if os.path.isfile(source):
+        if base.lower() in DATA_NAMES:                # name it for its directory
+            base = os.path.basename(os.path.dirname(os.path.abspath(source))) or "game"
+        else:
+            base = os.path.splitext(base)[0]
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-")
+    return name or "game"
+
+
+# --------------------------------------------------------------------- music
+
+def choose_music(pack, data, a, log):
+    """(the --music-rate to pack with, a label, seconds of music): the music
+    as ADPCM at 22050 Hz unless that takes the pack over the budget"""
+    w = pack.DataWin(data)
+    secs = ogg_bytes = 0.0
+    unknown = False
+    for p in w.list("AUDO"):
+        n = w.u32(p)
+        snd = w.d[p + 4:p + 4 + n]
+        if snd[:4] != b"OggS":
+            continue
+        t = pack.ogg_seconds(snd)
+        if t is None:
+            unknown = True
+        elif t > a.ogg_max:
+            secs += t
+            ogg_bytes += n
+    if not secs:
+        return 0, "none", 0.0
+    if a.music_rate != "auto":
+        rate = int(a.music_rate)
+        return rate, (f"adpcm@{rate}" if rate else "ogg"), secs
+    if unknown:
+        return 0, "ogg", secs                     # no decoder here: it stays Ogg anyway
+    adpcm = secs * 22050 / 2 * (1 + 4 / 1024)     # 4 bits a sample, a 4-byte header a block
+    estimate = len(w.d) - ogg_bytes + adpcm
+    if estimate <= a.max_mb * 1e6:
+        log(f"music: {secs / 60:.1f} min -> ADPCM at 22050 Hz, pack about {estimate / 1e6:.1f} MB")
+        return 22050, "adpcm@22050", secs
+    log(f"music: {secs / 60:.1f} min kept as Ogg ({ogg_bytes / 1e6:.1f} MB): as ADPCM the "
+        f"pack would be about {estimate / 1e6:.1f} MB, over --max-mb {a.max_mb:g}")
+    return 0, "ogg", secs
+
+
+# ---------------------------------------------------------------------- run
+
+def prepare(a, log):
+    warnings = []
+    src = a.source
+    if not os.path.exists(src):
+        raise PrepError(f"{src}: no such file or directory")
+    name = a.name or default_name(src)
+    out = a.out or os.path.join(a.out_dir or ".", name + ".gmr")
+    out_dir = os.path.dirname(os.path.abspath(out))
+    if os.path.exists(out) and not a.force:
+        raise PrepError(f"{out} exists (--force to overwrite)")
+    os.makedirs(out_dir, exist_ok=True)
+
+    tmp = None
+    try:
+        others = []
+        if os.path.isdir(src):
+            data, others = find_in_dir(src)
+            include = os.path.dirname(data)
+        elif src.lower().endswith(ARCHIVE_EXT):
+            arc = Archive(src)
+            try:
+                member, prefix, others = find_in_archive(arc)
+                # only the game's own directory (an APK's assets/): never the
+                # whole archive -- an APK's code, a Windows build's runtime
+                pre = prefix + "/" if prefix else ""
+                names = [n for n, _, d in arc.members if not d and n.startswith(pre)]
+                tmp = tempfile.mkdtemp(prefix=".gmr_prep-", dir=out_dir)
+                log(f"extracting {len(names)} files of {os.path.basename(src)} ({pre or 'top level'})")
+                arc.extract(names, tmp)
+            finally:
+                arc.close()
+            data = os.path.join(tmp, member)
+            include = os.path.dirname(data)
+        else:
+            data = src
+            include = os.path.dirname(os.path.abspath(src))
+        if others:
+            warnings.append("other game data files, not used: "
+                            + ", ".join(os.path.basename(o) for o in others))
+        bc = gm_bytecode(file_head(data))
+        if bc is None:
+            raise PrepError(f"{data}: not GameMaker Studio game data (no FORM/GEN8)")
+        if not 14 <= bc <= 16:
+            raise PrepError(f"{os.path.basename(data)}: bytecode {bc}; the runner reads 14 to 16 "
+                            f"(GameMaker Studio 1.x)")
+        if a.no_include:
+            include = None
+
+        import pack                                   # numpy, Pillow: only now
+        rate, music, music_s = choose_music(pack, data, a, log)
+
+        stats = pack.build_pack(data, out, a.ogg_max, rate, include, log=log)
+        snd = stats["sounds"]
+        if snd.get("no_decoder"):
+            warnings.append("the soundfile module is missing: Ogg sounds were kept as Ogg, "
+                            "each needing a Vorbis decoder in the console's RAM "
+                            "(pip install soundfile)")
+        elif snd.get("ogg_kept"):
+            warnings.append(f"{snd['ogg_kept']} sounds kept as Ogg: each "
+                            f"plays with a Vorbis decoder in the console's RAM")
+        if stats["bytes"] > a.max_mb * 1e6:
+            warnings.append(f"the pack is {stats['bytes'] / 1e6:.1f} MB, over --max-mb "
+                            f"{a.max_mb:g}: the console caches all of it in its external flash")
+        if stats["quantized"]:
+            warnings.append(f"{stats['quantized']} images had more than 256 colours "
+                            f"and were quantized")
+        return {"ok": True, "source": src, "data_file": os.path.basename(data), "name": name,
+                "bytecode": bc, "out": out, "bytes": stats["bytes"],
+                "data_bytes": stats["data_bytes"], "images": stats["images"],
+                "quantized": stats["quantized"], "included_files": stats["included_files"],
+                "included_images": stats["included_images"],
+                "music": music, "music_seconds": round(music_s, 1),
+                "music_kept_ogg": snd.get("ogg_kept", 0), "warnings": warnings}
+    finally:
+        if tmp and not a.keep_temp:
+            shutil.rmtree(tmp, ignore_errors=True)
+        elif tmp:
+            log(f"kept {tmp}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("source", help="zip / apk / exe / 7z / directory / data file")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--out", help="the pack to write")
+    g.add_argument("--out-dir", help="write <name>.gmr here (default: the current directory)")
+    p.add_argument("--name", help="the pack's name (default: from the source)")
+    p.add_argument("--music-rate", default="auto", metavar="HZ",
+                   help="music to IMA ADPCM at HZ, or 0 to keep it Ogg; default "
+                        "auto: 22050 if the pack stays within --max-mb, else Ogg")
+    p.add_argument("--max-mb", type=float, default=32.0, metavar="MB",
+                   help="the pack size auto aims under (default 32)")
+    p.add_argument("--ogg-max", type=float, default=10.0, metavar="SECONDS",
+                   help="with --music-rate 0: Ogg sounds up to this long still "
+                        "become ADPCM (default 10)")
+    p.add_argument("--no-include", action="store_true",
+                   help="leave the game's included files out of the pack")
+    p.add_argument("--force", action="store_true", help="overwrite an existing pack")
+    p.add_argument("--keep-temp", action="store_true", help="keep the extracted files")
+    p.add_argument("--json", action="store_true",
+                   help="one JSON object on stdout; the report goes to stderr")
+    a = p.parse_args()
+    if a.music_rate != "auto" and not str(a.music_rate).isdigit():
+        p.error("--music-rate takes a number of Hz, 0, or auto")
+
+    def log(msg):
+        print(msg, file=sys.stderr if a.json else sys.stdout, flush=True)
+
+    try:
+        r = prepare(a, log)
+    except (PrepError, ValueError, OSError, struct.error) as e:
+        if a.json:
+            print(json.dumps({"ok": False, "source": a.source, "error": str(e)}))
+        else:
+            print(f"gmr_prep: {e}", file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(r))
+    else:
+        for w in r["warnings"]:
+            print(f"warning: {w}")
+        print(f"ready: {r['out']} ({r['bytes'] / 1e6:.2f} MB, bytecode {r['bytecode']}) "
+              f"-> /roms/gmr/ on the card")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -187,6 +187,36 @@ frames in RAM.
 | graphics | 1,580 images, 9.3 M pixels used (37 MB as RGBA) | all but 2 have at most 256 colours: 8 bpp with a palette per image, ~0.6 MB compressed (zlib, as a bound). Most of the area is three 1000x540 torch-darkness masks and a 576x432 old-TV overlay |
 | sound | 39.4 MB of Ogg Vorbis music, 6.2 MB of mono 16-bit WAV effects | streamed from the card; music decoded in chunks (or re-encoded smaller) |
 
+## Preparing a game for the console (tools/gmr_prep.py)
+
+One step from what a game came as to the pack the console core reads, for
+people and for scripts:
+
+```bash
+python3 tools/gmr_prep.py Spelunky.apk --out-dir sd/roms/gmr        # -> spelunky.gmr
+python3 tools/gmr_prep.py maldita_castilla.zip --out-dir sd/roms/gmr --json
+```
+
+The source may be a `.zip`, an `.apk`, a `.7z` (with `py7zr`), an `.exe`
+that is a self-extracting zip, a directory, or the data file itself. It finds
+the game data (`data.win`, `game.droid`, `game.unx`, `game.ios`, else any
+GameMaker FORM), refuses what the runner cannot read (GameMaker 8 and older,
+bytecode outside 14-16), extracts only the game's own directory to a
+temporary directory it removes, never runs anything from the source, refuses
+archive paths that would leave it, and packs with the console's settings:
+effects to ADPCM, included files carried (the build's `.exe`/`.dll` left
+out), and the music to ADPCM at 22,050 Hz **when the pack then stays under
+`--max-mb` (32)**, else kept as Ogg -- decided from the Ogg files' lengths
+before anything is decoded. Spelunky: music to ADPCM, 8.2 MB, the same bytes
+as `pack.py` with `--include --music-rate 22050`. Maldita Castilla: 67 min of
+music, which as ADPCM would make a 55 MB pack, kept as Ogg (45.5 MB, with a
+warning: still over 32). `--json` prints one object (`ok`, `out`, `bytes`,
+`bytecode`, `music`, `warnings`, `error`, ...) for a game-prep script; the
+exit status is 0, 1 (failed) or 2 (usage).
+
+No game data is in this repository, and none is distributed: each player
+makes the pack from their own copy of the game.
+
 ## The pack (tools/pack.py)
 
 ```bash
