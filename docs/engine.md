@@ -1,0 +1,383 @@
+# gmrunner: technical notes
+
+*Back to the [README](../README.md) · the console port: [port/README.md](../port/README.md)*
+
+How the runner reads and plays a GameMaker Studio 1.x `data.win`, what was
+measured on the PC prototype, and the tools. Everything here is about the
+engine and holds on both builds; what is particular to the Game & Watch is in
+[`port/README.md`](../port/README.md).
+
+## Status
+
+Validated against *Maldita Castilla* (Locomalito, 2012; arcade-cabinet
+build, 288×216, 435 objects, 71 rooms, 1,779 code entries):
+
+- all 44,373 instructions decode; the 101 engine functions it calls are
+  implemented (`src/builtins.c`), none reported missing;
+- boots through the arcade self-test, the intro, the title screen, the king's
+  cutscene and the chapter map into level 1-1; under a scripted input the
+  player walks, jumps and attacks through the whole level, the view scrolls
+  with him, and he reaches level 1-2;
+- runs headless at several hundred frames per second on a PC.
+
+- mixes its sound: WAV effects and Ogg Vorbis music, the music decoded a
+  chunk at a time (stb_vorbis), never unpacked whole; `--wav FILE` records
+  the mix.
+
+And against *Super Crate Box* (Vlambeer, 2010; the YoYo Games build,
+**bytecode 15**, 240×160 drawn into a 960×640 window, 97 objects, 23 rooms,
+374 code entries):
+
+- all 18,635 instructions decode; every function it calls is implemented or
+  stubbed as the console has it (no files, network, joysticks, Steam or DLLs);
+- the name prompt, the Vlambeer logo, the menu, the tutorial, and the arcade
+  levels with enemies, weapons, crates, game over and restart;
+- 726-818 instructions and 106-167 K pixels a frame in levels 1-3, at 50 fps.
+
+And against *Spelunky Classic HD* (Derek Yu's Spelunky, the community
+Android build, **bytecode 16**, 320×240, 461 objects, 33 rooms, 1,216 code
+entries, 137,269 instructions):
+
+- every function it calls is implemented or stubbed; it reads its included
+  files at run time -- the language's texts from JSON (`json_decode` into a
+  `ds_map`), the language's font and signs from PNG (`sprite_add`,
+  `font_add_sprite_ext`), the unlocked shortcuts from `spelunky.ini` -- from
+  `working_directory`, the data file's directory (the APK's `assets/`
+  extracted as it is), or from the pack itself (`--include`, below);
+- the intro, the title room with its signs and doors, the start door into a
+  generated level (tiles placed with `tile_add`) with the HUD, the player
+  walking, jumping and whipping;
+- about 13-14 K instructions, 1.1 K engine calls and 116 K pixels a frame in
+  the first level, with 686 instances alive.
+
+Its collision queries (`collision_point`/`collision_line` against the solid
+blocks, hundreds a frame) used to test every instance: 20.6% of a
+1,000-frame run's host instructions. A uniform grid over the room (32-pixel
+cells) now supplies the candidates, still in creation order so the first
+hit is the same instance, and the run takes 9.80 G host instructions instead
+of 12.40 G (-21%), the queries 1.1%. Every write that can move a bounding
+box re-files the instance; `GMR_GRID_CHECK=1` makes the PC build check each
+grid answer against a full scan and abort on a difference (none in the
+Spelunky, Super Crate Box and Maldita Castilla runs).
+
+Memory, measured with massif on a 32-bit PC build with `-malign-double`
+(4-byte pointers and 8-byte-aligned doubles, as on the console; without the
+flag i386 packs doubles to 4 and reads low), over the same run into the
+level; the pack is mapped, as flash will be. Figures include the 150 KB
+RGB565 framebuffer, which the console takes from the LCD instead.
+
+| step | peak | in the level |
+|---|---|---|
+| all sounds Ogg | 1,704 KB | 1,510 KB |
+| effects to ADPCM (`--ogg-max`, default 10 s) | 1,526 KB | 1,507 KB |
+| music too, mono 22.05 kHz (`--music-rate 22050`) | 1,351 KB | 1,333 KB |
+| `Inst` 384 -> 224 bytes, `Value` 16 -> 12 | 1,107 KB | 1,095 KB |
+| texture entries and strings read in the file, globals only as written | 1,021 KB | 1,009 KB |
+| objects' events in one block, `Object` 128 -> 56 bytes | 915 KB | 894 KB |
+| string constants shared from the file; motion apart, `Inst` 224 -> 168 | 872 KB | 856 KB |
+| sprites' frame lists and masks read in the file | 839 KB | 823 KB |
+| instance variables: names apart from values, grown 4 at a time | 801 KB | 782 KB |
+| the IMG8 image tables read in the file | 778 KB | 769 KB |
+| `Value` 12 -> 8 bytes, NaN-boxed | 726 KB | 717 KB |
+| scale, angle, alpha and blend apart, `Inst` 168 -> 144 | 707 KB | 694 KB |
+| `Sprite` 56 -> 36 bytes, 16-bit fields | 690 KB | 677 KB |
+| instance variable names shared by object (up to 4 orders), sized at once | 669 KB | 655 KB |
+| rooms' backgrounds and views read in the file | 654 KB | 643 KB |
+| code entries and variable/function names read in the file | 624 KB | 617 KB |
+| `room_set_view` keeps only the views it sets | 618 KB | 603 KB |
+
+With the music left Ogg (the default pack) the same run is 722 / 716 KB:
+its decoder. stb_vorbis is built with an 8-bit fast Huffman table and
+without pre-expanded multiplicands, which takes Maldita Castilla's music
+decoder from 174 KB to 98 (its peak 514 -> 438 KB) for 5% more decoding
+work, 0.13% of the run; the mixed output is bit-identical.
+
+Every Ogg that plays holds a Vorbis decoder (Spelunky's effects are all
+Ogg: 348 KB of decoders at the peak, the music's alone 174 KB). Converted,
+pixels and log are unchanged; the effects mix at 33.7 dB SNR, the mono
+music against the stereo at 25.5 dB below 8 kHz; the pack is 7.1 MB, or
+8.2 with the music converted. An instance's alarms and path state (152
+bytes) now live apart, made on the first write: a level's 700 blocks never
+set one. A `Value` is one 8-byte word: a real is its own double, a
+string, array or undefined is a NaN whose top 16 bits carry the type and
+whose low 48 the pointer (a NaN the game makes is the FPU's default one,
+and any other is canonicalised on the way in). Spelunky's 598 bricks hold
+15 variables each, so that alone is 52 KB; the host also runs 3% fewer
+instructions a level frame (8.26 M), testing a type on the value's high
+word instead of a byte after it.
+
+Then the drawing, half of what was left. An image with no partial alpha
+stores each pixel of its row tokens as it is (the format never puts index 0
+in a token), repeats are filled two pixels a store, and a row that lands
+whole on the screen -- a tile, most sprites -- is walked with no clipping
+per token. A translucent rectangle is one loop with its arithmetic hoisted
+instead of a `plot()` a pixel. In the level: 11.7 M host instructions a
+frame -> 8.9 M (-24%), identical pixels on both targets (the 565
+rectangles mix like the sprites: one step at most, in Super Crate Box).
+
+Then the frame loop. A collision event tested its instance against every
+instance alive; it now asks the collision grid for the candidates of the
+instance's box, in creation order, and asks again after each event it runs
+(which may move anything), going on past the last one tested -- the same
+hits in the same order. And which of the ~10 events asked of every
+instance every frame (steps, bounds, animation end, draws, collisions) an
+object has, through its parents, is worked out once into a 16-bit mask
+instead of walking the event lists. With the memory work above: 8.9 M ->
+7.09 M host instructions a level frame, identical pixels and logs. The
+per-ancestor object sets that `with` and collisions test against had one
+slot per ancestor number and rebuilt each other ~70 times a frame: four
+ways now, and an object nothing inherits from needs no set at all. And
+`instance_exists` reads a count per object of live, active instances
+(kept by the few writes of `dead`, `active` and `obj`) instead of
+scanning: 6.24 M. A shape of 16 or more instance variable names keeps a
+hash index of them (Spelunky's player looked through ~89 names for each of
+~570 reads a frame): 5.67 M, for 8 KB more in the level (611 KB). The
+mixer visited all 32 voices for every sample; it now runs each playing
+voice over a block of 256 into 32-bit sums, clamped once (the same
+output, bit for bit): 5.44 M. The VM's handlers end by decoding the next
+instruction and jumping straight to its handler (labels as values), each
+taking only the fields it uses, and the console build counts no ops:
+5.23 M (the VM itself -19%), 1.7 KB more code.
+
+It brought: bytecode 16 (laid out as 15); `popenv` with the offset 0xF00000,
+which leaves a `with` early (`break`/`exit` inside one); a room's creation
+code running as an instance of its own, whose variables last (it was `self`
+-less, so a script that set `self.x` and read it back read 0);
+`view_current`, 7 during Draw GUI as GameMaker 1.4 leaves it (the game draws
+its HUD there only then).
+
+Bytecode 15 differs from 14 in three places, all handled at load: the
+opcodes are renumbered (a 256-byte table maps them back, and its single `cmp`
+carries the comparison in bits 8-15), VARI/FUNC gained headers and VARI
+20-byte entries, and a CODE entry points at its bytecode instead of holding
+it. Branch offsets are 23-bit signed in both: bytecode 15 leaves bit 23 clear
+on `popenv`'s backward jump.
+
+The framebuffer is the first view's size, the game's own resolution, not the
+window's. Surfaces (`surface_set_target`, `draw_surface*`) and sprites made
+from them at run time are RGBA pages of their own; sprites rotate; font
+assets from the FONT chunk draw as well as sprite fonts; additive and
+subtractive blending.
+
+Not yet: real-time audio and video output (the PC build is headless),
+gamepads, precise fidelity of event ordering and of collision edge cases.
+The PC's timings are not the console's: those are in
+[`port/README.md`](../port/README.md).
+
+**The console port** is in [`port/`](../port/README.md): `make -C port` builds
+`gmr.bin`, a Retro-Go SD external core. Under gwemu, with the real firmware,
+Spelunky's pack is cached into the QSPI flash, its intro scene draws and the
+game runs at its 30 frames a second. On the console: Maldita Castilla at
+60 fps, Spelunky at 30 and Super Crate Box at 50.
+
+Files and saving: a game's reads look first in the save directory
+(`--save DIR`), then in the pack's included files, then beside the data file;
+its writes -- text files, ini files (kept in memory while open, written on
+`ini_close`), `file_delete` -- go only to the save directory, and without one
+they are dropped. The console build has no PNG decoder: there `sprite_add`
+takes the images the pack carries converted to IMG8, cut into the sprite's
+frames in RAM.
+
+## The Game & Watch budget, as measured on Maldita Castilla
+
+| | measured | for the port |
+|---|---|---|
+| bytecode | 1,321 instructions a frame in level 1-1 (worst 1,785) | negligible at 280 MHz |
+| pixels written | 217 K a frame (worst 275 K), 3.5x the screen | the real CPU cost: opaque spans must be straight copies |
+| instances | 74 (worst 83), 2.2 own variables each on average | a few KB of RAM with the per-instance map |
+| graphics | 1,580 images, 9.3 M pixels used (37 MB as RGBA) | all but 2 have at most 256 colours: 8 bpp with a palette per image, ~0.6 MB compressed (zlib, as a bound). Most of the area is three 1000x540 torch-darkness masks and a 576x432 old-TV overlay |
+| sound | 39.4 MB of Ogg Vorbis music, 6.2 MB of mono 16-bit WAV effects | streamed from the card; music decoded in chunks (or re-encoded smaller) |
+
+## Preparing a game for the console (tools/gmr_prep.py)
+
+One step from what a game came as to the pack the console core reads, for
+people and for scripts:
+
+```bash
+python3 tools/gmr_prep.py Spelunky.apk --out-dir sd/roms/gmr        # -> spelunky.gmr
+python3 tools/gmr_prep.py maldita_castilla.zip --out-dir sd/roms/gmr --json
+```
+
+The source may be a `.zip`, an `.apk`, a `.7z` (with `py7zr`), an `.exe`
+that is a self-extracting zip, a directory, or the data file itself. It finds
+the game data (`data.win`, `game.droid`, `game.unx`, `game.ios`, else any
+GameMaker FORM), refuses what the runner cannot read (GameMaker 8 and older,
+bytecode outside 14-16), extracts only the game's own directory to a
+temporary directory it removes, never runs anything from the source, refuses
+archive paths that would leave it, and packs with the console's settings:
+effects to ADPCM (resampled to 22,050 Hz, the console's mixing rate,
+when faster: it would otherwise take every other sample of a 44.1 kHz
+effect, unfiltered, and fold all above 11 kHz back down), included files carried (the build's `.exe`/`.dll` left
+out), and the music to ADPCM at 22,050 Hz **when the pack then stays under
+`--max-mb` (36)**, else kept as Ogg -- decided from the Ogg files' lengths
+before anything is decoded; else re-encoded as mono Ogg at 22,050 Hz, at
+the best quality whose estimate fits (`pack.py --music-ogg`). Spelunky:
+music to ADPCM, 7.9 MB, the same bytes as `pack.py` with `--include
+--music-rate 22050 --sfx-rate 22050`. Maldita Castilla: 67 min of music, mono 44.1 kHz Ogg at
+78 kbit/s, which as ADPCM would make a 55 MB pack: low-passed (a 127-tap
+Kaiser-windowed sinc; averaging sample pairs, as at first, left aliasing
+20 dB under the music, and it was heard on the console) and re-encoded at
+22,050 Hz (level 0.5, ~58 kbit/s), its 62 effects resampled the same way,
+45.5 MB -> 34.2 MB; the game identical frame for frame, the mix's level
+within 0.5%, and 2% fewer host instructions a frame (half the samples to
+decode). `--json` prints one object (`ok`, `out`, `bytes`,
+`bytecode`, `music`, `buttons`, `warnings`, `error`, ...) for a game-prep
+script; the exit status is 0, 1 (failed) or 2 (usage).
+
+Beside the pack it writes `<name>.keys`, the console's buttons as the game's
+keys, suggested from what the game reads (`tools/gmkeys.py`: every
+`keyboard_check*` argument, followed through the variables and the
+`ini_read_real` defaults a game keeps its controls in, whose names say what
+each key is for). Spelunky: A jump (Z), B whip (X), GAME Enter, TIME Escape,
+TIME+A bomb, TIME+B rope, GAME+A item, GAME+B journal, TIME+UP pay, TIME+DOWN
+flare, GAME+LEFT/RIGHT run. Maldita Castilla: A and B its `button1` and
+`button2` (Z, X), GAME its start key (M) and Enter; the alphabet it reads to
+type a name is left out. An existing `.keys` is never overwritten (it may
+be the player's) unless `--replace-keys`; `--keys FILE` gives your own,
+`--keys none` none.
+
+No game data is in this repository, and none is distributed: each player
+makes the pack from their own copy of the game.
+
+## The pack (tools/pack.py)
+
+```bash
+python3 tools/pack.py /path/to/data.win game.gmr      # needs Pillow, numpy
+build/gmrunner game.gmr --frames 3600 ...
+python3 tools/pack.py assets/game.droid game.gmr --include assets   # + included files
+```
+
+`--include DIR` carries the game's included files in the pack (an INCL
+chunk): images converted to IMG8, everything else unchanged, the data file
+and old packs skipped. Spelunky: 52 images and 15 other files, 0.23 MB; run
+from a directory holding nothing but the pack, it gives the same pixels and
+log over 1,000 frames as the `game.droid` run from `assets/`.
+
+Maldita Castilla: 1,580 images -> 2.56 MB (2 needed quantizing to 256
+colours), WAV effects 6.19 -> 1.56 MB, Ogg music 39.4 MB copied; the pack is
+45.2 MB against the data.win's 49.4, and the music is now nearly all of it.
+Checked: the same scripted run from boot to level 1-2 on the data.win and on
+the pack gives the same rooms on the same frames, the same `--stats`, and
+**identical pixels in all 90 frames compared**; the sound mix keeps 84% of
+its samples identical and 32.5 dB SNR where ADPCM effects play.
+
+Super Crate Box: 395 images -> 0.18 MB, its 22.8 MB of WAV (music too) ->
+5.75 MB of ADPCM; the pack is 6.45 MB against 23.5. Two scripted runs (boot
+to the tutorial; level 1 played) give identical logs and pixels on the
+data.win and on the pack.
+
+A pack also carries its references resolved: every instruction naming a
+variable or a function holds the VARI/FUNC index in its operand's low 24 bits
+(where the data.win keeps the distance to the next use of the name, a chain
+the loader has to walk and keep as a sorted map). A `PACK` chunk at the end
+says so; no binary search per variable access is left.
+
+## Memory
+
+The game file is never copied: on the PC it is mapped read-only, as the
+console will read it in place from flash, and a write into it would fault
+(`Game.d` is `const`). What the runner allocates, measured with valgrind's
+massif on a pack, 400 frames of play (PC, 64-bit pointers):
+
+| | peak | of which |
+|---|---|---|
+| Super Crate Box, level 1 | 442 KB | framebuffer 154 KB, instances 87 KB (~360 B each), the rest tables |
+| Maldita Castilla, level 1-1 | 956 KB | framebuffer 249 KB, one Ogg Vorbis decoder ~104 KB, tables |
+
+What was cut to get there: placed instances and tiles are read from the file
+when their room loads (a copy of every room's cost 166 KB in Super Crate Box);
+a surface gets its pixels only once something is drawn into it (Super Crate
+Box makes a 240x160 one per room and never draws into it: 460 KB); a pack
+carries its variable and function references resolved (below), so the
+sorted reference map is gone (120 KB in Maldita Castilla). On the console the
+RGBA framebuffer goes too -- drawing goes straight to the LCD's RGB565 buffer
+-- and pointers are 4 bytes, which roughly halves the tables.
+
+`make arm` compiles the core (everything but `main.c`) for the Cortex-M7
+with the console's options (`-DGMR_CONSOLE`: packs only, no PNG decoding, no
+file mapping -- `game_load_mem` takes the pack where it lies) and prints the
+sizes: **73 KB of code, 14 KB of static RAM**, no warnings (`-Werror`). The
+static RAM was 212 KB before it was looked at: every audio voice carried a
+4 KB buffer (ADPCM is now decoded a sample at a time as the voice advances;
+only an Ogg voice allocates one), every nested `vm_run` put a 2,048-value
+stack -- 32 KB -- on the C stack (now one shared value stack of 256 values;
+the measured peak is 10, `-v` prints it) and allocated room for every
+variable of the game as its locals (now a small map, made on the first
+write), and the ini and the "not implemented" list were fixed arrays.
+
+## Build and run
+
+```bash
+make                # make arm: the console build's sizes
+build/gmrunner /path/to/data.win --frames 3600 --every 300 \
+    --out /tmp/frames --press 3100:z --press 5200:right:900 -v
+```
+
+`--press FRAME:KEY[:LEN]` holds a key for LEN frames (default 6); KEY is
+`left/right/up/down/enter/esc/space`, a letter, or a vk code; letters,
+digits and space also type into `keyboard_string`. `--room NAME` starts in
+that room. Every
+`--every` frames the framebuffer is written as `frameNNNNN.png`, and with
+`--watch OBJECT` the position, speed and sprite of that object's instances are
+printed: how a runaway value is found without a debugger. `--wav FILE`
+records the mixed sound (44.1 kHz stereo). `--rgb565` draws into an RGB565
+framebuffer, the console's LCD format (the console build always does, into
+the buffer `draw_set_fb16` gives it); the frames written are widened back
+to RGBA. Its translucent pixels (sprites and `draw_rectangle` alike) are
+mixed at 1/32 alpha steps, without a division, so they may differ from the RGBA run by one 565 step; opaque
+pixels and everything else are the same. `--stats` prints, per room, the
+mean and worst per-frame work: bytecode instructions, engine calls, instances
+alive, pixels written -- the numbers the Game & Watch budget is made of.
+
+Measured on Maldita Castilla's level 1-1 (PC, headless, scripted run): 1,321
+bytecode instructions a frame (worst 1,785), 117 engine calls, 74 instances
+(83), 217,000 pixels written (275,000): 3.5x the 288x216 screen. The
+interpreter's share is negligible; the pixel fill is the budget the port has
+to plan for.
+
+## Tools (`tools/`, Python)
+
+| script | what it does |
+|---|---|
+| `gmwin.py` | reader for `data.win` (bytecode 14 to 16): chunks, strings, sprites, texture pages, backgrounds, objects and events, rooms, paths, code, variable/function references. The reference the C loader follows |
+| `disasm.py` | disassembles a code entry: `tools/disasm.py DATA.WIN gml_Object_obj_player_Step_0`, or `--grep NAME` |
+| `pack.py` | converts a `data.win` into a **pack** (`.gmr`) for the Game & Watch: images become 8-bit with a palette each, row-encoded so they draw in place (IMG8 replaces TXTR); WAV effects become IMA ADPCM (SNDA replaces AUDO); with `--include`, the game's included files go in too (INCL); everything else is copied. The runner plays a pack exactly like the `data.win` |
+| `compare_runs.py` | runs the runner twice with the same arguments (two builds, or a data.win and its pack) and compares the logs and every frame: `tools/compare_runs.py OLD_BIN:DATA NEW_BIN:DATA -- --frames 3000 --every 100 --press 100:z --stats`. Scratch under `build/run/`, deleted afterwards |
+| `render_room.py` | draws a room's INITIAL state (no code runs) to PNG: the check that sprites, tiles and rooms are read right (needs Pillow) |
+
+## Layout facts worth knowing (bytecode 14)
+
+- Pointers are absolute file offsets. Name pointers point at the characters;
+  **STRG entries point at the u32 length before them.**
+- One 32-bit word per instruction: opcode in bits 31-24, operand types in
+  19-16 / 23-20, a 16-bit value in 15-0. Push of int32/string/variable and
+  every Pop and Call carry one more word, a double two.
+- Variable and function references are patched chains: VARI/FUNC entries are
+  12 bytes (name, occurrences, first address) and each referencing
+  instruction's operand holds the distance to the next in its low 24 bits.
+- Stack order: `x[i] = v` is `push v; push inst; push i; pop [array]`;
+  `e.x` is `push e; push.v [stacktop]`; a COMPOUND assignment (`e.x *= 2`,
+  `a[i] += 1`) pops with `pop.i` and leaves the value ON TOP of the
+  instance/index, the reverse of a plain one; call arguments are pushed last-first;
+  `with` is `pushenv` (to the `popenv`) and `popenv` (back to the body).
+- `rem` is GML `div` (integer division), `mod` is `mod`.
+
+## Code (`src/`)
+
+| file | |
+|---|---|
+| `gm.h` | types |
+| `data.c` | `data.win` loader |
+| `vm.c` | values (refcounted strings, 2-D arrays) and the interpreter |
+| `inst.c` | instances, events with inheritance, motion, paths, collisions (per-pixel masks, a grid for the queries), views, rooms, the frame loop |
+| `builtins.c` | built-in variables and functions |
+| `ds.c` | `ds_map`, a minimal `ds_list`, `json_decode`/`json_encode`; the game's files: text files, ini files, the save directory, the pack's included files |
+| `draw.c` | software renderer (scale, mirror, rotation, alpha, tint, additive blending; tiled backgrounds; surfaces; font assets and sprite fonts) |
+| `audio.c` | the mixer: 32 voices, WAV and streamed Ogg Vorbis, resampled to the output rate |
+| `vorbis.c` | stb_vorbis compiled on its own (its one-letter macros must not reach the rest) |
+| `main.c` | headless CLI |
+
+`third_party/` holds `stb_image.h`, `stb_image_write.h` and `stb_vorbis.c`
+(public domain), version in `STB_VERSION`. The image ones are PC-only (decode
+the texture pages, write PNGs); the Vorbis decoder is the one the port will
+use too.
