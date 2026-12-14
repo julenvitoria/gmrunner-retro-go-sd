@@ -51,7 +51,23 @@ was downloaded (zip, apk, 7z, a directory), see the main README.
   PAUSE/SET is the firmware's menu. `gmr_keys_loaded` says how many mappings
   were read.
 - **Saves** go to `/data/gmr/<pack name>/`.
-- **Not yet:** save states, scaling.
+- **Save states** (the pause menu's Save / Reload, and the state Power off
+  leaves for the next start-up): the core's data and BSS and its heap
+  regions, written as they are between two frames (free heap blocks zeroed
+  first, 256-byte chunks of zeros left out: Maldita Castilla's intro
+  ~330 KB) and read back over the same addresses. That holds only while the
+  memory is where it was, so the header records it -- a CRC of the core's
+  code, every region, and where the pack is in the flash cache -- and a
+  state that does not match is refused, not loaded: one from another core
+  build, or after other games cached since have overwritten this pack (the
+  cache is a ring) and it was cached again elsewhere. The heap's DTCM and
+  AHB parts are rounded to 4 KB and capped (96 and 44 KB), as the firmware's
+  own use of AHB moves its free space from one start-up to another. Under
+  gwemu: saved from the menu, reloaded after another start-up; Power off,
+  and the next start-up resumed there; and a probe's save-then-load
+  (`gmr_ss_request = 3`) gives the same game state a frame after either
+  (`gmr_ss_hash_save` = `gmr_ss_hash_load`).
+- **Not yet:** scaling.
   The flash cache is ~50 MB on a 64 MB console with the stock firmware kept,
   shared by every cached game: `gmr_prep.py` aims a pack at 36 MB at most
   (Maldita Castilla: 34.2 MB, its music re-encoded).

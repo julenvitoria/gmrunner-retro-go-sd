@@ -317,8 +317,262 @@ static void audio_pace(void)
 
 /* ------------------------------------------------------- firmware callbacks */
 
-static bool load_state(const char *path) { (void)path; return false; }
-static bool save_state(const char *path) { (void)path; return false; }
+/* ------------------------------------------------------------- save states */
+
+/* A save state is the core's memory as it is between two frames: its data
+   and BSS ([__CORE_INIT_ARRAY_END__, __CORE_BSS_END__) -- .data follows
+   .core_entry with no gap) and the heap's regions, TLSF's control structure
+   with them. Loaded over the same addresses after the same start-up, every
+   pointer in it still holds, as long as the memory is where it was: the
+   same core (a CRC of its code), the same regions, and the pack at the same
+   place in the flash cache -- the cache is a ring, and other games cached
+   after this one may overwrite it, and it is cached again elsewhere. The
+   header says where everything was; a state that does not match is refused,
+   not loaded. Free heap blocks are zeroed first, and 256-byte chunks of
+   zeros are not written. */
+static void fail(const char *what, const char *detail);
+extern uint32_t __CORE_INIT_ARRAY_END__, __RAM_EMU_START__;
+unsigned int crc32_le(unsigned int crc, const unsigned char *buf, unsigned int len);
+
+#define SS_MAGIC    0x53524D47u              /* "GMRS" */
+#define SS_VERSION  1
+#define SS_CHUNK    256
+#define SS_REGIONS  5
+#define SS_MAP      1024                     /* bytes of chunk map: 2 MB of regions */
+typedef struct {
+    uint32_t magic, version, code_crc, total;
+    uint32_t pack_base, pack_size, nreg;
+    uint32_t base[SS_REGIONS], size[SS_REGIONS];
+} SsHeader;
+
+static const uint8_t *pack_base;
+static uint32_t pack_size;
+static uint8_t ss_boot_pending;
+static int8_t ss_boot_slot;
+/* for a probe: 1 save, 2 load, 3 save and load it 120 frames on (the test
+   file), and what came of it; the state hashed a frame after a save and a
+   frame after a load, which must agree */
+volatile uint32_t gmr_ss_request;
+volatile uint32_t gmr_ss_saves, gmr_ss_loads, gmr_ss_refused, gmr_ss_errors, gmr_ss_bytes;
+volatile uint32_t gmr_ss_hash_save, gmr_ss_hash_load;
+static uint32_t ss_test_load_at, ss_hash_next;  /* 1: hash for a save, 2: for a load */
+static const char ss_test_path[] = "/roms/gmr/gmr_ss_test.sav";
+
+static void ss_header(SsHeader *h)
+{
+    memset(h, 0, sizeof *h);
+    h->magic = SS_MAGIC;
+    h->version = SS_VERSION;
+    uint32_t code = (uint32_t)&__RAM_EMU_START__, end = (uint32_t)&__CORE_INIT_ARRAY_END__;
+    h->code_crc = crc32_le(0, (const unsigned char *)code, end - code);
+    h->pack_base = (uint32_t)pack_base;
+    h->pack_size = pack_size;
+    h->base[0] = end;
+    h->size[0] = (uint32_t)&__CORE_BSS_END__ - end;
+    void *mem[SS_REGIONS - 1];
+    size_t sz[SS_REGIONS - 1];
+    int n = gmr_heap_regions(mem, sz, SS_REGIONS - 1);
+    for (int k = 0; k < n; k++) {
+        h->base[k + 1] = (uint32_t)mem[k];
+        h->size[k + 1] = (uint32_t)sz[k];
+    }
+    h->nreg = (uint32_t)n + 1;
+}
+
+/* the state's regions where this start-up's are: the data and BSS exactly,
+   a heap region at the same address and no smaller (TLSF uses what the
+   state's pool had, and the rest of the region lies unused) */
+static bool ss_regions_fit(const SsHeader *h, const SsHeader *now)
+{
+    for (uint32_t r = 0; r < h->nreg && r < SS_REGIONS; r++) {
+        if (h->base[r] != now->base[r]) return false;
+        if (r == 0 ? h->size[r] != now->size[r] : h->size[r] > now->size[r]) return false;
+    }
+    return true;
+}
+
+static uint32_t ss_chunks(const SsHeader *h, int r) { return (h->size[r] + SS_CHUNK - 1) / SS_CHUNK; }
+static uint32_t ss_chunk_len(const SsHeader *h, int r, uint32_t c)
+{
+    uint32_t off = c * SS_CHUNK;
+    return h->size[r] - off < SS_CHUNK ? h->size[r] - off : SS_CHUNK;
+}
+
+static bool chunk_zero(const uint8_t *p, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; k++)
+        if (p[k]) return false;
+    return true;
+}
+
+/* the map of every region's non-zero chunks, one after the other; the
+   bytes of map, and the file's whole size into h->total */
+static int ss_map(SsHeader *h, uint8_t *map)
+{
+    uint32_t bit = 0, data = 0;
+    memset(map, 0, SS_MAP);
+    for (uint32_t r = 0; r < h->nreg; r++)
+        for (uint32_t c = 0, n = ss_chunks(h, (int)r); c < n; c++, bit++) {
+            if (bit >= 8 * SS_MAP) return -1;
+            uint32_t len = ss_chunk_len(h, (int)r, c);
+            if (chunk_zero((const uint8_t *)(h->base[r] + c * SS_CHUNK), len)) continue;
+            map[bit >> 3] |= (uint8_t)(1u << (bit & 7));
+            data += len;
+        }
+    int mb = (int)((bit + 7) / 8);
+    h->total = (uint32_t)sizeof *h + (uint32_t)mb + data;
+    return mb;
+}
+
+/* the chunks the map marks, a run at a time, written from memory (load:
+   read into it, and the others zeroed) */
+static bool ss_runs(const SsHeader *h, const uint8_t *map, FILE *f, bool load)
+{
+    uint32_t bit = 0;
+    for (uint32_t r = 0; r < h->nreg; r++) {
+        uint32_t n = ss_chunks(h, (int)r);
+        for (uint32_t c = 0; c < n;) {
+            bool set = map[(bit + c) >> 3] >> ((bit + c) & 7) & 1;
+            uint32_t e = c;
+            uint32_t len = 0;
+            while (e < n && (bool)(map[(bit + e) >> 3] >> ((bit + e) & 7) & 1) == set)
+                len += ss_chunk_len(h, (int)r, e++);
+            uint8_t *p = (uint8_t *)(h->base[r] + c * SS_CHUNK);
+            if (set) {
+                size_t done = load ? fread(p, 1, len, f) : fwrite(p, 1, len, f);
+                if (done != len) return false;
+            } else if (load) memset(p, 0, len);
+            c = e;
+        }
+        bit += n;
+        wdog_refresh();
+    }
+    return true;
+}
+
+static bool save_state(const char *path)
+{
+    if (!path || gmr_stage != ST_RUNNING) return false;
+    SsHeader h;
+    static uint8_t map[SS_MAP];             /* .bss: written before the regions, read back the same */
+    gmr_heap_scrub();
+    ss_header(&h);
+    int mb = ss_map(&h, map);
+    if (mb < 0) { gmr_ss_errors++; return false; }
+    FILE *f = fopen(path, "wb");
+    if (!f) { gmr_ss_errors++; return false; }
+    bool ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(map, 1, (size_t)mb, f) == (size_t)mb &&
+              ss_runs(&h, map, f, false);
+    fclose(f);
+    if (!ok) {
+        remove(path);
+        gmr_ss_errors++;
+        return false;
+    }
+    gmr_ss_saves++;
+    gmr_ss_bytes = h.total;
+    return true;
+}
+
+static bool load_state(const char *path)
+{
+    if (!path || gmr_stage != ST_RUNNING) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    SsHeader want, h;
+    ss_header(&want);
+    uint8_t map[SS_MAP];
+    int mb = -1;
+    long len = -1;
+    if (fread(&h, sizeof h, 1, f) == 1 && h.magic == SS_MAGIC && h.version == SS_VERSION &&
+        h.code_crc == want.code_crc && h.pack_base == want.pack_base &&
+        h.pack_size == want.pack_size && h.nreg == want.nreg && ss_regions_fit(&h, &want)) {
+        uint32_t bits = 0;
+        for (uint32_t r = 0; r < h.nreg; r++) bits += ss_chunks(&h, (int)r);
+        mb = (int)((bits + 7) / 8);
+        if (mb > SS_MAP || fread(map, 1, (size_t)mb, f) != (size_t)mb) mb = -1;
+        if (mb >= 0 && !fseek(f, 0, SEEK_END)) len = ftell(f);
+        if (mb >= 0 && (len != (long)h.total || fseek(f, (long)(sizeof h + (uint32_t)mb), SEEK_SET)))
+            mb = -1;
+    }
+    if (mb < 0) {                           /* another core, layout or pack place: refused */
+        printf("gmrunner: save state refused: code %08lx/%08lx pack %08lx/%08lx size %lu/%lu\n",
+               (unsigned long)h.code_crc, (unsigned long)want.code_crc,
+               (unsigned long)h.pack_base, (unsigned long)want.pack_base,
+               (unsigned long)h.pack_size, (unsigned long)want.pack_size);
+        for (uint32_t r = 0; r < want.nreg; r++)
+            printf("gmrunner:   region %lu %08lx+%lu / %08lx+%lu\n", (unsigned long)r,
+                   (unsigned long)h.base[r], (unsigned long)h.size[r],
+                   (unsigned long)want.base[r], (unsigned long)want.size[r]);
+        fclose(f);
+        gmr_ss_refused++;
+        return false;
+    }
+    /* from here on memory is overwritten: what must outlive it is kept here */
+    uint32_t keep[7] = { gmr_ss_saves, gmr_ss_loads + 1, gmr_ss_refused, gmr_ss_errors,
+                         gmr_ss_bytes, gmr_ss_hash_save, gmr_stage };
+    pcm_audio_enable(0);                     /* the ring is in the BSS */
+    bool ok = ss_runs(&h, map, f, true);
+    fclose(f);
+    if (!ok) fail("the save state could not be read", path);  /* half of it is loaded */
+    gmr_ss_saves = keep[0]; gmr_ss_loads = keep[1]; gmr_ss_refused = keep[2];
+    gmr_ss_errors = keep[3]; gmr_ss_bytes = keep[4]; gmr_ss_hash_save = keep[5];
+    gmr_stage = keep[6];
+    gmr_ss_request = 0;
+    ss_boot_pending = 0;
+    ss_test_load_at = 0;
+    ss_hash_next = 2;
+    ring_head = ring_tail = 0;
+    audio_restart();
+    return true;
+}
+
+/* the game's state, for a probe comparing it a frame after a save and a
+   frame after a load */
+static uint32_t state_hash(void)
+{
+    uint32_t h = 2166136261u;
+#define MIX(v) do { uint32_t x_ = (uint32_t)(v); h = (h ^ x_) * 16777619u; } while (0)
+    MIX(R->room);
+    MIX(R->ninst);
+    for (int k = 0; k < R->ninst; k++) {
+        Inst *i = R->inst[k];
+        MIX(i->id); MIX(i->obj); MIX(i->dead); MIX(i->sprite);
+        MIX(i->x * 256); MIX(i->y * 256); MIX(i->image_index * 256);
+    }
+#undef MIX
+    return h;
+}
+
+/* at the top of a frame: the resumed state at start-up (once a frame has
+   run), and a probe's requests */
+static void ss_frame(void)
+{
+    if (ss_boot_pending && gmr_frames > 0) {
+        ss_boot_pending = 0;
+        odroid_system_emu_load_state(ss_boot_slot);
+    }
+    if (gmr_ss_request) {
+        uint32_t r = gmr_ss_request;
+        gmr_ss_request = 0;
+        if (r == 1 || r == 3) {
+            if (save_state(ss_test_path)) ss_hash_next = 1;
+        } else if (r == 2) load_state(ss_test_path);
+        if (r == 3) ss_test_load_at = gmr_frames + 120;
+    }
+    if (ss_test_load_at && gmr_frames >= ss_test_load_at) {
+        ss_test_load_at = 0;
+        load_state(ss_test_path);
+    }
+}
+
+/* after the frame: the hash a probe compares */
+static void ss_after_frame(void)
+{
+    if (ss_hash_next == 1) gmr_ss_hash_save = state_hash();
+    else if (ss_hash_next == 2) gmr_ss_hash_load = state_hash();
+    ss_hash_next = 0;
+}
 
 static void *screenshot(void)
 {
@@ -373,14 +627,33 @@ static void set_paths(const char *rom)
 
 /* -------------------------------------------------------------------- main */
 
+/* A block for the heap with its start rounded up and its end down to 4 KB,
+   and no more than cap. A save state is the heap at its addresses, and the
+   firmware's own use of AHB before the core starts moves the free space
+   from one start-up to another -- by a few dozen bytes at its start
+   (0x3000a1d0, 0x3000a1f8), by 4 KB at its end (caching a pack or not):
+   rounded and capped, the region is the same each time. */
+#define DTCM_HEAP_MAX   (96 * 1024)
+#define AHB_HEAP_MAX    (44 * 1024)
+static void *heap_block(void *p, size_t n, size_t cap, size_t *out)
+{
+    *out = 0;
+    if (!p) return NULL;
+    uintptr_t a = ((uintptr_t)p + 4095) & ~(uintptr_t)4095, e = ((uintptr_t)p + n) & ~(uintptr_t)4095;
+    if (e <= a) return NULL;
+    *out = e - a < cap ? e - a : cap;
+    return (void *)a;
+}
+
 void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
 {
     /* The launcher resumes the last game at boot with load and start_paused
        set: paused so a restored save state does not run off at once. This
        core has no save states yet, so there is nothing to hold still for:
        it starts running (as DosAT does). */
-    (void)load; (void)save_slot;
     start_paused = 0;
+    ss_boot_pending = load ? 1 : 0;
+    ss_boot_slot = save_slot;
     gw_core_bridge_init();
     gmr_stage = ST_ENTRY;
 
@@ -388,7 +661,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     ram_start = (uint32_t)&__CORE_BSS_END__;
     size_t avail = ram_get_free_size();
     size_t heap_n = avail > RAM_RESERVE ? avail - RAM_RESERVE : 0;
-    void *heap_mem = heap_n ? ram_malloc(heap_n) : NULL;
+    void *heap_mem = heap_n ? heap_block(ram_malloc(heap_n), heap_n, SIZE_MAX, &heap_n) : NULL;
 
     common_emu_state.pause_after_frames = start_paused ? 2 : 0;
     odroid_system_init(APP_ID, SAMPLE_RATE);
@@ -403,11 +676,13 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     size_t dn = dtc_get_free_size(), an = ahb_get_free_size(), dtc_n = 0, ahb_n = 0;
     if (dn > 16 * 1024) {
         dtc_n = dn - 2 * 1024;
-        if (!gmr_heap_add(dtc_malloc(dtc_n), dtc_n)) dtc_n = 0;
+        void *p = heap_block(dtc_malloc(dtc_n), dtc_n, DTCM_HEAP_MAX, &dtc_n);
+        if (!gmr_heap_add(p, dtc_n)) dtc_n = 0;
     }
     if (an > AHB_LEAVE + 16 * 1024) {
         ahb_n = an - AHB_LEAVE;
-        if (!gmr_heap_add(ahb_malloc(ahb_n), ahb_n)) ahb_n = 0;
+        void *p = heap_block(ahb_malloc(ahb_n), ahb_n, AHB_HEAP_MAX, &ahb_n);
+        if (!gmr_heap_add(p, ahb_n)) ahb_n = 0;
     }
     gmr_heap_size = (uint32_t)(heap_n + dtc_n + ahb_n);
     printf("gmrunner: heap %u KB at %p + DTCM %u KB + AHB %u KB\n", (unsigned)(heap_n >> 10),
@@ -419,6 +694,8 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     const uint8_t *data = odroid_overlay_cache_file_in_flash(ACTIVE_FILE->path, &size, false);
     if (!data || size < 16) fail("cannot read", ACTIVE_FILE->path);
     gmr_stage = ST_CACHED;
+    pack_base = data;
+    pack_size = size;
     if (game_load_mem(&game, data, size)) fail("not a pack this runner reads", ACTIVE_FILE->name);
 
     int w, h;
@@ -456,6 +733,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         odroid_input_read_gamepad(&joy);
         common_emu_input_loop(&joy, options, &repaint);
         input_read(&joy);
+        ss_frame();
 
         /* a frame the firmware's pacer will not show (behind time): the game
            runs it, Draw events and all, but no pixel is written -- drawing
@@ -465,6 +743,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         uint32_t c0 = common_emu_get_dwt_cycles();
         runtime_frame();
         if (R->quit) { audio_release(); odroid_system_switch_app(0); }
+        ss_after_frame();
         gmr_frames++;
         gmr_tick = HAL_GetTick();
         if ((gmr_frames & 31) == 0) {

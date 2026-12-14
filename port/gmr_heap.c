@@ -23,6 +23,11 @@
 
 static tlsf_t heap;
 static size_t heap_size, heap_used, heap_peak;
+/* the memory it was given, for a save state: the first holds TLSF's control
+   structure too */
+#define MAX_REGIONS 4
+static struct { void *mem; size_t size; pool_t pool; } regions[MAX_REGIONS];
+static int nregions;
 /* for a probe: allocations refused, and the size of the last one */
 volatile uint32_t gmr_heap_fails, gmr_heap_fail_size;
 
@@ -38,6 +43,13 @@ bool gmr_heap_init(void *mem, size_t size)
     heap = tlsf_create_with_pool(mem, size);
     heap_size = heap ? size : 0;
     heap_used = heap_peak = 0;
+    nregions = 0;
+    if (heap) {
+        regions[0].mem = mem;
+        regions[0].size = size;
+        regions[0].pool = tlsf_get_pool(heap);
+        nregions = 1;
+    }
     return heap != NULL;
 }
 
@@ -53,8 +65,13 @@ static void count(void *p, int sign)
 
 bool gmr_heap_add(void *mem, size_t size)
 {
-    if (!heap || !mem || size < 4096) return false;
-    if (!tlsf_add_pool(heap, mem, size)) return false;
+    if (!heap || !mem || size < 4096 || nregions == MAX_REGIONS) return false;
+    pool_t pool = tlsf_add_pool(heap, mem, size);
+    if (!pool) return false;
+    regions[nregions].mem = mem;
+    regions[nregions].size = size;
+    regions[nregions].pool = pool;
+    nregions++;
     heap_size += size;
     return true;
 }
@@ -115,4 +132,29 @@ void gmr_heap_stats(size_t *size, size_t *used, size_t *peak)
     *size = heap_size;
     *used = heap_used;
     *peak = heap_peak;
+}
+
+int gmr_heap_regions(void **mem, size_t *size, int max)
+{
+    int n = nregions < max ? nregions : max;
+    for (int k = 0; k < n; k++) {
+        mem[k] = regions[k].mem;
+        size[k] = regions[k].size;
+    }
+    return n;
+}
+
+/* A free block keeps its two free-list links at the start of its payload,
+   and the next block's prev_phys_block in its last word: the rest is
+   garbage, zeroed so that a save state of the heap compresses. */
+static void scrub_block(void *ptr, size_t size, int used, void *user)
+{
+    (void)user;
+    const size_t keep = 2 * sizeof(void *), tail = sizeof(size_t);
+    if (!used && size > keep + tail) memset((char *)ptr + keep, 0, size - keep - tail);
+}
+
+void gmr_heap_scrub(void)
+{
+    for (int k = 0; k < nregions; k++) tlsf_walk_pool(regions[k].pool, scrub_block, NULL);
 }
