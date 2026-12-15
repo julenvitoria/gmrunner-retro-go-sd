@@ -1413,6 +1413,17 @@ static void type_keys(void)
     }
 }
 
+/* GameMaker runs Game End when the game closes -- game_end(), or the window
+   shut (the HTML5 runner's confirmExit) -- and nothing else after it */
+void runtime_game_end(void)
+{
+    if (!R || R->ended) return;
+    R->ended = true;
+    int n = R->ninst;
+    for (int k = 0; k < n; k++)
+        if (!R->inst[k]->dead) event_perform(R->inst[k], R->inst[k], EV_OTHER, 3);
+}
+
 void runtime_frame(void)
 {
     /* GameMaker advances every instance's animation (and fires Animation

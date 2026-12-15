@@ -202,6 +202,12 @@ What they needed:
 - the game's directory and save directory are known before the first room:
   a Game Start event reads its settings (Maldita Castilla's `config.ini`,
   `hiscore.ini`), and both builds named them only after it had run;
+- Game End: every instance's event once when the game closes -- by
+  `game_end()`, by leaving for the launcher on the console (the firmware's
+  shutdown callback, while the SD card is still there), at the end of a PC
+  run. It is where games save: Maldita Castilla its `config.ini` (the
+  overlay, the keys), Spelunky its stats, Gaurodan its high scores; none
+  of them was ever written before;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

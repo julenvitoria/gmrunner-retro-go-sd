@@ -647,6 +647,13 @@ static void *screenshot(void)
     return lcd_get_active_buffer();
 }
 
+/* leaving for the launcher (retro-go's own menu, or game_end): the game's
+   Game End, where it writes its settings, before the SD card is let go */
+static void core_shutdown(void)
+{
+    if (gmr_stage == ST_RUNNING) runtime_game_end();
+}
+
 static void sleep_wake(void)
 {
     odroid_audio_init(SAMPLE_RATE);
@@ -745,7 +752,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
 
     common_emu_state.pause_after_frames = start_paused ? 2 : 0;
     odroid_system_init(APP_ID, SAMPLE_RATE);
-    odroid_system_emu_init(&load_state, &save_state, &screenshot, NULL, &sleep_wake, NULL, NULL);
+    odroid_system_emu_init(&load_state, &save_state, &screenshot, &core_shutdown, &sleep_wake, NULL, NULL);
     if (start_paused) odroid_audio_mute(true);
     lcd_clear_buffers();
 
@@ -837,7 +844,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         TRACE("runtime_frame");
         runtime_frame();
         TRACE("after frame");
-        if (R->quit) { audio_release(); odroid_system_switch_app(0); }
+        if (R->quit) { runtime_game_end(); audio_release(); odroid_system_switch_app(0); }
         ss_after_frame();
         gmr_frames++;
         gmr_tick = HAL_GetTick();

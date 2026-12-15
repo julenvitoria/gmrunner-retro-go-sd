@@ -405,7 +405,7 @@ typedef struct Runtime {
     Inst **inst;                     /* creation order */
     int next_id;
     int room, pending_room;
-    bool restart, quit;
+    bool restart, quit, ended;        /* ended: runtime_game_end() has run */
     int room_w, room_h;
     char room_caption[128];
     RoomView view[VIEWS];
@@ -495,6 +495,9 @@ void  runtime_frame(void);
    files are written and read first ("" none). Both before the first room:
    a Game Start event reads its settings (Maldita Castilla's config.ini). */
 int   runtime_init(Game *g, const char *work_dir, const char *save_dir);
+/* the game closes: every instance's Game End event, once (where a game
+   saves its settings: Maldita Castilla's config.ini) */
+void  runtime_game_end(void);
 /* the drawing size runtime_init() will pick: the first room with views on
    gives its view 0's, else the window's (so the console can place it) */
 void  game_fb_size(const Game *g, int *w, int *h);

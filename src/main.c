@@ -234,6 +234,7 @@ int main(int argc, char **argv)
     if (stats && sroom >= 0 && sn > 0) STATS_LINE();
     printf("ran %llu frames, ended in room %s with %d instances\n",
            (unsigned long long)R->frame, g.rooms[R->room].name, R->ninst);
+    runtime_game_end();                          /* as the window closing */
     if (verbose) {                               /* what the instances are */
         extern int vm_stack_peak;
         printf("  value stack peak: %d values\n", vm_stack_peak);
