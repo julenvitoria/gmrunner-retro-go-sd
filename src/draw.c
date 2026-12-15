@@ -371,6 +371,25 @@ static void img8_row_window(const Img8 *m, int y, uint8_t *idx)
     for (int k = x > a ? x - a : 0; k < m->w; k++) idx[k] = 0;   /* a short row: transparent */
 }
 
+/* the index a whole row repeats -- its tokens all repeats of one value --
+   or -1 (a window, a skip, a literal, two values) */
+static int img8_row_rep(const Img8 *m, int y)
+{
+    if (m->x0 || m->w != m->full) return -1;
+    uint32_t o;
+    o = rd32(m->rowofs + 4 * y);
+    const uint8_t *r = m->rows + o;
+    int x = 0, v = -1;
+    while (x < m->w) {
+        uint8_t c = *r++;
+        if ((c & 0xC0) != 0xC0) return -1;
+        if (v >= 0 && *r != v) return -1;
+        v = *r++;
+        x += (c & 0x3F) + 1;
+    }
+    return v;
+}
+
 /* An image file as RGBA pixels (sprite_add); the console build has no
    decoder: its packs would carry such files converted */
 uint32_t *draw_load_image(const char *path, int *w, int *h)
@@ -644,24 +663,70 @@ static __attribute__((noinline)) void blend_lit(uint16_t *restrict d, int step,
     }
 }
 
+/* the blend of one pixel already spread (spread565), as put565's */
+static inline uint32_t mix565(uint32_t sp, uint32_t inv, uint32_t mix)
+{
+    uint32_t x = (sp * inv + mix) >> 5 & SPREAD;
+    return x | x >> 16;
+}
+
+/* The two pixels of a 32-bit word, each spread on its own: a halfword pack
+   (PKHBT/PKHTB on the console) and a mask, no 16-bit load or store. With
+   them the loops below take two pixels a load and a store: on the console
+   about 11 instructions a pixel for blend_cols where one at a time took 15,
+   and 8 for blend_rep where it took 13. */
+typedef uint32_t __attribute__((may_alias, aligned(4))) word2;   /* two pixels, aligned */
+#define OPAQUE(v) __asm__("" : "+r"(v))   /* GCC is not to fold it back into another */   /* two pixels, aligned */
+#if defined(__ARM_ARCH_7EM__)
+static inline uint32_t pkhbt16(uint32_t a, uint32_t b)    /* a's low half, b's low half on top */
+{ uint32_t r; __asm__("pkhbt %0, %1, %2, lsl #16" : "=r"(r) : "r"(a), "r"(b)); return r; }
+static inline uint32_t pkhtb16(uint32_t a, uint32_t b)    /* a's high half, b's high half below */
+{ uint32_t r; __asm__("pkhtb %0, %1, %2, asr #16" : "=r"(r) : "r"(a), "r"(b)); return r; }
+#else
+static inline uint32_t pkhbt16(uint32_t a, uint32_t b) { return (a & 0xFFFF) | b << 16; }
+static inline uint32_t pkhtb16(uint32_t a, uint32_t b) { return (a & 0xFFFF0000u) | b >> 16; }
+#endif
+static inline uint32_t spread_lo(uint32_t w) { return pkhbt16(w, w) & SPREAD; }
+static inline uint32_t spread_hi(uint32_t w) { return pkhtb16(w, w) & SPREAD; }
+static inline uint32_t ld2(const uint16_t *d) { return *(const word2 *)(const void *)d; }
+static inline void st2(uint16_t *d, uint32_t lo, uint32_t hi) { *(word2 *)(void *)d = pkhbt16(lo, hi); }
+
 static __attribute__((noinline)) void blend_rep(uint16_t *restrict d, int step, int n,
                                                 uint32_t inv, uint32_t mix)
 {
-    for (int k = 0; k < n; k++, d += step) {
-        uint32_t x = (spread565(*d) * inv + mix) >> 5 & SPREAD;
-        *d = (uint16_t)(x | x >> 16);
+    if (step == 1) {
+        if ((uintptr_t)d & 2 && n > 0) { *d = (uint16_t)mix565(spread565(*d), inv, mix); d++; n--; }
+        for (; n >= 2; n -= 2, d += 2) {
+            uint32_t w = ld2(d);
+            st2(d, mix565(spread_lo(w), inv, mix), mix565(spread_hi(w), inv, mix));
+        }
     }
+    for (int k = 0; k < n; k++, d += step) *d = (uint16_t)mix565(spread565(*d), inv, mix);
 }
 
 /* a scaled row: destination pixel k shows the row's column colmap[k] */
 static __attribute__((noinline)) void blend_cols(uint16_t *restrict d, const uint8_t *restrict idx,
                                                  const int16_t *restrict colmap, int n)
 {
-    const uint32_t *restrict t = dmi;
-    for (int k = 0; k < n; k++) {
-        const uint32_t *e = &t[2 * idx[colmap[k]]];
-        uint32_t x = (spread565(d[k]) * e[1] + e[0]) >> 5 & SPREAD;
-        d[k] = (uint16_t)(x | x >> 16);
+    /* the mix and the inverse alpha through two bases, each loaded with the
+       index scaled in the addressing mode: no add for the second word */
+    const uint32_t *tm = dmi, *ti = dmi + 1;
+    OPAQUE(ti);
+    uint16_t *end = d + n;
+    if ((uintptr_t)d & 2 && d < end) {
+        unsigned i = idx[*colmap++];
+        *d = (uint16_t)mix565(spread565(*d), ti[2 * i], tm[2 * i]);
+        d++;
+    }
+    for (; d + 1 < end; d += 2, colmap += 2) {
+        unsigned i0 = idx[colmap[0]], i1 = idx[colmap[1]];
+        uint32_t w = ld2(d);
+        st2(d, mix565(spread_lo(w), ti[2 * i0], tm[2 * i0]),
+               mix565(spread_hi(w), ti[2 * i1], tm[2 * i1]));
+    }
+    if (d < end) {
+        unsigned i = idx[*colmap];
+        *d = (uint16_t)mix565(spread565(*d), ti[2 * i], tm[2 * i]);
     }
 }
 
@@ -874,15 +939,30 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
         any |= tx >= 0;
     }
     if (!any) return true;
+    /* every column inside the row: a row of one index blends as a repeat */
+    bool inrow = true;
+    for (int k = 0; inrow && k < dx1 - dx0; k++) inrow = colmap[k] < s->m.w;
     const int mode = put_mode(&s->m, blend, alpha);
     for (int Y = dy0; Y < dy1; Y++) {
         double v = (Y + 0.5 - Y0) / ys + py;
         if (v < 0 || v >= sh) continue;
         int ty = sy + (int)v - t->ty;
         if (ty < 0 || ty >= ih) continue;
+        int n = dx1 - dx0;
+        /* a row of one colour, translucent: a repeat's blend, no lookups
+           a pixel (Maldita Castilla's overlay with the overlay switched off
+           is one colour at alpha 80 over the whole screen) */
+        int rep = mode == PUT_565 && !dopaque && inrow && !draw_count_pixels
+                ? img8_row_rep(&s->m, ty) : -1;
+        if (rep >= 0) {
+            uint16_t *row = &R->tgt16[Y * R->fb16_stride + dx0];
+            uint32_t inv = dmi[2 * rep + 1];
+            if (!inv) fill16(row, dpal16[rep], n);
+            else if (inv < 32) blend_rep(row, 1, n, inv, dmi[2 * rep]);
+            continue;
+        }
         if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
         s->idx[s->m.w] = 0;
-        int n = dx1 - dx0;
         if (mode == PUT_565) {                   /* straight from the row, through colmap */
             uint16_t *row = &R->tgt16[Y * R->fb16_stride + dx0];
             if (dopaque) {

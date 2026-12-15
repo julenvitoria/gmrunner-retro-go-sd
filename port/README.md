@@ -209,8 +209,14 @@ for boxes, and a scan of every instance for each `obj.var`. With those gone
 1024 DWT cycles (`gmr_work_k`, `gmr_work_drawn_k` and `gmr_drawn` summed
 over the level's ~5,800 frames): drawn 4,835 -> 4,121, not drawn 682 ->
 430. What is left of a drawn frame is mostly blending: the old-TV overlay
-(62 K pixels, ~15 instructions each) and the storm clouds drawn at alpha
-0.9 (~60 K, ~11 each).
+(62 K pixels) and the storm clouds drawn at alpha 0.9 (~60 K, ~11
+instructions each). The overlay's loop takes two pixels a 32-bit load and
+store, each spread with a halfword pack (`PKHBT`/`PKHTB`): 12 instructions
+a pixel where one at a time took 15. With the overlay switched off in the
+game's pause menu ("DISABLE OVERLAY") it is a single colour at alpha 80:
+each of its rows is then blended as one colour, no lookups, at about 7.5
+instructions a pixel. Both checked against the one-pixel blend, on the
+host and as Cortex-M7 code under an emulator, at every alignment.
 
 Two things the console's C library does differently: it has no floating
 point in printf (numbers are written by `src/fmt.c`, on both builds, checked
