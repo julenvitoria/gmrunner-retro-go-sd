@@ -208,6 +208,21 @@ What they needed:
   run. It is where games save: Maldita Castilla its `config.ini` (the
   overlay, the keys), Spelunky its stats, Gaurodan its high scores; none
   of them was ever written before;
+- the keyboard as GameMaker keeps it: held, pressed and released apart,
+  a physical change setting them at the start of the step, and
+  `keyboard_key_press`/`_release` changing only what the game sees. They
+  were worked out from the held keys, so a simulated release erased a real
+  press: Chip 'n Dale's gamepad object releases player 1's keys every step
+  when no stick moves, and its menus never moved;
+- a room larger than the framebuffer is drawn scaled down to fit in any
+  game, not only in one drawn scaled (Biomass plays in 160x144 views; its
+  title is a 256x144 room without one, and was cut off);
+- `gmr_heap_soft` is volatile: GCC knows `calloc` reads no program memory
+  and dropped the `++`/`--` around it, so a surface too large for the
+  console's heap stopped the game (Biomass asks for 1024x768 in its title
+  room). A surface with no room for its pixels is now lost, as GameMaker
+  loses surfaces: a game that makes it again when `surface_exists` says it
+  is gone makes it later at the size it needs;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

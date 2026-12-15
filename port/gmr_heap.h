@@ -16,7 +16,7 @@ bool gmr_heap_low(void);
    corrupted the heap and ended in a HardFault seconds later. */
 void gmr_heap_exhausted(size_t n);
 /* > 0 while an allocation may fail: its caller copes (the off-screen frame) */
-extern int gmr_heap_soft;
+extern volatile int gmr_heap_soft;
 /* the pool's size, the bytes in blocks now and at most so far (TLSF block
    sizes, so a little over what was asked) */
 void gmr_heap_stats(size_t *size, size_t *used, size_t *peak);

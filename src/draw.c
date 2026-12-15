@@ -42,7 +42,7 @@ static inline bool skipping(void) { return draw_skip && R->tgt_surface < 0; }
    allocating one. */
 /* > 0 while an allocation may fail because its caller copes: the console's
    heap stops the game on any other refusal (port/gmr_heap.c) */
-int gmr_heap_soft;
+volatile int gmr_heap_soft;
 
 void draw_set_fb16(uint16_t *px, int stride)
 {
@@ -143,6 +143,12 @@ uint32_t *dyn_pixels(int k)
         gmr_heap_soft++;
         R->dyn[k].px = calloc((size_t)R->dyn[k].w * R->dyn[k].h, 4);
         gmr_heap_soft--;
+        /* no room for it: the surface is lost, as GameMaker loses
+           surfaces, and surface_exists says so -- a game that makes it
+           again when it is gone (Biomass's lighting, asked for at
+           1024x768 in its title room, which has no view) then makes it
+           the size it needs later (the 160x144 view of its levels) */
+        if (!R->dyn[k].px && R->dyn[k].surface) R->dyn[k].used = false;
     }
     return R->dyn[k].px;
 }

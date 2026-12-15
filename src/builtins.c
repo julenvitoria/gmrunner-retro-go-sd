@@ -737,7 +737,14 @@ FN(sound_loop) { UNUSED; return v_real(audio_play((int)N(0), true)); }
 FN(sound_stop) { UNUSED; audio_stop((int)N(0)); return v_real(0); }
 FN(sound_stop_all) { UNUSED; audio_stop(-1); return v_real(0); }
 FN(sound_volume) { UNUSED; audio_set_volume((int)N(0), N(1)); return v_real(0); }
-FN(io_clear) { UNUSED; memset(R->key, 0, sizeof R->key); memset(R->key_prev, 0, sizeof R->key_prev); return v_real(0); }
+FN(io_clear)
+{
+    UNUSED;
+    memset(R->kdown, 0, sizeof R->kdown);
+    memset(R->kpressed, 0, sizeof R->kpressed);
+    memset(R->kreleased, 0, sizeof R->kreleased);
+    return v_real(0);
+}
 FN(show_error) { UNUSED; fprintf(stderr, "show_error: %s\n", v_cstr(A(0))); return v_real(0); }
 FN(window_get_width) { UNUSED; return v_real(R->fb_w); }
 FN(window_get_height) { UNUSED; return v_real(R->fb_h); }
@@ -815,8 +822,7 @@ static bool key_state(int k, int which)        /* 0 held, 1 pressed, 2 released 
         for (int q = 2; q < 256 && !any; q++) any = key_state(q, which);
         return k == 1 ? any : !any;
     }
-    return which == 0 ? R->key[k] : which == 1 ? R->key[k] && !R->key_prev[k]
-                                                  : !R->key[k] && R->key_prev[k];
+    return which == 0 ? R->kdown[k] : which == 1 ? R->kpressed[k] : R->kreleased[k];
 }
 FN(keyboard_check) { UNUSED; return v_real(key_state(key_of(A(0)), 0)); }
 FN(keyboard_check_direct) { UNUSED; return v_real(key_state(key_of(A(0)), 0)); }
@@ -2045,8 +2051,22 @@ FN(sound_isplaying) { UNUSED; return v_real(audio_playing((int)N(0))); }
 FN(one) { UNUSED; return v_real(1); }
 
 /* input that the console has not */
-FN(keyboard_key_press) { UNUSED; R->key[key_of(A(0))] = 1; return v_real(0); }
-FN(keyboard_key_release) { UNUSED; R->key[key_of(A(0))] = 0; return v_real(0); }
+FN(keyboard_key_press)
+{
+    UNUSED;
+    int k = key_of(A(0));
+    if (!R->kdown[k]) R->kpressed[k] = 1;
+    R->kdown[k] = 1;
+    return v_real(0);
+}
+FN(keyboard_key_release)
+{
+    UNUSED;
+    int k = key_of(A(0));
+    if (R->kdown[k]) R->kreleased[k] = 1;
+    R->kdown[k] = 0;
+    return v_real(0);
+}
 
 /* drag-and-drop actions */
 FN(action_next_room) { UNUSED; room_goto(R->room + 1); return v_real(0); }

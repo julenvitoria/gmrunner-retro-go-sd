@@ -1317,10 +1317,13 @@ static void draw_frame(void)
     R->view_current = 0;
     draw_ox = use_view ? -v->xview : 0;
     draw_oy = use_view ? -v->yview : 0;
-    /* a game drawn scaled: what this frame shows -- the view, or a room
-       without one, as GameMaker sizes its window to each room -- fills the
-       framebuffer (Sokobrawn's and Pull Chain's menus are 3x their levels) */
-    if (R->sc_base < 1) {
+    /* what this frame shows -- the view, or a room without one, as
+       GameMaker sizes its window to each room -- fills the framebuffer,
+       scaled down when it is larger: in a game drawn scaled (Sokobrawn's
+       and Pull Chain's menus are 3x their levels), and in one whose first
+       view fits but another room does not (Biomass plays in 160x144 views;
+       its title is a 256x144 room without one, and was cut off) */
+    {
         int lw = use_view ? v->wview : R->room_w, lh = use_view ? v->hview : R->room_h;
         double sc = R->sc_base;
         if (lw > 0 && lh > 0) {
@@ -1399,12 +1402,26 @@ static void ev_alarms(Inst *i)
     }
 }
 
+/* the keys' physical changes since the last step, into what the game sees */
+static void input_step(void)
+{
+    for (int k = 0; k < 256; k++) {
+        R->kpressed[k] = R->kreleased[k] = 0;
+        if (R->key[k] != R->key_prev[k]) {
+            R->kdown[k] = R->key[k];
+            if (R->key[k]) R->kpressed[k] = 1;
+            else R->kreleased[k] = 1;
+        }
+    }
+    memcpy(R->key_prev, R->key, sizeof R->key);
+}
+
 /* keyboard_string: what a key press types (lower case; backspace deletes) */
 static void type_keys(void)
 {
     char *s = R->keyboard_string;
     for (int k = 0; k < 256; k++) {
-        if (!R->key[k] || R->key_prev[k]) continue;
+        if (!R->kpressed[k]) continue;
         size_t n = strlen(s);
         char c = k >= 'A' && k <= 'Z' ? (char)(k - 'A' + 'a')
                : (k >= '0' && k <= '9') || k == ' ' ? (char)k : 0;
@@ -1435,6 +1452,7 @@ void runtime_frame(void)
     TRACE("frame: animate");
     each(animate);
     TRACE("begin step");
+    input_step();
     type_keys();
     each(ev_begin);
     TRACE("alarms");
@@ -1460,7 +1478,6 @@ void runtime_frame(void)
     draw_frame();
     TRACE("compact");
     compact();
-    memcpy(R->key_prev, R->key, sizeof R->key);
     R->frame++;
     if (R->restart) {
         R->restart = false;

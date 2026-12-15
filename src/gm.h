@@ -424,8 +424,15 @@ typedef struct Runtime {
     int nglobals, capglobals;
     double score, lives, health;
     uint64_t frame;
-    /* input: keyboard state indexed by vk code */
+    /* input, indexed by vk code. key: what the platform holds down this
+       frame (written before each runtime_frame), key_prev: at the last one.
+       kdown/kpressed/kreleased: what the game sees, kept apart as GameMaker
+       keeps them -- a physical change sets them at the start of the step,
+       keyboard_key_press/_release change kdown and nothing physical
+       (Chip 'n Dale releases player 1's keys every step when no gamepad
+       moves, and a press read after that is still a press) */
     uint8_t key[256], key_prev[256];
+    uint8_t kdown[256], kpressed[256], kreleased[256];
     int keyboard_lastkey;
     char keyboard_string[1024];      /* typed text: letters, digits, space */
     int view_current;                /* 0 while drawing, 7 in Draw GUI (as GMS 1.4) */
@@ -682,7 +689,11 @@ double draw_fit(int w, int h, int *sw, int *sh);  /* the scale for a w x h game,
 double draw_cur_scale(void);                  /* the scale of the current target (1 on a surface) */
 /* the console's LCD buffer: drawing goes straight there (before runtime_init) */
 void  draw_set_fb16(uint16_t *px, int stride);
-extern int gmr_heap_soft;                    /* > 0: an allocation that may fail (port/gmr_heap.c) */
+/* > 0: an allocation that may fail (port/gmr_heap.c). volatile: GCC knows
+   malloc and calloc read no program memory, and dropped the ++ and -- around
+   them as dead stores -- a surface too large for the heap stopped the game
+   (Biomass's 1024x768) instead of not being drawn */
+extern volatile int gmr_heap_soft;
 uint32_t *dyn_pixels(int k);                 /* allocates a surface's on first use */
 void  dyn_free(int k);
 #define DYN_PAGE 0x8000

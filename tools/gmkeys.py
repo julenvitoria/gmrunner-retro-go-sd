@@ -13,7 +13,9 @@ vk_anykey are left out.
 
 suggest() writes a keymap (src/keymap.c's format) for the Game & Watch's
 buttons. The D-pad is the arrows, or W/A/S/D when the game reads those and
-no arrows. Enter goes to GAME and Escape to TIME (both, with chords on
+no arrows -- or when its names say W/A/S/D are player 1's and the arrows
+are not (Chip 'n Dale: p1_left = A, p2_left = vk_left). A second player's
+keys are given out last. Enter goes to GAME and Escape to TIME (both, with chords on
 them, fire as a tap: on release). The game's other keys go by what their
 names say first -- jump, attack/fire/shoot, run, bomb, rope, item/use --
 then by how often they are read, to A, B, then the chords TIME+A, TIME+B,
@@ -48,6 +50,9 @@ ROLES = [("jump", r"jump"), ("attack", r"attack|fire|shoot|action|whip|swing|hit
          ("rope", r"rope|secondary"), ("item", r"item|use|interact|weapon|switch"),
          ("button 3", r"button_?3|btn_?3|action_?3")]
 START = r"start|pause"
+# a name that says which player the key is for: p1_left, player2_jump, 1p...
+P1 = r"(?<![a-z0-9])(?:p|pl|player)_?1(?![0-9])|(?<![0-9])1p(?![a-z])"
+P2 = r"(?<![a-z0-9])(?:p|pl|player)_?2(?![0-9])|(?<![0-9])2p(?![a-z])"
 SLOTS = ["A", "B", "TIME+A", "TIME+B", "GAME+A", "GAME+B",
          "TIME+UP", "TIME+DOWN", "GAME+UP", "GAME+DOWN"]
 
@@ -159,6 +164,12 @@ def scan(w):
     return keys
 
 
+def _player(names):
+    """1 or 2 when the names say whose key it is, else 0"""
+    text = " ".join(names).lower()
+    return 2 if re.search(P2, text) else 1 if re.search(P1, text) else 0
+
+
 def _role(names):
     text = " ".join(names).lower()
     for i, (role, rx) in enumerate(ROLES):
@@ -176,7 +187,10 @@ def suggest(keys, title=""):
            "# tapped alone they give their key on release.", ""]
     given = []
     used = set(keys)
-    pad = WASD if not (used & set(ARROWS)) and len(used & set(WASD)) >= 3 else ARROWS
+    arrows, wasd = used & set(ARROWS), used & set(WASD)
+    p_arrows = {_player(keys[k]["names"]) for k in arrows}
+    p_wasd = {_player(keys[k]["names"]) for k in wasd}
+    pad = WASD if len(wasd) >= 3 and (not arrows or (1 in p_wasd and 1 not in p_arrows)) else ARROWS
     for k, d in sorted(pad.items(), key=lambda kv: ["UP", "DOWN", "LEFT", "RIGHT"].index(kv[1])):
         out.append(f"{d} = {key_name(k)}")
         given.append((d, k, "move"))
@@ -192,7 +206,8 @@ def suggest(keys, title=""):
         menu.append(("TIME", [27], "back / pause"))
     taken = set(start[:1]) | {13, 27} | set(pad)
     actions = [(k, e) for k, e in keys.items() if k not in taken and not e.get("typing")]
-    actions.sort(key=lambda ke: (_role(ke[1]["names"])[0], -ke[1]["uses"]))
+    actions.sort(key=lambda ke: (_player(ke[1]["names"]) == 2, _role(ke[1]["names"])[0],
+                                 -ke[1]["uses"]))
     slots = list(SLOTS)
     run = None
     lines, extra = [], []
