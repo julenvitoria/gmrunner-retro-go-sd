@@ -159,6 +159,22 @@ static void input_read(const odroid_gamepad_state_t *joy)
 static uint16_t *offscreen;
 static int fb_w, fb_h;
 
+/* A pending swap waited out as idle time. The firmware's
+   lcd_sleep_while_swap_pending() sleeps with a bare __WFI that retro-go's
+   CPU monitor never hears of: the wait for the panel counted as work, and
+   the pause menu's BUSY read ~93% whatever the frame cost (Maldita
+   Castilla's old-TV overlay on or off made no difference to it). The same
+   loop -- capped at 100 ms, the watchdog kept -- through cpumon_sleep(). */
+static void wait_swap(void)
+{
+    uint32_t t0 = HAL_GetTick();
+    while (lcd_is_swap_pending()) {
+        wdog_refresh();
+        if (HAL_GetTick() - t0 >= 100) break;
+        cpumon_sleep();
+    }
+}
+
 /* direct: point the runner at this frame's back buffer -- from
    runtime_frame once the frame's logic has run (gmr_before_draw), so a
    pending swap is waited out as late as it can be, and not at all for a
@@ -168,7 +184,7 @@ static void target_back_buffer(void)
     if (draw_skip || offscreen) return;
     /* lcd_swap() turns the draw buffer over at once, but until the vblank
        the new one is still on the glass: drawing now would tear */
-    if (lcd_is_swap_pending()) lcd_sleep_while_swap_pending();
+    wait_swap();
     uint16_t *fb = lcd_get_active_buffer();
     draw_set_fb16(fb + fb_y * LCD_W + fb_x, LCD_W);
     drawn = fb;
@@ -179,7 +195,7 @@ static void target_back_buffer(void)
 static void present(void)
 {
     if (!offscreen) return;
-    if (lcd_is_swap_pending()) lcd_sleep_while_swap_pending();
+    wait_swap();
     uint16_t *fb = lcd_get_active_buffer();
     if (fb_y > 0) {
         memset(fb, 0, (size_t)fb_y * LCD_W * 2);

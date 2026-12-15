@@ -192,7 +192,11 @@ pacer acts as on the console would: the game holds its 60 frames a second
 and shows ~53 (`gmr_frames`, `gmr_skipped`, `gmr_tick`). gwemu models no
 cache, so what drawing off-screen saves on the console is not in that
 figure; a measurement on the console is: its pause menu shows FPS and
-BUSY. To run that measurement without re-caching a large pack under icount,
+BUSY. Up to v0.4.6 BUSY also counted the wait for the panel's previous
+swap (the firmware's `lcd_sleep_while_swap_pending()` sleeps with a bare
+`__WFI` the CPU monitor never hears of): it read ~93% in Maldita Castilla
+with the overlay on or off. The core now waits through `cpumon_sleep()`
+(`wait_swap`), so BUSY is the frame's work. To run that measurement without re-caching a large pack under icount,
 boot once normally with `--keep-temp` and start the icount run from the
 kept `extflash.bin` (a `--firmware-dir` holding it) and `sdcard.img`.
 
