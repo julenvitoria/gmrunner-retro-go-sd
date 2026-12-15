@@ -236,6 +236,15 @@ What they needed:
   current room's flag. Gaurodan's map is such a room: made again from
   scratch, it put the player back at the first level after each one;
   Smoothie Galaxy's ship is another;
+- timelines (TMLN): each moment's step and code; `timeline_index`,
+  `_position`, `_speed`, `_running`, `_loop`; run after Begin Step as the
+  HTML5 runner's HandleTimeLine does. Neo-Gensokyo tells its story with
+  them (its intro never reached the first level), Tempus Locus and Jimmy's
+  Lost Fruits use them too;
+- a view following an instance as GameMaker's camera: a border of half
+  the view or more centres it, otherwise one side or the other, then the
+  room's edges and the view's speed. Neo-Gensokyo's 999 borders, worked out
+  one side after the other, put its heroine off the screen;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

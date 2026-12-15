@@ -467,6 +467,8 @@ InstExt *inst_ext(Inst *i)
     if (!e) return NULL;
     for (int k = 0; k < NALARM; k++) e->alarm[k] = -1;
     e->path_scale = 1;
+    e->tl_index = -1;
+    e->tl_speed = 1;
     return i->ext = e;
 }
 
@@ -1303,6 +1305,13 @@ static void animate(Inst *i)
     }
 }
 
+/* a view following an instance, as GameMaker's camera does (the HTML5
+   runner's CCamera.Update): a border of half the view or more centres it on
+   the instance; otherwise it moves only as far as keeps the instance that
+   far inside, one side or the other; then it stays in the room, and moves
+   no faster than its speed (-1 any). Neo-Gensokyo's borders are 999 in a
+   640-wide view: worked out one side after the other they put its camera,
+   and its heroine, off the screen. */
 static void follow_view(void)
 {
     for (int k = 0; k < VIEWS; k++) {
@@ -1312,18 +1321,29 @@ static void follow_view(void)
         if (v->object >= 100000) t = inst_by_id(v->object);
         else for (int q = 0; q < R->ninst && !t; q++)
             if (!R->inst[q]->dead && object_is(R->inst[q]->obj, v->object)) t = R->inst[q];
-        if (!t) continue;
-        double x = v->xview, y = v->yview;
-        if (t->x - x < v->hborder) x = t->x - v->hborder;
-        if (x + v->wview - t->x < v->hborder) x = t->x + v->hborder - v->wview;
-        if (t->y - y < v->vborder) y = t->y - v->vborder;
-        if (y + v->hview - t->y < v->vborder) y = t->y + v->vborder - v->hview;
-        if (x < 0) x = 0;
-        if (y < 0) y = 0;
-        if (x + v->wview > R->room_w) x = R->room_w - v->wview;
-        if (y + v->hview > R->room_h) y = R->room_h - v->hview;
-        v->xview = (int)x;
-        v->yview = (int)y;
+        if (!t || !t->active) continue;
+        double l = v->xview, top = v->yview;
+        double ix = floor(t->x), iy = floor(t->y);
+        if (2 * v->hborder >= v->wview) l = ix - v->wview * 0.5;
+        else if (ix - v->hborder < v->xview) l = ix - v->hborder;
+        else if (ix + v->hborder > v->xview + v->wview) l = ix + v->hborder - v->wview;
+        if (2 * v->vborder >= v->hview) top = iy - v->hview * 0.5;
+        else if (iy - v->vborder < v->yview) top = iy - v->vborder;
+        else if (iy + v->vborder > v->yview + v->hview) top = iy + v->vborder - v->hview;
+        if (l < 0) l = 0;
+        if (l + v->wview > R->room_w) l = R->room_w - v->wview;
+        if (top < 0) top = 0;
+        if (top + v->hview > R->room_h) top = R->room_h - v->hview;
+        if (v->hspeed >= 0) {
+            if (l < v->xview && v->xview - l > v->hspeed) l = v->xview - v->hspeed;
+            if (l > v->xview && l - v->xview > v->hspeed) l = v->xview + v->hspeed;
+        }
+        if (v->vspeed >= 0) {
+            if (top < v->yview && v->yview - top > v->vspeed) top = v->yview - v->vspeed;
+            if (top > v->yview && top - v->yview > v->vspeed) top = v->yview + v->vspeed;
+        }
+        v->xview = (int)l;
+        v->yview = (int)top;
     }
 }
 
@@ -1477,6 +1497,51 @@ static void ev_alarms(Inst *i)
     }
 }
 
+/* Timelines, as the HTML5 runner's HandleTimeLine: the moments passed by
+   moving timeline_position on by timeline_speed run, in order; a looping
+   one past its last moment starts again at 0. Neo-Gensokyo tells its story
+   with them, and its intro never went on to the first level. */
+static int tl_larger(const struct Timeline *t, double ts)
+{
+    if (!t->n || ts > t->step[t->n - 1]) return t->n;
+    for (int k = 0; k < t->n; k++) if (t->step[k] >= ts) return k;
+    return t->n;
+}
+static int tl_smaller(const struct Timeline *t, double ts)
+{
+    if (!t->n || ts < t->step[0]) return -1;
+    for (int k = t->n - 1; k >= 0; k--) if (t->step[k] <= ts) return k;
+    return -1;
+}
+static void tl_moment(Inst *i, int k)
+{
+    InstExt *e = i->ext;
+    if (e->tl_index < 0 || e->tl_index >= R->g->ntimelines) return;
+    const struct Timeline *t = &R->g->timelines[e->tl_index];
+    if (k < 0 || k >= t->n || t->code[k] < 0) return;
+    Value r = vm_run(t->code[k], i, i, 0, NULL);
+    v_dec(r);
+}
+static void ev_timeline(Inst *i)
+{
+    InstExt *e = i->ext;
+    if (!e || !e->tl_running || e->tl_index < 0 || e->tl_index >= R->g->ntimelines) return;
+    const struct Timeline *t = &R->g->timelines[e->tl_index];
+    if (e->tl_speed > 0) {
+        int a = tl_larger(t, e->tl_pos);
+        e->tl_pos += e->tl_speed;
+        int b = tl_larger(t, e->tl_pos);
+        for (int k = a; k < b && !i->dead; k++) tl_moment(i, k);
+        if (e->tl_loop && t->n && e->tl_pos > t->step[t->n - 1]) e->tl_pos = 0;
+    } else {
+        int a = tl_smaller(t, e->tl_pos);
+        e->tl_pos += e->tl_speed;
+        int b = tl_smaller(t, e->tl_pos);
+        for (int k = a; k > b && !i->dead; k--) tl_moment(i, k);
+        if (e->tl_loop && t->n && e->tl_pos < 0) e->tl_pos = t->step[t->n - 1];
+    }
+}
+
 /* the keys' physical changes since the last step, into what the game sees */
 static void input_step(void)
 {
@@ -1530,6 +1595,8 @@ void runtime_frame(void)
     input_step();
     type_keys();
     each(ev_begin);
+    TRACE("timelines");
+    if (R->g->ntimelines) each(ev_timeline);
     TRACE("alarms");
     each(ev_alarms);
     TRACE("step");

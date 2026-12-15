@@ -21,7 +21,8 @@ enum {
     B_YPORT, B_WPORT, B_HPORT, B_VOBJECT, B_HBORDER, B_VBORDER,
     B_BG_INDEX, B_BG_X, B_BG_Y, B_BG_HSPEED, B_BG_VSPEED, B_BG_VISIBLE,
     B_BG_HTILED, B_BG_ALPHA, B_LASTKEY, B_APP_SURFACE, B_SPRITE_W,
-    B_SPRITE_H, B_KBD_STRING, B_WORK_DIR, B_VIEW_CURRENT, B_ROOM_PERSISTENT, B_N
+    B_SPRITE_H, B_KBD_STRING, B_WORK_DIR, B_VIEW_CURRENT, B_ROOM_PERSISTENT,
+    B_TL_INDEX, B_TL_POS, B_TL_SPEED, B_TL_RUNNING, B_TL_LOOP, B_N
 };
 
 static const char *bnames[B_N] = {
@@ -40,7 +41,8 @@ static const char *bnames[B_N] = {
     "background_vspeed", "background_visible", "background_htiled",
     "background_alpha", "keyboard_lastkey", "application_surface",
     "sprite_width", "sprite_height", "keyboard_string", "working_directory", "view_current",
-    "room_persistent",
+    "room_persistent", "timeline_index", "timeline_position", "timeline_speed",
+    "timeline_running", "timeline_loop",
 };
 
 int builtin_var_id(const char *name)
@@ -139,6 +141,11 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_PATH_SPEED: return v_real(i->ext ? i->ext->path_speed : 0);
     case B_PATH_SCALE: return v_real(i->ext ? i->ext->path_scale : 1);
     case B_PATH_ORIENT: return v_real(i->ext ? i->ext->path_orient : 0);
+    case B_TL_INDEX: return v_real(i->ext ? i->ext->tl_index : -1);
+    case B_TL_POS: return v_real(i->ext ? i->ext->tl_pos : 0);
+    case B_TL_SPEED: return v_real(i->ext ? i->ext->tl_speed : 1);
+    case B_TL_RUNNING: return v_real(i->ext ? i->ext->tl_running : 0);
+    case B_TL_LOOP: return v_real(i->ext ? i->ext->tl_loop : 0);
     case B_SPRITE_W: {
         Game *g = R->g;
         return v_real(i->sprite >= 0 ? g->sprites[i->sprite].w * inst_lk(i)->xscale : 0);
@@ -268,6 +275,11 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_PATH_SPEED: if (inst_ext(i)) i->ext->path_speed = x; return true;
     case B_PATH_SCALE: if (inst_ext(i)) i->ext->path_scale = x; return true;
     case B_PATH_ORIENT: if (inst_ext(i)) i->ext->path_orient = x; return true;
+    case B_TL_INDEX: if (inst_ext(i)) i->ext->tl_index = (int)x; return true;
+    case B_TL_POS: if (inst_ext(i)) i->ext->tl_pos = x; return true;
+    case B_TL_SPEED: if (inst_ext(i)) i->ext->tl_speed = x; return true;
+    case B_TL_RUNNING: if (inst_ext(i)) i->ext->tl_running = v_truthy(val); return true;
+    case B_TL_LOOP: if (inst_ext(i)) i->ext->tl_loop = v_truthy(val); return true;
     case B_IMAGE_NUMBER: case B_OBJECT: case B_ID: case B_BBOX_L: case B_BBOX_R:
     case B_BBOX_T: case B_BBOX_B: case B_PATH_INDEX: case B_SPRITE_W: case B_SPRITE_H:
         return true;

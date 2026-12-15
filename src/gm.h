@@ -244,6 +244,8 @@ typedef struct Game {
     int npaths; Path *paths;
     int ncodes; const uint32_t *code_list;   /* the CODE chunk's pointer list: game_code() */
     int nscripts; const char **script_names; int *script_code;
+    /* timelines (TMLN): each moment's step and code entry, in step order */
+    int ntimelines; struct Timeline { int n; int *step; int *code; } *timelines;
     int nsounds; Sound *sounds;
     int naudio; const uint8_t **audio; uint32_t *audio_len;
     /* a pack (tools/pack.py) instead of a data.win: IMG8 replaces TXTR and
@@ -309,6 +311,10 @@ typedef struct InstExt {
     double path_pos, path_speed, path_scale, path_orient;
     double path_x0, path_y0;
     int path_end;
+    /* its timeline: -1 none; stopped until timeline_running is set */
+    double tl_pos, tl_speed;
+    int tl_index;
+    bool tl_running, tl_loop;
 } InstExt;
 
 /* Motion, apart for the same reason: a block never moves (56 bytes) */

@@ -473,6 +473,28 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
             return -1;
         }
 
+    g->ntimelines = chunk_list("TMLN", &p);
+    g->timelines = calloc(g->ntimelines ? g->ntimelines : 1, sizeof *g->timelines);
+    for (int i = 0; i < g->ntimelines; i++) {
+        /* name, moment count, then (step, pointer to the moment's action
+           list) for each; an action's code entry is at +32, as an event's */
+        uint32_t t; memcpy(&t, &p[i], 4);
+        struct Timeline *tl = &g->timelines[i];
+        int n = (int)u32(t + 4);
+        tl->step = calloc(n > 0 ? (size_t)n : 1, sizeof(int));
+        tl->code = calloc(n > 0 ? (size_t)n : 1, sizeof(int));
+        for (int k = 0; k < n; k++) {
+            tl->step[k] = i32(t + 8 + 8 * k);
+            tl->code[k] = -1;
+            uint32_t *acts;
+            if (plist(u32(t + 12 + 8 * k), &acts) > 0) {
+                uint32_t ap; memcpy(&ap, &acts[0], 4);
+                tl->code[k] = i32(ap + 32);
+            }
+        }
+        tl->n = n;
+    }
+
     g->nscripts = chunk_list("SCPT", &p);
     g->script_names = calloc(g->nscripts ? g->nscripts : 1, sizeof(char *));
     g->script_code = calloc(g->nscripts ? g->nscripts : 1, sizeof(int));
