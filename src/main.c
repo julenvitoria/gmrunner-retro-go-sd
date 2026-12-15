@@ -2,7 +2,7 @@
  *
  *   gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]
  *                     [--press FRAME:KEY[:LEN]]... [--room NAME] [-v]
- *                     [--watch OBJECT] [--wav FILE] [--rgb565] [--save DIR]
+ *                     [--watch OBJECT] [--wav FILE] [--rgb565] [--fit WxH] [--save DIR]
  *
  * --save DIR is where the game's file writes and ini files go (and are
  * read back from first); without it the game cannot save.
@@ -75,6 +75,8 @@ int main(int argc, char **argv)
             npress++;
         } else if (!strcmp(argv[i], "-v")) verbose = 1;
         else if (!strcmp(argv[i], "--rgb565")) draw_rgb565 = 1;
+        else if (!strcmp(argv[i], "--fit") && i + 1 < argc)     /* the console's panel: --fit 320x240 */
+            sscanf(argv[++i], "%dx%d", &draw_fit_w, &draw_fit_h);
         else if (!strcmp(argv[i], "--stats")) stats = 1, draw_count_pixels = true;
         else if (!strcmp(argv[i], "--draw-every") && i + 1 < argc) draw_every = atol(argv[++i]);
         else if (!strcmp(argv[i], "--rebase-at") && i + 1 < argc && nrebase < 8)
@@ -84,7 +86,7 @@ int main(int argc, char **argv)
     }
     if (!path) {
         fprintf(stderr, "usage: gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]"
-                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--rgb565] [--save DIR] [--stats] [--rebase-at FRAME] [-v]\n");
+                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--rgb565] [--fit WxH] [--save DIR] [--stats] [--rebase-at FRAME] [-v]\n");
         return 2;
     }
     Game g;

@@ -46,8 +46,10 @@ python3 tools/gmr_prep.py maldita_castilla.zip --out-dir sd/roms/gmr
 - Escribe también el `.keys` con los botones que propone a partir de las
   teclas que lee el juego (el disparo o ataque, siempre en B). Si ya hay uno
   no lo toca (puede ser el tuyo), salvo con `--replace-keys`.
-- **No valen:** juegos de GameMaker 8 o anteriores, ni de GameMaker Studio 2;
-  tampoco, de momento, los que tienen una pantalla mayor de 320×240.
+- **No valen:** juegos de GameMaker 8 o anteriores, ni de GameMaker Studio 2.
+- Un juego con la pantalla mayor de 320×240 se ve reducido para que quepa
+  (640×480 a la mitad, 960×540 a un tercio): se juega, pero los textos
+  pequeños pueden costar de leer.
 
 ### Qué hace la conversión, explicado fácil (con *Maldita Castilla*)
 

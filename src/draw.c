@@ -60,7 +60,7 @@ void draw_target_fb(void)
 {
     R->tgt = R->fb;
     R->tgt16 = R->fb16;
-    R->tgt_w = R->fb_w; R->tgt_h = R->fb_h; R->tgt_surface = -1;
+    R->tgt_w = R->scr_w; R->tgt_h = R->scr_h; R->tgt_surface = -1;
 }
 
 static inline uint16_t to565(int r, int g, int b)
@@ -68,14 +68,38 @@ static inline uint16_t to565(int r, int g, int b)
     return (uint16_t)((r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3);
 }
 
+/* A game larger than the panel is drawn scaled down to fit, as one scale
+   applied where room coordinates become framebuffer pixels -- in
+   draw_part_rot and draw_rect, everything else draws through them -- and
+   only on the framebuffer: a surface keeps its own pixels. The game sees
+   its own resolution all along. */
+int draw_fit_w, draw_fit_h;
+
+double draw_fit(int w, int h, int *sw, int *sh)
+{
+    double s = 1;
+    if (draw_fit_w > 0 && draw_fit_h > 0 && w > 0 && h > 0 && (w > draw_fit_w || h > draw_fit_h)) {
+        double a = (double)draw_fit_w / w, b = (double)draw_fit_h / h;
+        s = a < b ? a : b;
+    }
+    *sw = s == 1 ? w : (int)floor(w * s + 1e-9);
+    *sh = s == 1 ? h : (int)floor(h * s + 1e-9);
+    if (*sw < 1) *sw = 1;
+    if (*sh < 1) *sh = 1;
+    return s;
+}
+
+double draw_cur_scale(void) { return R->tgt_surface < 0 ? R->sc : 1; }
+
 void draw_init(void)
 {
     Game *g = R->g;
+    R->sc = R->sc_base = draw_fit(R->fb_w, R->fb_h, &R->scr_w, &R->scr_h);
     if (draw_rgb565) {
-        R->fb16 = ext_fb16 ? ext_fb16 : calloc((size_t)R->fb_w * R->fb_h, 2);
-        R->fb16_stride = ext_fb16 ? ext_stride : R->fb_w;
+        R->fb16 = ext_fb16 ? ext_fb16 : calloc((size_t)R->scr_w * R->scr_h, 2);
+        R->fb16_stride = ext_fb16 ? ext_stride : R->scr_w;
     } else {
-        R->fb = calloc((size_t)R->fb_w * R->fb_h, 4);
+        R->fb = calloc((size_t)R->scr_w * R->scr_h, 4);
     }
     draw_target_fb();
     R->pages = calloc(g->ntex ? g->ntex : 1, sizeof(uint32_t *));
@@ -894,6 +918,8 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
     double a = angle == 0 ? 0 : fmod(angle, 360) * M_PI / 180;   /* fmod is a call */
     double ca = a ? cos(a) : 1, sa = a ? sin(a) : 0;
     double X0 = x + draw_ox, Y0 = y + draw_oy;
+    double sc = draw_cur_scale();
+    if (sc != 1) { X0 *= sc; Y0 *= sc; xs *= sc; ys *= sc; }
     /* destination bounds: the four corners, forward-mapped. Every path
        below draws inside them, so a draw that misses the target (most of
        a large room's instances) stops here, before any setup. */
@@ -970,8 +996,9 @@ void draw_background(int bg, double x, double y, bool htile, bool vtile, double 
     if (w <= 0 || h <= 0) return;
     double vx = -draw_ox, vy = -draw_oy;
     double x0 = x, y0 = y, x1 = x + 1, y1 = y + 1;
-    if (htile) { x0 = x - ceil((x - vx) / w) * w; x1 = vx + R->tgt_w; }
-    if (vtile) { y0 = y - ceil((y - vy) / h) * h; y1 = vy + R->tgt_h; }
+    double sc = draw_cur_scale();                /* the target's extent in room units */
+    if (htile) { x0 = x - ceil((x - vx) / w) * w; x1 = vx + R->tgt_w / sc; }
+    if (vtile) { y0 = y - ceil((y - vy) / h) * h; y1 = vy + R->tgt_h / sc; }
     for (double yy = y0; yy < y1; yy += h)
         for (double xx = x0; xx < x1; xx += w)
             draw_part(t, 0, 0, w, h, xx, yy, 1, 1, 0xFFFFFF, alpha);
@@ -984,6 +1011,13 @@ void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double al
     if (skipping()) return;
     int xa = (int)(x1 + draw_ox), xb = (int)(x2 + draw_ox);
     int ya = (int)(y1 + draw_oy), yb = (int)(y2 + draw_oy);
+    double sc = draw_cur_scale();
+    if (sc != 1) {                               /* pixels [x1, x2] scaled; at least one */
+        xa = (int)floor((x1 + draw_ox) * sc); xb = (int)ceil((x2 + 1 + draw_ox) * sc) - 1;
+        ya = (int)floor((y1 + draw_oy) * sc); yb = (int)ceil((y2 + 1 + draw_oy) * sc) - 1;
+        if (xb < xa) xb = xa;
+        if (yb < ya) yb = ya;
+    }
     if (xa < 0) xa = 0;
     if (ya < 0) ya = 0;
     if (xb >= R->tgt_w) xb = R->tgt_w - 1;
@@ -1165,7 +1199,8 @@ void draw_text(double x, double y, const char *str)
         for (const char *p = line; p < e; ) {
             int c = (int)utf8_next(&p);
             if (a) {
-                const uint8_t *gl = c < 256 ? a->glyph[c] : NULL;
+                /* a space only advances: Sokobrawn's sprite font has a box there */
+                const uint8_t *gl = c < 256 && c != ' ' ? a->glyph[c] : NULL;
                 if (gl && a->tpag) {
                     uint16_t gx, gy, gw, gh; int16_t off;
                     memcpy(&gx, gl + 2, 2); memcpy(&gy, gl + 4, 2);
@@ -1176,7 +1211,7 @@ void draw_text(double x, double y, const char *str)
                 }
             } else {
                 const Sprite *s = &R->g->sprites[f->sprite];
-                int fr = font_frame(f, c);
+                int fr = c == ' ' ? -1 : font_frame(f, c);
                 if (fr >= 0 && fr < s->nframes && sprite_frame(R->g, s, fr)) {
                     const Tpag *t = sprite_frame(R->g, s, fr);
                     double gx = f->prop ? cx - t->tx * txs : cx;
@@ -1270,19 +1305,19 @@ void draw_triangle(double x1, double y1, double x2, double y2, double x3, double
 int fb_write_png(const char *path)
 {
     if (R->fb16) {                               /* widen to RGBA for the file */
-        uint32_t *t = malloc((size_t)R->fb_w * R->fb_h * 4);
+        uint32_t *t = malloc((size_t)R->scr_w * R->scr_h * 4);
         if (!t) return -1;
-        for (int y = 0; y < R->fb_h; y++)
-            for (int x = 0; x < R->fb_w; x++) {
+        for (int y = 0; y < R->scr_h; y++)
+            for (int x = 0; x < R->scr_w; x++) {
                 int p = R->fb16[y * R->fb16_stride + x];
                 int r = (p >> 8 & 0xF8) | p >> 13, g = (p >> 3 & 0xFC) | (p >> 9 & 3);
                 int b = (p << 3 & 0xF8) | (p >> 2 & 7);
-                t[y * R->fb_w + x] = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u;
+                t[y * R->scr_w + x] = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u;
             }
-        int ok = stbi_write_png(path, R->fb_w, R->fb_h, 4, t, R->fb_w * 4);
+        int ok = stbi_write_png(path, R->scr_w, R->scr_h, 4, t, R->scr_w * 4);
         free(t);
         return ok ? 0 : -1;
     }
-    return stbi_write_png(path, R->fb_w, R->fb_h, 4, R->fb, R->fb_w * 4) ? 0 : -1;
+    return stbi_write_png(path, R->scr_w, R->scr_h, 4, R->fb, R->scr_w * 4) ? 0 : -1;
 }
 #endif

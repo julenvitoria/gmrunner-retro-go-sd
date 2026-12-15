@@ -892,8 +892,9 @@ static void sprite_tiled(Inst *self, Value sub, double x, double y, double xs, d
     double vx = -draw_ox, vy = -draw_oy;
     x0 += floor(vx / w) * w;
     y0 += floor(vy / h) * h;
-    for (double yy = y0; yy < vy + R->tgt_h + h; yy += h)
-        for (double xx = x0; xx < vx + R->tgt_w + w; xx += w)
+    double sc = draw_cur_scale();                /* the target's extent in room units */
+    for (double yy = y0; yy < vy + R->tgt_h / sc + h; yy += h)
+        for (double xx = x0; xx < vx + R->tgt_w / sc + w; xx += w)
             draw_sprite(s, subimg(self, sub), xx + sp->ox * fabs(xs), yy + sp->oy * fabs(ys),
                         fabs(xs), fabs(ys), 0, c, alpha);
 }

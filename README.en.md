@@ -43,8 +43,10 @@ python3 tools/gmr_prep.py maldita_castilla.zip --out-dir sd/roms/gmr
 - It also writes the `.keys`, buttons suggested from the keys the game reads
   (fire or attack always on B). An existing one is left alone (it may be
   yours) unless `--replace-keys`.
-- **Not supported:** GameMaker 8 and older, GameMaker Studio 2; and, for now,
-  games with a screen larger than 320×240.
+- **Not supported:** GameMaker 8 and older, GameMaker Studio 2.
+- A game with a screen larger than 320×240 is drawn smaller to fit (640×480
+  at half, 960×540 at a third): it plays, but small text may be hard to
+  read.
 
 ### What the conversion does, made simple (with *Maldita Castilla*)
 

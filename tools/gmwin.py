@@ -201,6 +201,16 @@ class Code:
     length: int
 
 
+class _PackedRefs:
+    """var_at/func_at for a pack: the referencing instruction's operand word
+    holds the VARI/FUNC index in its low 24 bits (pack.py resolves them)."""
+    def __init__(self, w):
+        self.w = w
+
+    def __getitem__(self, addr):
+        return self.w.u32(addr + 4) & 0x00FFFFFF
+
+
 class DataWin:
     def __init__(self, path):
         self.d = open(path, "rb").read()
@@ -264,6 +274,8 @@ class DataWin:
     def list(self, name, at=None):
         """A pointer list: u32 count, then count absolute pointers."""
         if at is None:
+            if name not in self.chunks:          # a pack (pack.py) has no TXTR/AUDO
+                return []
             o, size = self.chunks[name]
             if size == 0:
                 return []
@@ -366,6 +378,7 @@ class DataWin:
         entries (name, instance type, id, occ, first); FUNC starts with its
         count (the code locals follow the entries)."""
         o, size = self.chunks[chunk]
+        packed = "PACK" in self.chunks           # a pack: each operand holds the index itself
         if self.bytecode_version < 15:
             n, stride, occ_at = size // 12, 12, 4
         elif chunk == "VARI":
@@ -376,10 +389,14 @@ class DataWin:
         for k in range(n):
             e = o + stride * k
             names.append(self.cstr(self.u32(e)))
+            if packed:
+                continue
             occ, addr = self.u32(e + occ_at), self.u32(e + occ_at + 4)
             for _ in range(occ):
                 at[addr] = k
                 addr += self.u32(addr + 4) & 0x00FFFFFF
+        if packed:
+            at = _PackedRefs(self)
         return names, at
 
     # -- code -------------------------------------------------------------

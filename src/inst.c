@@ -1317,6 +1317,19 @@ static void draw_frame(void)
     R->view_current = 0;
     draw_ox = use_view ? -v->xview : 0;
     draw_oy = use_view ? -v->yview : 0;
+    /* a game drawn scaled: what this frame shows -- the view, or a room
+       without one, as GameMaker sizes its window to each room -- fills the
+       framebuffer (Sokobrawn's and Pull Chain's menus are 3x their levels) */
+    if (R->sc_base < 1) {
+        int lw = use_view ? v->wview : R->room_w, lh = use_view ? v->hview : R->room_h;
+        double sc = R->sc_base;
+        if (lw > 0 && lh > 0) {
+            double a = (double)R->scr_w / lw, b = (double)R->scr_h / lh;
+            sc = a < b ? a : b;
+            if (sc > 1) sc = 1;
+        }
+        R->sc = sc;
+    }
     draw_clear(rm && rm->draw_bgcolor ? rm->bgcolor : 0);
     for (int k = 0; k < BGS; k++) {
         RoomBg *b = &R->bg[k];

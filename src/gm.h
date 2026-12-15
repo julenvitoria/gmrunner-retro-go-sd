@@ -455,7 +455,10 @@ typedef struct Runtime {
     /* ini */
     char ini_path[256];
     /* framebuffer of the first view's size, RGBA */
-    int fb_w, fb_h;
+    int fb_w, fb_h;                      /* the game's resolution, as it sees it */
+    int scr_w, scr_h;                    /* the framebuffer: fb_w x fb_h scaled by sc */
+    double sc;                           /* < 1: a game larger than the panel, drawn smaller */
+    double sc_base;                      /* the scale its first view or room got */
     int tile_hidden[8], ntile_hidden;     /* tile_layer_hide's depths, this room */
     bool action_relative;                /* action_set_relative */
     uint8_t bm_src, bm_dst;              /* blend_mode 5: the factors, bm_zero 1 .. bm_src_alpha_sat 11 */
@@ -658,6 +661,11 @@ void  draw_target_fb(void);                  /* draw into the framebuffer again 
 extern bool draw_skip;                       /* this frame not shown: no pixels to the framebuffer */
 extern bool draw_count_pixels;               /* R->st_pixels counts translucent pixels too */
 extern int draw_rgb565;                      /* set before runtime_init */
+/* the largest framebuffer (the panel), 0 none: a game larger than it is
+   drawn scaled down to fit (set before runtime_init) */
+extern int draw_fit_w, draw_fit_h;
+double draw_fit(int w, int h, int *sw, int *sh);  /* the scale for a w x h game, its size drawn */
+double draw_cur_scale(void);                  /* the scale of the current target (1 on a surface) */
 /* the console's LCD buffer: drawing goes straight there (before runtime_init) */
 void  draw_set_fb16(uint16_t *px, int stride);
 extern int gmr_heap_soft;                    /* > 0: an allocation that may fail (port/gmr_heap.c) */

@@ -737,11 +737,14 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
 
     int w, h;
     game_fb_size(&game, &w, &h);
-    if (w <= 0 || h <= 0 || w > LCD_W || h > LCD_H) {
-        char d[48];
-        snprintf(d, sizeof d, "%dx%d is larger than the screen", w, h);
-        fail("resolution not supported yet", d);
-    }
+    if (w <= 0 || h <= 0) fail("no resolution", NULL);
+    /* larger than the panel: drawn scaled down to fit (draw.c), the frame
+       below is the scaled one */
+    draw_fit_w = LCD_W;
+    draw_fit_h = LCD_H;
+    double scale = draw_fit(w, h, &w, &h);
+    if (scale != 1) printf("gmrunner: %dx%d drawn at %.3f: %dx%d\n", (int)(w / scale + 0.5),
+                           (int)(h / scale + 0.5), scale, w, h);
     gmr_stage = ST_LOADED;
     fb_x = (LCD_W - w) / 2;
     fb_y = (LCD_H - h) / 2;

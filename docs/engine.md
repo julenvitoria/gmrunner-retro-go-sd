@@ -202,6 +202,22 @@ What they needed:
 Maldita Castilla, Spelunky and Super Crate Box give the same logs, frames
 and sound, sample for sample, as before all of it.
 
+Then the games larger than the console's panel. The framebuffer is the
+game's resolution scaled down to fit (`--fit 320x240` on the PC, the panel
+on the console; `draw_fit`), and the scale is applied where room
+coordinates become framebuffer pixels -- `draw_part_rot` and `draw_rect`,
+through which everything else draws -- and only on the framebuffer, a
+surface keeping its own pixels. The game sees its own resolution all
+along. While a game is scaled the scale follows what each frame shows, the
+view or a room without one, as GameMaker sizes its window to each room.
+At scale 1 nothing changes: Maldita Castilla, Spelunky and Super Crate Box
+give the same frames. Of the 12 larger games, Chip 'n Dale, Kikai, Livid
+Meadow, Pac-Man ROM, Sokobrawn and Pull Chain draw and play scaled; Dark
+Spasm's text is very small at a third; Neo-Gensokyo and Frantic Dimension
+show little even at full size (not the scaling); Choky Suppression,
+Pentasma and Rolling Bird still hang. A sprite font's space now only
+advances, as GameMaker's does (Sokobrawn's has a box in that frame).
+
 Then Spelunky's languages, which crashed the console and left garbage on
 the screen:
 

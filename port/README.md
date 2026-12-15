@@ -45,7 +45,13 @@ and, for the details, [docs/engine.md](../docs/engine.md).
   whole into the LCD's back buffer, centred on the 320x240 panel with a black
   border, when a frame is shown (~125 K cycles). If memory runs short the
   core gives that buffer back and draws straight into the back buffer
-  (`gmr_direct`). Games larger than the panel are refused for now.
+  (`gmr_direct`). A game larger than the panel is drawn scaled down to fit
+  (`draw_fit`: the frame above is the scaled one, Sokobrawn's 960x768 at
+  300x240), and while it is, the scale is worked out every frame from what
+  the frame shows -- the view, or a room without one -- since GameMaker
+  sizes its window to each room (Sokobrawn's and Pull Chain's menus are 3x
+  their levels). Under gwemu: Sokobrawn and Livid Meadow (384x216 at
+  320x180) at 60 frames a second, 180 KB of heap.
 - **Frame skip.** When the firmware's pacer is behind it does not show a
   frame: the game still runs it, Draw events and all, but nothing is drawn
   to the frame (`draw_skip`; at most 3 in a row). The game's state does not
@@ -86,8 +92,7 @@ and, for the details, [docs/engine.md](../docs/engine.md).
   and the next start-up resumed there; and a probe's save-then-load
   (`gmr_ss_request = 3`) gives the same game state a frame after either
   (`gmr_ss_hash_save` = `gmr_ss_hash_load`).
-- **Not yet:** scaling.
-  The flash cache is ~50 MB on a 64 MB console with the stock firmware kept,
+- The flash cache is ~50 MB on a 64 MB console with the stock firmware kept,
   shared by every cached game: `gmr_prep.py` aims a pack at 36 MB at most
   (Maldita Castilla: 34.2 MB, its music re-encoded).
 - **Sound** is mixed at 22,050 Hz, and a voice at another rate is stepped
