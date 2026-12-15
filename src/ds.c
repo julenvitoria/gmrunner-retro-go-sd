@@ -901,6 +901,232 @@ FN(ds_grid_resize)
    console with a few hundred. Its owners count: ds_map_destroy frees it
    when the last lets go. Smaller or nested ones are decoded anew. */
 #define JSON_SHARE_MIN 2048
+/* Buffers: bytes with a position, as GameMaker's (little-endian). Kinds:
+   fixed 0 (writes past the end are dropped), grow 1 (the buffer grows),
+   wrap 2 (positions wrap), fast 3 (as fixed). A value is aligned to the
+   buffer's alignment, or to its own size when that is smaller. Types:
+   u8 1, s8 2, u16 3, s16 4, u32 5, s32 6, f16 7, f32 8, f64 9, bool 10,
+   string 11 (0-terminated), u64 12, text 13 (no terminator). */
+typedef struct { bool used; uint8_t *d; int size, pos, kind, align; } Buf;
+static Buf *bufs;
+static int nbufs;
+static Buf *buf_get(Value id)
+{
+    int k = (int)v_num(id);
+    return k >= 0 && k < nbufs && bufs[k].used ? &bufs[k] : NULL;
+}
+static int buf_tsize(int t)
+{
+    switch (t) {
+    case 1: case 2: case 10: return 1;
+    case 3: case 4: case 7: return 2;
+    case 5: case 6: case 8: return 4;
+    case 9: case 12: return 8;
+    default: return 0;
+    }
+}
+static bool buf_room(Buf *b, int end)
+{
+    if (end <= b->size) return true;
+    if (b->kind != 1) return false;
+    int ns = b->size ? b->size : 16;
+    while (ns < end) ns *= 2;
+    uint8_t *nd = realloc(b->d, (size_t)ns);
+    if (!nd) return false;
+    memset(nd + b->size, 0, (size_t)(ns - b->size));
+    b->d = nd;
+    b->size = ns;
+    return true;
+}
+static int buf_align(const Buf *b, int pos, int ts)
+{
+    int a = b->align < ts ? b->align : ts;
+    return a > 1 ? (pos + a - 1) / a * a : pos;
+}
+static void buf_put(Buf *b, int pos, int t, Value v, int *len)
+{
+    *len = 0;
+    if (t == 11 || t == 13) {
+        Value s = v_tostring(v);
+        int n = (int)strlen(v_cstr(s)) + (t == 11);
+        if (b->kind == 2 && b->size > 0) {
+            for (int k = 0; k < n; k++) b->d[(pos + k) % b->size] = (uint8_t)v_cstr(s)[k];
+            *len = n;
+        } else if (buf_room(b, pos + n)) {
+            memcpy(b->d + pos, v_cstr(s), (size_t)n);
+            *len = n;
+        }
+        v_dec(s);
+        return;
+    }
+    int ts = buf_tsize(t);
+    if (!ts) return;
+    double x = v_num(v);
+    uint8_t w[8];
+    switch (t) {
+    case 1: case 2: case 10: w[0] = (uint8_t)(int64_t)x; break;
+    case 3: case 4: { uint16_t u = (uint16_t)(int64_t)x; memcpy(w, &u, 2); break; }
+    case 5: case 6: { uint32_t u = (uint32_t)(int64_t)x; memcpy(w, &u, 4); break; }
+    case 7: { uint16_t u = 0; memcpy(w, &u, 2); break; }      /* f16: not modelled */
+    case 8: { float f = (float)x; memcpy(w, &f, 4); break; }
+    case 9: memcpy(w, &x, 8); break;
+    case 12: { uint64_t u = (uint64_t)(int64_t)x; memcpy(w, &u, 8); break; }
+    }
+    if (b->kind == 2 && b->size > 0) {
+        for (int k = 0; k < ts; k++) b->d[(pos + k) % b->size] = w[k];
+        *len = ts;
+    } else if (buf_room(b, pos + ts)) {
+        memcpy(b->d + pos, w, (size_t)ts);
+        *len = ts;
+    }
+}
+static Value buf_get_at(Buf *b, int pos, int t, int *len)
+{
+    *len = 0;
+    if (t == 11 || t == 13) {
+        int e = pos;
+        while (e < b->size && b->d[e]) e++;
+        if (pos > b->size) return v_str("");
+        *len = e - pos + (t == 11 && e < b->size);
+        return v_strn((const char *)b->d + pos, e - pos);
+    }
+    int ts = buf_tsize(t);
+    if (!ts || pos < 0 || pos + ts > b->size) return v_real(0);
+    *len = ts;
+    const uint8_t *p = b->d + pos;
+    switch (t) {
+    case 1: case 10: return v_real(p[0]);
+    case 2: return v_real((int8_t)p[0]);
+    case 3: { uint16_t u; memcpy(&u, p, 2); return v_real(u); }
+    case 4: { int16_t u; memcpy(&u, p, 2); return v_real(u); }
+    case 5: { uint32_t u; memcpy(&u, p, 4); return v_real(u); }
+    case 6: { int32_t u; memcpy(&u, p, 4); return v_real(u); }
+    case 8: { float f; memcpy(&f, p, 4); return v_real(f); }
+    case 9: { double d; memcpy(&d, p, 8); return v_real(d); }
+    case 12: { uint64_t u; memcpy(&u, p, 8); return v_real((double)u); }
+    default: return v_real(0);
+    }
+}
+FN(buffer_create)
+{
+    UNUSED;
+    int size = (int)N(0), k = 0;
+    if (size < 0 || size > 1 << 22) return v_real(-1);
+    while (k < nbufs && bufs[k].used) k++;
+    if (k == nbufs) {
+        Buf *nb = realloc(bufs, sizeof(Buf) * (size_t)(nbufs + 4));
+        if (!nb) return v_real(-1);
+        bufs = nb;
+        memset(bufs + nbufs, 0, sizeof(Buf) * 4);
+        nbufs += 4;
+    }
+    uint8_t *d = calloc((size_t)(size ? size : 1), 1);
+    if (!d) return v_real(-1);
+    int a = (int)N(2);
+    bufs[k] = (Buf){ true, d, size, 0, (int)N(1), a < 1 ? 1 : a };
+    return v_real(k);
+}
+FN(buffer_delete) { UNUSED; Buf *b = buf_get(A(0)); if (b) { free(b->d); *b = (Buf){0}; } return v_real(0); }
+FN(buffer_exists) { UNUSED; return v_real(buf_get(A(0)) != NULL); }
+FN(buffer_get_size) { UNUSED; Buf *b = buf_get(A(0)); return v_real(b ? b->size : 0); }
+FN(buffer_get_type) { UNUSED; Buf *b = buf_get(A(0)); return v_real(b ? b->kind : 0); }
+FN(buffer_get_alignment) { UNUSED; Buf *b = buf_get(A(0)); return v_real(b ? b->align : 1); }
+FN(buffer_tell) { UNUSED; Buf *b = buf_get(A(0)); return v_real(b ? b->pos : 0); }
+FN(buffer_sizeof) { UNUSED; return v_real(buf_tsize((int)N(0))); }
+/* buffer_seek(id, base, offset): base start 0, relative 1, end 2 */
+FN(buffer_seek)
+{
+    UNUSED;
+    Buf *b = buf_get(A(0));
+    if (!b) return v_real(0);
+    int base = (int)N(1), off = (int)N(2);
+    int p = base == 1 ? b->pos + off : base == 2 ? b->size + off : off;
+    if (b->kind == 2 && b->size > 0) p = ((p % b->size) + b->size) % b->size;
+    b->pos = p < 0 ? 0 : p;
+    return v_real(0);
+}
+FN(buffer_resize)
+{
+    UNUSED;
+    Buf *b = buf_get(A(0));
+    int ns = (int)N(1);
+    if (!b || ns < 0 || ns > 1 << 22) return v_real(0);
+    uint8_t *nd = realloc(b->d, (size_t)(ns ? ns : 1));
+    if (!nd) return v_real(0);
+    if (ns > b->size) memset(nd + b->size, 0, (size_t)(ns - b->size));
+    b->d = nd;
+    b->size = ns;
+    if (b->pos > ns) b->pos = ns;
+    return v_real(0);
+}
+FN(buffer_write)
+{
+    UNUSED;
+    Buf *b = buf_get(A(0));
+    if (!b) return v_real(-1);
+    int t = (int)N(1), len, ts = buf_tsize(t);
+    int pos = ts ? buf_align(b, b->pos, ts) : b->pos;
+    buf_put(b, pos, t, A(2), &len);
+    if (!len) return v_real(-1);
+    b->pos = pos + len;
+    if (b->kind == 2 && b->size > 0) b->pos %= b->size;
+    return v_real(0);
+}
+FN(buffer_read)
+{
+    UNUSED;
+    Buf *b = buf_get(A(0));
+    if (!b) return v_real(0);
+    int t = (int)N(1), len, ts = buf_tsize(t);
+    int pos = ts ? buf_align(b, b->pos, ts) : b->pos;
+    Value r = buf_get_at(b, pos, t, &len);
+    b->pos = pos + len;
+    return r;
+}
+FN(buffer_peek) { UNUSED; Buf *b = buf_get(A(0)); int len; return b ? buf_get_at(b, (int)N(1), (int)N(2), &len) : v_real(0); }
+FN(buffer_poke) { UNUSED; Buf *b = buf_get(A(0)); int len; if (b) buf_put(b, (int)N(1), (int)N(2), A(3), &len); return v_real(0); }
+/* buffer_fill(id, offset, type, value, size) */
+FN(buffer_fill)
+{
+    UNUSED;
+    Buf *b = buf_get(A(0));
+    if (!b) return v_real(0);
+    int off = (int)N(1), t = (int)N(2), size = (int)N(4), len = 0;
+    for (int p = off; p < off + size && p < b->size; p += len) {
+        buf_put(b, p, t, A(3), &len);
+        if (!len) break;
+    }
+    return v_real(0);
+}
+/* buffer_copy(src, src_offset, size, dest, dest_offset) */
+FN(buffer_copy)
+{
+    UNUSED;
+    Buf *a = buf_get(A(0)), *b = buf_get(A(3));
+    int so = (int)N(1), n = (int)N(2), d = (int)N(4);
+    if (!a || !b || so < 0 || d < 0 || n <= 0) return v_real(0);
+    if (so + n > a->size) n = a->size - so;
+    if (n <= 0 || !buf_room(b, d + n)) {
+        if (b && b->kind != 1 && d < b->size) n = b->size - d; else return v_real(0);
+    }
+    memmove(b->d + d, a->d + so, (size_t)n);
+    return v_real(0);
+}
+FN(buffer_save) { UNUSED; Buf *b = buf_get(A(0)); if (b) files_write(v_cstr(A(1)), b->d, (size_t)b->size); return v_real(0); }
+FN(buffer_load)
+{
+    UNUSED;
+    size_t n;
+    uint8_t *d = files_read(v_cstr(A(0)), &n);
+    if (!d) return v_real(-1);
+    Value args[3] = { v_real((double)n), v_real(1), v_real(1) };
+    Value id = f_buffer_create(self, other, 3, args);
+    Buf *b = buf_get(id);
+    if (b) memcpy(b->d, d, n);
+    free(d);
+    return id;
+}
+
 FN(json_decode)
 {
     UNUSED;
@@ -1093,6 +1319,10 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(ds_queue_create), E(ds_queue_destroy), E(ds_queue_clear), E(ds_queue_size),
     E(ds_queue_empty), E(ds_queue_enqueue), E(ds_queue_dequeue), E(ds_queue_head),
     E(ds_queue_tail),
+    E(buffer_create), E(buffer_delete), E(buffer_exists), E(buffer_get_size), E(buffer_get_type),
+    E(buffer_get_alignment), E(buffer_tell), E(buffer_sizeof), E(buffer_seek), E(buffer_resize),
+    E(buffer_write), E(buffer_read), E(buffer_peek), E(buffer_poke), E(buffer_fill),
+    E(buffer_copy), E(buffer_save), E(buffer_load),
     E(ds_grid_create), E(ds_grid_destroy), E(ds_grid_width), E(ds_grid_height), E(ds_grid_get),
     E(ds_grid_set), E(ds_grid_add), E(ds_grid_clear), E(ds_grid_set_region), E(ds_grid_resize),
     { "ds_map_secure_save", f_ds_list_write }, { "ds_map_secure_load", f_minus_one_ds },

@@ -480,6 +480,12 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
         uint32_t s; memcpy(&s, &p[i], 4);
         g->script_names[i] = cstr(u32(s));
         g->script_code[i] = i32(s + 4);
+        /* The GameMaker Server extension (an online service, gone) fills
+           four 32,000-value tables for its anti-cheat at start-up -- 1 MB the
+           console has not got -- that only its own value encryption reads,
+           which needs the server. Pentasma, Choky Suppression and Rolling
+           Bird carry it; with it, they stop out of memory before a frame. */
+        if (!strcmp(g->script_names[i], "gms_protect_init")) g->script_code[i] = -1;
     }
 
     /* IMG8: a pack's images (tools/pack.py documents the layout) */

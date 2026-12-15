@@ -2359,6 +2359,84 @@ FN(mp_grid_path)
     return v_real(found);
 }
 
+/* drag-and-drop actions the second round's games use: each as the GML it
+   stands for; x and y relative to the instance when action_set_relative */
+static double rel_x(Inst *self, double x) { return R->action_relative && self ? self->x + x : x; }
+static double rel_y(Inst *self, double y) { return R->action_relative && self ? self->y + y : y; }
+FN(action_sound) { UNUSED; audio_play((int)N(0), v_truthy(A(1))); return v_real(0); }
+FN(action_end_sound) { UNUSED; audio_stop((int)N(0)); return v_real(0); }
+FN(action_if_sound) { UNUSED; return v_real(audio_playing((int)N(0))); }
+FN(action_create_object)
+{
+    UNUSED;
+    Inst *i = inst_create((int)N(0), rel_x(self, N(1)), rel_y(self, N(2)), true);
+    return v_real(i ? i->id : -4);
+}
+/* action_if_object(obj, x, y): self placed there would meet one */
+FN(action_if_object)
+{
+    UNUSED;
+    return v_real(place_find(self, other, rel_x(self, N(1)), rel_y(self, N(2)), (int)N(0), false) != -4);
+}
+FN(action_if_empty)
+{
+    UNUSED;
+    return v_real(place_find(self, other, rel_x(self, N(0)), rel_y(self, N(1)), -3,
+                             (int)N(2) == 0) == -4);
+}
+/* action_sprite_set(sprite, subimage, speed): subimage -1 keeps the frame */
+FN(action_sprite_set)
+{
+    UNUSED;
+    if (!self) return v_real(0);
+    builtin_set(self, B_SPRITE, -1, v_real(N(0)));
+    if (N(1) >= 0) builtin_set(self, B_IMAGE_INDEX, -1, v_real(N(1)));
+    builtin_set(self, B_IMAGE_SPEED, -1, v_real(N(2)));
+    return v_real(0);
+}
+/* action_sprite_transform(xscale, yscale, angle, mirror): mirror 1
+   horizontal, 2 vertical, 3 both */
+FN(action_sprite_transform)
+{
+    UNUSED;
+    if (!self) return v_real(0);
+    int m = (int)N(3);
+    builtin_set(self, B_XSCALE, -1, v_real(m & 1 ? -N(0) : N(0)));
+    builtin_set(self, B_YSCALE, -1, v_real(m & 2 ? -N(1) : N(1)));
+    builtin_set(self, B_ANGLE, -1, v_real(N(2)));
+    return v_real(0);
+}
+FN(action_sprite_color)
+{
+    UNUSED;
+    if (!self) return v_real(0);
+    builtin_set(self, B_BLEND, -1, v_real(N(0)));
+    builtin_set(self, B_ALPHA, -1, v_real(N(1)));
+    return v_real(0);
+}
+/* action_draw_rectangle(x1, y1, x2, y2, outline) in the draw colour */
+FN(action_draw_rectangle)
+{
+    UNUSED;
+    Value a[5] = { v_real(rel_x(self, N(0))), v_real(rel_y(self, N(1))), v_real(rel_x(self, N(2))),
+                   v_real(rel_y(self, N(3))), A(4) };
+    return f_draw_rectangle(self, other, 5, a);
+}
+FN(action_move_point)
+{
+    UNUSED;
+    Value a[3] = { v_real(rel_x(self, N(0))), v_real(rel_y(self, N(1))), A(2) };
+    return f_move_towards_point(self, other, 3, a);
+}
+
+/* network_send_raw(socket, buffer, size): all of it "sent", to nowhere.
+   With 0 the GameMaker Server extension (Pentasma, Choky Suppression,
+   Rolling Bird) retried for ever; with an error it took the connection
+   for lost and queued a ds_map for that every step, never read: 1,000
+   maps in 1,000 frames, the console out of memory. The game stays
+   offline either way: network_connect fails. */
+FN(network_send) { UNUSED; return v_real(N(2) > 0 ? N(2) : 0); }
+
 #ifdef GMR_CONSOLE
 #pragma GCC pop_options
 #endif
@@ -2430,6 +2508,9 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(keyboard_key_press), E(keyboard_key_release),
     E(action_next_room), E(action_previous_room), E(action_font), E(action_set_relative),
     E(action_draw_sprite), E(display_get_gui_width), E(display_get_gui_height),
+    E(action_sound), E(action_end_sound), E(action_if_sound), E(action_create_object),
+    E(action_if_object), E(action_if_empty), E(action_sprite_set), E(action_sprite_transform),
+    E(action_sprite_color), E(action_move_point), E(action_draw_rectangle),
     E(draw_text_ext), E(draw_text_ext_color), E(draw_text_ext_transformed), E(draw_healthbar),
     E(background_get_width), E(background_get_height), E(background_exists),
     E(alarm_set), E(alarm_get),
@@ -2468,7 +2549,7 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     { "gamepad_set_axis_deadzone", f_nothing }, { "gamepad_set_vibration", f_nothing },
     { "network_create_socket", f_minus_one }, { "network_connect", f_minus_one },
     { "network_connect_raw", f_minus_one }, { "network_resolve", f_empty_string },
-    { "network_send_raw", f_nothing }, { "network_send_packet", f_nothing },
+    { "network_send_raw", f_network_send }, { "network_send_packet", f_network_send },
     { "network_destroy", f_nothing },
     { "window_set_caption", f_nothing }, { "window_set_position", f_nothing },
     { "window_set_colour", f_nothing }, { "window_set_color", f_nothing },

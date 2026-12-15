@@ -214,8 +214,24 @@ At scale 1 nothing changes: Maldita Castilla, Spelunky and Super Crate Box
 give the same frames. Of the 12 larger games, Chip 'n Dale, Kikai, Livid
 Meadow, Pac-Man ROM, Sokobrawn and Pull Chain draw and play scaled; Dark
 Spasm's text is very small at a third; Neo-Gensokyo and Frantic Dimension
-show little even at full size (not the scaling); Choky Suppression,
-Pentasma and Rolling Bird still hang. A sprite font's space now only
+show little even at full size (not the scaling).
+
+Choky Suppression, Pentasma and Rolling Bird (one author) hung: they carry
+the GameMaker Server extension, an online service long gone, and its
+buffers were stubs that read 0, so its "grow the send buffer while the
+message does not fit" loop never ended. Buffers are real now (`ds.c`:
+`buffer_create`, `_write`, `_read`, `_seek`, `_copy`, `_peek`/`_poke`,
+`_save`/`_load` and the rest, little-endian, aligned as GameMaker aligns
+them). Then the extension sent through a socket that never connected:
+`network_send_raw` answering 0 made it retry for ever, answering an error
+made it queue a "disconnected" `ds_map` every step that nothing reads (a
+thousand in a thousand frames: the console out of memory); it answers
+the whole size now, sent to nowhere, and the game plays offline. And its
+`gms_protect_init` fills four 32,000-value anti-cheat tables (1 MB) that
+only its server-side encryption reads: the loader makes it a script with
+no code. The D&D actions they and Frantic Dimension use are in too
+(`action_sound`, `action_create_object`, `action_if_object`,
+`action_sprite_set`, ...). Under gwemu the three run, 280-420 KB of heap. A sprite font's space now only
 advances, as GameMaker's does (Sokobrawn's has a box in that frame).
 
 Then Spelunky's languages, which crashed the console and left garbage on
