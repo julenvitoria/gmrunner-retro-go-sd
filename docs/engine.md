@@ -191,6 +191,17 @@ What they needed:
 - alarms as GameMaker 1.x counts them: one fires as it reaches 0 and reads 0
   for the rest of that frame, -1 a step later; set to 0 by hand it never
   fires (NVPW's logo waits for `alarm[0] == 0` in its Step);
+- animation where GameMaker does it: every instance's `image_index` moves
+  on (and Animation End fires) at the very start of a step, before Begin
+  Step, so the frame Step or End Step sets is the frame drawn (the official
+  HTML5 runner's `GameMaker_DoAStep`). It moved on after End Step here, one
+  frame late: Maldita Castilla's old-TV overlay, which its Step sets to
+  frame 0 (vignette and scanlines) or 1 (a plain dimming) from the pause
+  menu's option, drew the other. The 23 games end their runs in the same
+  rooms either way;
+- the game's directory and save directory are known before the first room:
+  a Game Start event reads its settings (Maldita Castilla's `config.ini`,
+  `hiscore.ini`), and both builds named them only after it had run;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

@@ -94,19 +94,17 @@ int main(int argc, char **argv)
     printf("%s: %dx%d, %d rooms, %d objects, %d code entries\n", g.name, g.win_w,
            g.win_h, g.nrooms, g.nobjects, g.ncodes);
     mkdir(out, 0755);
-    if (runtime_init(&g)) return 1;
-    R->verbose = verbose;
+    char work[256] = "";
     {   /* working_directory: the data file's directory, the included files' */
         const char *sl = strrchr(path, '/');
         int n = sl ? (int)(sl - path) + 1 : 0;
-        if (n >= (int)sizeof R->work_dir) n = 0;
-        memcpy(R->work_dir, path, (size_t)n);
-        R->work_dir[n] = 0;
+        if (n >= (int)sizeof work) n = 0;
+        memcpy(work, path, (size_t)n);
+        work[n] = 0;
     }
-    if (save) {
-        mkdir(save, 0755);
-        snprintf(R->save_dir, sizeof R->save_dir, "%s", save);
-    }
+    if (save) mkdir(save, 0755);
+    if (runtime_init(&g, work, save ? save : "")) return 1;
+    R->verbose = verbose;
     if (start_room) {
         int r = game_find_room(&g, start_room);
         if (r < 0) { fprintf(stderr, "no room %s\n", start_room); return 1; }

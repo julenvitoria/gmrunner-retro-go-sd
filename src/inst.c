@@ -1415,7 +1415,15 @@ static void type_keys(void)
 
 void runtime_frame(void)
 {
-    TRACE("frame: begin step");
+    /* GameMaker advances every instance's animation (and fires Animation
+       End) at the very start of a step, before Begin Step: what Step or
+       End Step sets image_index to is the frame drawn. After End Step, as
+       here before, it was one on: Maldita Castilla's old-TV overlay, which
+       its Step sets to frame 0 (the vignette) or 1 (a plain dimming) from
+       the menu's option, showed the other one. */
+    TRACE("frame: animate");
+    each(animate);
+    TRACE("begin step");
     type_keys();
     each(ev_begin);
     TRACE("alarms");
@@ -1429,7 +1437,6 @@ void runtime_frame(void)
     each(collisions);
     TRACE("end step");
     each(ev_end);
-    each(animate);
     part_update_all();
     for (int k = 0; k < BGS; k++) {
         R->bg[k].x += R->bg[k].hspeed;
@@ -1472,10 +1479,13 @@ void game_fb_size(const Game *g, int *w, int *h)
     }
 }
 
-int runtime_init(Game *g)
+int runtime_init(Game *g, const char *work_dir, const char *save_dir)
 {
     R = calloc(1, sizeof(Runtime));
+    if (!R) return 1;
     R->g = g;
+    snprintf(R->work_dir, sizeof R->work_dir, "%s", work_dir);
+    snprintf(R->save_dir, sizeof R->save_dir, "%s", save_dir);
     R->next_id = 100000;
     R->pending_room = -1;
     R->gslot = calloc(g->nvars > 0 ? (size_t)g->nvars : 1, sizeof(uint16_t));

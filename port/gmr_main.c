@@ -667,14 +667,17 @@ void gmr_heap_exhausted(size_t n)
 }
 
 /* the save directory: /data/gmr/<pack's name without extension> */
+/* the game's directory and its save directory, made: before runtime_init,
+   whose Game Start events read their settings from there */
+static char work_dir[256], save_dir[256];
 static void set_paths(const char *rom)
 {
     const char *base = strrchr(rom, '/');
     base = base ? base + 1 : rom;
     size_t dir = (size_t)(base - rom);
-    if (dir < sizeof R->work_dir) {
-        memcpy(R->work_dir, rom, dir);
-        R->work_dir[dir] = 0;
+    if (dir < sizeof work_dir) {
+        memcpy(work_dir, rom, dir);
+        work_dir[dir] = 0;
     }
     char stem[96];
     snprintf(stem, sizeof stem, "%.95s", base);
@@ -682,8 +685,8 @@ static void set_paths(const char *rom)
     if (dot) *dot = 0;
     gmr_mkdir("/data");
     gmr_mkdir("/data/gmr");
-    snprintf(R->save_dir, sizeof R->save_dir, "/data/gmr/%s", stem);
-    gmr_mkdir(R->save_dir);
+    snprintf(save_dir, sizeof save_dir, "/data/gmr/%s", stem);
+    gmr_mkdir(save_dir);
 }
 
 /* -------------------------------------------------------------------- main */
@@ -788,8 +791,8 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         gmr_direct = 1;
         target_back_buffer();
     }
-    if (runtime_init(&game)) fail("the game did not start", NULL);
     set_paths(ACTIVE_FILE->path);
+    if (runtime_init(&game, work_dir, save_dir)) fail("the game did not start", NULL);
     keys_load(ACTIVE_FILE->path);
     speed = room_speed();
     audio_restart();

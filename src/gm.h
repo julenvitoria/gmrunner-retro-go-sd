@@ -491,7 +491,10 @@ bool  inst_point(const Inst *i, double px, double py);
 void  inst_sync_polar(Inst *i);         /* speed/dir from hspeed/vspeed */
 void  room_goto(int room);
 void  runtime_frame(void);
-int   runtime_init(Game *g);
+/* work_dir: the data file's directory, with a /; save_dir: where the game's
+   files are written and read first ("" none). Both before the first room:
+   a Game Start event reads its settings (Maldita Castilla's config.ini). */
+int   runtime_init(Game *g, const char *work_dir, const char *save_dir);
 /* the drawing size runtime_init() will pick: the first room with views on
    gives its view 0's, else the window's (so the console can place it) */
 void  game_fb_size(const Game *g, int *w, int *h);
