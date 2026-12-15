@@ -2,7 +2,7 @@
  *
  *   gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]
  *                     [--press FRAME:KEY[:LEN]]... [--room NAME] [-v]
- *                     [--watch OBJECT] [--wav FILE] [--rgb565] [--fit WxH] [--save DIR]
+ *                     [--watch OBJECT[:var,...]] [--wav FILE] [--rgb565] [--fit WxH] [--save DIR]
  *
  * --save DIR is where the game's file writes and ini files go (and are
  * read back from first); without it the game cannot save.
@@ -86,7 +86,7 @@ int main(int argc, char **argv)
     }
     if (!path) {
         fprintf(stderr, "usage: gmrunner DATA.WIN [--frames N] [--every K] [--out DIR]"
-                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT] [--wav FILE] [--rgb565] [--fit WxH] [--save DIR] [--stats] [--rebase-at FRAME] [-v]\n");
+                        " [--press FRAME:KEY[:LEN]] [--room NAME] [--watch OBJECT[:var,...]] [--wav FILE] [--rgb565] [--fit WxH] [--save DIR] [--stats] [--rebase-at FRAME] [-v]\n");
         return 2;
     }
     Game g;
@@ -181,18 +181,38 @@ int main(int argc, char **argv)
         if (verbose && R->room != room_before)
             printf("frame %ld: room %s\n", f, g.rooms[R->room].name);
         if (watch && every > 0 && (f + 1) % every == 0) {
+            /* --watch OBJECT[:var,var...]: its instances, and those variables */
+            char wobj[128];
+            const char *vars = strchr(watch, ':');
+            snprintf(wobj, sizeof wobj, "%.*s", vars ? (int)(vars - watch) : 127, watch);
             int n = 0;
             for (int k = 0; k < R->ninst; k++) {
                 Inst *i = R->inst[k];
-                if (i->dead || strcmp(g.objects[i->obj].name, watch)) continue;
+                if (i->dead || strcmp(g.objects[i->obj].name, wobj)) continue;
                 printf("frame %ld %s#%d x=%.1f y=%.1f h=%.2f v=%.2f spr=%s img=%.1f "
-                       "vis=%d act=%d solid=%d\n", f + 1, watch, i->id, i->x, i->y, inst_mv(i)->hspeed,
+                       "vis=%d act=%d solid=%d", f + 1, wobj, i->id, i->x, i->y, inst_mv(i)->hspeed,
                        inst_mv(i)->vspeed, i->sprite >= 0 ? g.sprites[i->sprite].name : "-",
                        i->image_index, i->visible, i->active, i->solid);
+                for (const char *v = vars; v && *v; ) {
+                    const char *e = strchr(++v, ',');
+                    int len = e ? (int)(e - v) : (int)strlen(v);
+                    for (int x = 0; x < g.nvars; x++) {
+                        const char *nm = game_var_name(&g, x);
+                        if ((int)strlen(nm) != len || strncmp(nm, v, (size_t)len)) continue;
+                        Value *val = inst_var(i, x, false);
+                        if (!val) continue;
+                        Value sv = v_tostring(*val);
+                        printf(" %s=%s", nm, v_cstr(sv));
+                        v_dec(sv);
+                        break;
+                    }
+                    v = e;
+                }
+                printf("\n");
                 n++;
             }
             if (!n) printf("frame %ld %s: none (lives=%g health=%g room=%s)\n", f + 1,
-                           watch, R->lives, R->health, g.rooms[R->room].name);
+                           wobj, R->lives, R->health, g.rooms[R->room].name);
         }
         if (every > 0 && (f + 1) % every == 0) {
             char p[512];

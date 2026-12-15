@@ -2437,6 +2437,40 @@ FN(action_move_point)
    offline either way: network_connect fails. */
 FN(network_send) { UNUSED; return v_real(N(2) > 0 ? N(2) : 0); }
 
+/* primitives: draw_primitive_begin(kind), draw_vertex(x, y) /
+   draw_vertex_colour(x, y, col, alpha), draw_primitive_end(). Kinds:
+   pr_pointlist 1, pr_linelist 2, pr_linestrip 3, pr_trianglelist 4,
+   pr_trianglestrip 5, pr_trianglefan 6. A primitive is drawn in its first
+   vertex's colour. */
+static struct { int kind, n; double x[64], y[64]; uint32_t c[64]; double a[64]; } prim;
+FN(draw_primitive_begin) { UNUSED; prim.kind = (int)N(0); prim.n = 0; return v_real(0); }
+static void prim_add(double x, double y, uint32_t c, double a)
+{
+    if (prim.n >= 64) return;
+    prim.x[prim.n] = x; prim.y[prim.n] = y; prim.c[prim.n] = c; prim.a[prim.n] = a;
+    prim.n++;
+}
+FN(draw_vertex) { UNUSED; prim_add(N(0), N(1), R->draw_color, R->draw_alpha); return v_real(0); }
+FN(draw_vertex_color) { UNUSED; prim_add(N(0), N(1), col(A(2)), N(3)); return v_real(0); }
+FN(draw_primitive_end)
+{
+    UNUSED;
+    int n = prim.n, k = prim.kind;
+    for (int i = 0; i < n; i++) {
+        if (k == 1) draw_rect(prim.x[i], prim.y[i], prim.x[i], prim.y[i], prim.c[i], prim.a[i]);
+        else if ((k == 2 && i % 2 == 1) || (k == 3 && i > 0))
+            draw_line(prim.x[i - 1], prim.y[i - 1], prim.x[i], prim.y[i], prim.c[i - 1], prim.a[i - 1]);
+        else if ((k == 4 && i % 3 == 2) || (k == 5 && i >= 2))
+            draw_triangle(prim.x[i - 2], prim.y[i - 2], prim.x[i - 1], prim.y[i - 1], prim.x[i], prim.y[i],
+                          false, prim.c[i - 2], prim.a[i - 2]);
+        else if (k == 6 && i >= 2)
+            draw_triangle(prim.x[0], prim.y[0], prim.x[i - 1], prim.y[i - 1], prim.x[i], prim.y[i],
+                          false, prim.c[0], prim.a[0]);
+    }
+    prim.n = 0;
+    return v_real(0);
+}
+
 #ifdef GMR_CONSOLE
 #pragma GCC pop_options
 #endif
@@ -2511,6 +2545,7 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(action_sound), E(action_end_sound), E(action_if_sound), E(action_create_object),
     E(action_if_object), E(action_if_empty), E(action_sprite_set), E(action_sprite_transform),
     E(action_sprite_color), E(action_move_point), E(action_draw_rectangle),
+    E(draw_primitive_begin), E(draw_vertex), E(draw_vertex_color), E(draw_primitive_end),
     E(draw_text_ext), E(draw_text_ext_color), E(draw_text_ext_transformed), E(draw_healthbar),
     E(background_get_width), E(background_get_height), E(background_exists),
     E(alarm_set), E(alarm_get),

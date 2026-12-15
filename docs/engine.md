@@ -239,6 +239,13 @@ here DejaVu Sans at 14 px, `src/deffont.h`, made by `tools/mkdeffont.py`),
 for `string_width` too: Jimmy's Lost Fruits Journey writes its credits,
 "press Enter" and its pause screen in it, and they were missing.
 
+Draw GUI runs in depth order, as Draw does: Neo-Gensokyo writes its story
+over a transition's cover that is deeper, and in instance order the cover
+came last and hid it. Primitives (`draw_primitive_begin`, `draw_vertex`,
+`_end`: points, lines, strips, triangle lists, strips and fans) are drawn
+in their first vertex's colour; Pac-Man ROM casts its line-of-sight
+shadows with them.
+
 Then Spelunky's languages, which crashed the console and left garbage on
 the screen:
 
@@ -425,7 +432,10 @@ digits and space also type into `keyboard_string`. `--room NAME` starts in
 that room. Every
 `--every` frames the framebuffer is written as `frameNNNNN.png`, and with
 `--watch OBJECT` the position, speed and sprite of that object's instances are
-printed: how a runaway value is found without a debugger. `--wav FILE`
+printed, and with `--watch OBJECT:var,var` those variables too (Neo-Gensokyo's
+transition was found waiting in `inout=wait`): how a runaway value is found
+without a debugger. `--fit 320x240` draws a larger game scaled down, as the
+console does. `--wav FILE`
 records the mixed sound (44.1 kHz stereo). `--rgb565` draws into an RGB565
 framebuffer, the console's LCD format (the console build always does, into
 the buffer `draw_set_fb16` gives it); the frames written are widened back

@@ -1346,12 +1346,20 @@ static void draw_frame(void)
        the 8 views GMS 1.4 walks, and games test for it */
     draw_ox = draw_oy = 0;
     R->view_current = VIEWS - 1;
-    int n = R->ninst;
+    /* in depth order, as the Draw event: Neo-Gensokyo writes its story over
+       the transition's cover, which is deeper -- in instance order the cover
+       came last and hid it */
+    int n = R->ninst, m = 0;
+    Inst **l = malloc((n ? n : 1) * sizeof(Inst *));
+    if (!l) return;
     for (int k = 0; k < n; k++) {
         Inst *i = R->inst[k];
-        if (!i->dead && i->active && i->visible && has_event(i->obj, EV_DRAW, 64))
-            event_perform(i, i, EV_DRAW, 64);
+        if (!i->dead && i->active && i->visible && has_event(i->obj, EV_DRAW, 64)) l[m++] = i;
     }
+    qsort(l, m, sizeof(Inst *), depth_cmp);
+    for (int k = 0; k < m; k++)
+        if (!l[k]->dead) event_perform(l[k], l[k], EV_DRAW, 64);
+    free(l);
 }
 
 /* ------------------------------------------------------------ frame loop */
