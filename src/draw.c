@@ -925,6 +925,74 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
    (u = dx / xs + px, with dx = X + 0.5 - X0), evaluated once per destination
    column and once per row instead of per pixel, and each source row decoded
    once. Same floating-point values, so the same pixels. */
+/* Text drawn smaller than its font: every destination pixel shows the first
+   coloured pixel of the block of the glyph it covers, not the one at its
+   centre. Sampled, a stroke thinner than the step vanished: Frantic
+   Dimension's 2-pixel font at a third of its size kept a stroke in three,
+   and its menu could not be read. On only while draw_text draws glyphs, in
+   a game the console draws scaled down: one drawn at its size keeps
+   GameMaker's sampling. */
+static bool glyph_cover;
+static bool draw_img8_cover(Src *s, int sx, int sy, int sw, int sh, double px, double py,
+                            double X0, double Y0, double xs, double ys, int dx0, int dx1,
+                            int dy0, int dy1, uint32_t blend, double alpha)
+{
+    const Tpag *t = s->t;
+    static int16_t clo[1024], chi[1024];
+    static uint8_t comb[1024];
+    int n = dx1 - dx0;
+    if (n > (int)(sizeof clo / sizeof clo[0]) || xs <= 0 || ys <= 0) return false;
+    int iw = s->m.w < t->tw ? s->m.w : t->tw, ih = s->m.h < t->th ? s->m.h : t->th;
+    bool any = false;
+    for (int k = 0; k < n; k++) {                /* the image columns each X covers */
+        double u0 = (dx0 + k - X0) / xs + px, u1 = (dx0 + k + 1 - X0) / xs + px;
+        int a = (int)floor(u0), b = (int)ceil(u1) - 1;
+        if (a < 0) a = 0;
+        if (b > sw - 1) b = sw - 1;
+        a += sx - t->tx; b += sx - t->tx;
+        if (a < 0) a = 0;
+        if (b > iw - 1) b = iw - 1;
+        clo[k] = (int16_t)a; chi[k] = (int16_t)b;
+        any |= a <= b;
+    }
+    if (!any) return true;
+    const int mode = put_mode(&s->m, blend, alpha);
+    for (int Y = dy0; Y < dy1; Y++) {
+        double v0 = (Y - Y0) / ys + py, v1 = (Y + 1 - Y0) / ys + py;
+        int r0 = (int)floor(v0), r1 = (int)ceil(v1) - 1;
+        if (r0 < 0) r0 = 0;
+        if (r1 > sh - 1) r1 = sh - 1;
+        r0 += sy - t->ty; r1 += sy - t->ty;
+        if (r0 < 0) r0 = 0;
+        if (r1 > ih - 1) r1 = ih - 1;
+        if (r0 > r1) continue;
+        memset(comb, 0, (size_t)n);
+        for (int ty = r0; ty <= r1; ty++) {
+            if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
+            for (int k = 0; k < n; k++) {
+                if (comb[k]) continue;
+                for (int c = clo[k]; c <= chi[k]; c++)
+                    if (s->idx[c]) { comb[k] = s->idx[c]; break; }
+            }
+        }
+        if (mode == PUT_565) {
+            uint16_t *row = &R->tgt16[Y * R->fb16_stride + dx0];
+            for (int k = 0; k < n; k++) {
+                int idx = comb[k];
+                if (!idx) continue;
+                if (dopaque) row[k] = dpal16[idx];
+                else put565(&row[k], idx);
+            }
+            if (draw_count_pixels)
+                for (int k = 0; k < n; k++) R->st_pixels += (dpal[comb[k]] >> 24) != 0;
+            continue;
+        }
+        if (mode == PUT_32) put_run(PUT_32, s->m.pal, dx0, Y, 1, comb, 0, n, blend, alpha, false);
+        else put_run(PUT_PLOT, s->m.pal, dx0, Y, 1, comb, 0, n, blend, alpha, false);
+    }
+    return true;
+}
+
 static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, double py,
                              double X0, double Y0, double xs, double ys, int dx0, int dx1,
                              int dy0, int dy1, uint32_t blend, double alpha)
@@ -1036,6 +1104,10 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
                        (int)xs, (int)ys, blend, alpha);
         return;
     }
+    if (s.img8 && a == 0 && glyph_cover && sc < 1 && (xs < 1 || ys < 1) &&
+        draw_img8_cover(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
+                        blend, alpha))
+        return;
     if (s.img8 && a == 0 &&
         draw_img8_scaled(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
                          blend, alpha))
@@ -1298,8 +1370,10 @@ void draw_text(double x, double y, const char *str)
                     memcpy(&gx, gl + 2, 2); memcpy(&gy, gl + 4, 2);
                     memcpy(&gw, gl + 6, 2); memcpy(&gh, gl + 8, 2);
                     memcpy(&off, gl + 12, 2);
+                    glyph_cover = true;
                     draw_part(a->tpag, gx, gy, gw, gh, cx + off * txs, cy, txs, tys,
                               R->draw_color, R->draw_alpha);
+                    glyph_cover = false;
                 }
             } else if (!f) {                     /* the default font: its rows as spans */
                 const uint16_t *rows = deffont_rows[def_glyph(c)];
@@ -1317,7 +1391,9 @@ void draw_text(double x, double y, const char *str)
                 if (fr >= 0 && fr < s->nframes && sprite_frame(R->g, s, fr)) {
                     const Tpag *t = sprite_frame(R->g, s, fr);
                     double gx = f->prop ? cx - t->tx * txs : cx;
+                    glyph_cover = true;
                     draw_part(t, 0, 0, t->bw, t->bh, gx, cy, txs, tys, R->draw_color, R->draw_alpha);
+                    glyph_cover = false;
                 }
             }
             cx += glyph_adv(c) * txs;

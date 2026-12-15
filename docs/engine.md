@@ -223,6 +223,12 @@ What they needed:
   room). A surface with no room for its pixels is now lost, as GameMaker
   loses surfaces: a game that makes it again when `surface_exists` says it
   is gone makes it later at the size it needs;
+- text in a game the console draws scaled down is drawn by coverage: each
+  pixel shows the first coloured pixel of the block of the glyph it
+  covers, not the one at its centre. Sampled, a stroke thinner than the
+  step vanished (Frantic Dimension's 2-pixel font at a third of its size
+  could not be read); now it is bold but whole, in Frantic Dimension, Livid
+  Meadow, Pac-Man ROM, Pull Chain, Neo-Gensokyo and Biomass's title;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and
