@@ -40,7 +40,11 @@ CORE_C_DEFS := \
 -DCHEAT_CODES=1 \
 -DMAX_CHEAT_CODES=13 \
 -DGW_CORE_BRIDGE_DISABLE_SDK_MALLOC \
--std=gnu99
+-std=gnu99 \
+$(EXTRA_DEFS)
+
+# a diagnostic build beside the normal one, its log tracing the first
+# frames: make -C port EXTRA_DEFS=-DGMR_TRACE BUILD_DIR=build-trace PACKED_BIN=gmr-trace.bin
 
 # The interpreter and the blitter are the frame's cost: speed over size.
 OPT := -O2

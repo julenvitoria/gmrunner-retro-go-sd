@@ -526,6 +526,14 @@ void  gmr_poll(void);
    console waits here for the LCD buffer it will draw into (the logic has
    run meanwhile) and points the framebuffer at it */
 void  gmr_before_draw(void);
+/* a diagnostic build (-DGMR_TRACE): where the first frames are, in the
+   platform's log (the console's crash screen shows its tail) */
+#ifdef GMR_TRACE
+void  gmr_trace(const char *what);
+#define TRACE(s) gmr_trace(s)
+#else
+#define TRACE(s) ((void)0)
+#endif
 
 /* targets of `with`, `instance_number` and friends: an instance id, an
    object index (with descendants), or all (-3) */

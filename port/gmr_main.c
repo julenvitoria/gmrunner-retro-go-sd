@@ -82,6 +82,14 @@ void gmr_poll(void) { wdog_refresh(); }
 
 static void target_back_buffer(void);
 void gmr_before_draw(void) { target_back_buffer(); }
+#ifdef GMR_TRACE
+/* every phase of every frame: the log is a ring and the crash screen shows
+   its tail, so the last line says where a hang is */
+void gmr_trace(const char *what)
+{
+    printf("f%lu %s\n", (unsigned long)gmr_frames, what);
+}
+#endif
 
 /* ------------------------------------------------------------------- input */
 
@@ -315,12 +323,33 @@ static bool audio_can_draw(void)
     return ring_fill() > frame_n;
 }
 
-/* the frame's pacing: no more than QUEUE frames of sound queued */
+/* the frame's pacing: no more than QUEUE frames of sound queued. The wait
+   is for the SAI DMA's interrupt to take a half: if it never comes -- the
+   DMA not running, which on the console a restart of the sound at start-up
+   could leave it (gwemu has no such timing) -- the wait had no end and the
+   watchdog reset the console: Maldita Castilla, every time, from v0.4.1,
+   whose only change for it was 7 KB more code and so other timings. Now
+   the wait refreshes the watchdog, and after 200 ms (12 frames at 60) with
+   the DMA standing still the queue is dropped and the sound started again. */
+volatile uint32_t gmr_snd_stalls;           /* the sound DMA found stopped and restarted */
+volatile uint32_t gmr_snd_test_stall;       /* a probe's: 1 stops the sound DMA, as the console's race did */
 static void audio_pace(void)
 {
+    uint32_t t0 = HAL_GetTick();
     while (ring_fill() > (QUEUE - 1) * frame_n) {
         uint32_t d = dma_counter;
-        while (dma_counter == d) cpumon_sleep();
+        while (dma_counter == d) {
+            wdog_refresh();
+            if (HAL_GetTick() - t0 > 200) {
+                gmr_snd_stalls++;
+                printf("gmrunner: the sound DMA stood still: started again (%lu)\n",
+                       (unsigned long)gmr_snd_stalls);
+                ring_head = ring_tail;               /* the queue dropped: the producer's side */
+                audio_restart();
+                return;
+            }
+            cpumon_sleep();
+        }
     }
 }
 
@@ -768,9 +797,12 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     odroid_dialog_choice_t options[] = { ODROID_DIALOG_CHOICE_LAST };
     gmr_stage = ST_RUNNING;
     common_emu_enable_dwt_cycles();
+    TRACE("main loop");
     for (;;) {
         wdog_refresh();
+        TRACE("frame_loop");
         bool draw = common_emu_frame_loop() && audio_can_draw();
+        TRACE("input");
         odroid_gamepad_state_t joy;
         odroid_input_read_gamepad(&joy);
         common_emu_input_loop(&joy, options, &repaint);
@@ -783,7 +815,9 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         draw_skip = !draw;
         gmr_skipped += !draw;
         uint32_t c0 = common_emu_get_dwt_cycles();
+        TRACE("runtime_frame");
         runtime_frame();
+        TRACE("after frame");
         if (R->quit) { audio_release(); odroid_system_switch_app(0); }
         ss_after_frame();
         gmr_frames++;
@@ -794,8 +828,11 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         }
         uint32_t c1 = common_emu_get_dwt_cycles();
         if (draw) {
+            TRACE("present");
             present();
+            TRACE("overlay");
             common_ingame_overlay();
+            TRACE("swap");
             lcd_swap();
         }
         uint32_t c2 = common_emu_get_dwt_cycles();
@@ -824,6 +861,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
                 sum = top = k = 0;
             }
         }
+        if (gmr_snd_test_stall) { gmr_snd_test_stall = 0; audio_stop_playing(); }
         audio_pace();
     }
 }

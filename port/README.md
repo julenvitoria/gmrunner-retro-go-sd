@@ -112,6 +112,22 @@ and, for the details, [docs/engine.md](../docs/engine.md).
   The launcher's resume-at-boot asks to start paused; with no save state to
   hold still for, the core starts running.
 
+- **A sound DMA that does not run.** The frame loop waits for the SAI
+  DMA's interrupt to take a half of the queue (`audio_pace`). On the
+  console, from v0.4.1 on, Maldita Castilla reset by watchdog every time
+  at its first frames: the DMA had not started, and the wait had no end.
+  It depended on timing alone (7 KB more code that the game never runs
+  brought it on; a build printing a line a phase took it away; gwemu has
+  no such timing). The wait now refreshes the watchdog and, after 200 ms
+  with the DMA standing still, drops the queue and starts the sound again,
+  printing `the sound DMA stood still` (`gmr_snd_stalls` counts it). A
+  probe sets `gmr_snd_test_stall = 1` to stop the DMA on purpose: under
+  gwemu the old wait froze at that frame, the new one goes on.
+- **A diagnostic build**, its log naming every phase of every frame (the
+  crash screen shows the log's tail): `make -C port EXTRA_DEFS=-DGMR_TRACE
+  BUILD_DIR=build-trace PACKED_BIN=gmr-trace.bin` (`TRACE()` in the
+  runner, `gmr_trace()` here).
+
 ## Testing under gwemu (tier 2)
 
 With DosAT-retro-go-sd checked out beside this repository (its scripts and

@@ -1336,7 +1336,9 @@ static void draw_frame(void)
         if (b->enabled && !b->foreground && b->bg >= 0)
             draw_background(b->bg, b->x, b->y, b->htiled, b->vtiled, R->bg_alpha[k]);
     }
+    TRACE("draw: instances");
     draw_instances();
+    TRACE("draw: foregrounds, gui");
     for (int k = 0; k < BGS; k++) {
         RoomBg *b = &R->bg[k];
         if (b->enabled && b->foreground && b->bg >= 0)
@@ -1413,13 +1415,19 @@ static void type_keys(void)
 
 void runtime_frame(void)
 {
+    TRACE("frame: begin step");
     type_keys();
     each(ev_begin);
+    TRACE("alarms");
     each(ev_alarms);
+    TRACE("step");
     each(ev_step);
+    TRACE("motion");
     each(motion);
     each(bounds_events);
+    TRACE("collisions");
     each(collisions);
+    TRACE("end step");
     each(ev_end);
     each(animate);
     part_update_all();
@@ -1428,8 +1436,11 @@ void runtime_frame(void)
         R->bg[k].y += R->bg[k].vspeed;
     }
     follow_view();
+    TRACE("before draw");
     gmr_before_draw();                         /* the platform: the frame's target ready */
+    TRACE("draw");
     draw_frame();
+    TRACE("compact");
     compact();
     memcpy(R->key_prev, R->key, sizeof R->key);
     R->frame++;
