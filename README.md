@@ -149,4 +149,5 @@ Meek*, *Not Very Pro Wrestling* y *Reverse Bros*. Todos llegan a jugarse.
 - [docs/desarrollo.md](docs/desarrollo.md): compilar el núcleo, CI y
   releases, y la documentación técnica.
 - Licencia GPL v2, como retro-go ([COPYING](COPYING)). Los juegos son de sus
-  autores y esta licencia no los cubre.
+  autores y esta licencia no los cubre. La fuente por defecto sale de DejaVu
+  Sans (licencia Bitstream Vera, aviso en `src/deffont.h`).

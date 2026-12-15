@@ -148,4 +148,5 @@ game.
 - [docs/development.md](docs/development.md): building the core, CI and
   releases, and the technical documentation.
 - GPL v2, like retro-go ([COPYING](COPYING)). The games are their authors'
-  and this licence does not cover them.
+  and this licence does not cover them. The default font comes from DejaVu
+  Sans (Bitstream Vera licence, notice in `src/deffont.h`).

@@ -234,6 +234,11 @@ no code. The D&D actions they and Frantic Dimension use are in too
 `action_sprite_set`, ...). Under gwemu the three run, 280-420 KB of heap. A sprite font's space now only
 advances, as GameMaker's does (Sokobrawn's has a box in that frame).
 
+Text drawn with no font set gets GameMaker's default (Arial 12 there;
+here DejaVu Sans at 14 px, `src/deffont.h`, made by `tools/mkdeffont.py`),
+for `string_width` too: Jimmy's Lost Fruits Journey writes its credits,
+"press Enter" and its pause screen in it, and they were missing.
+
 Then Spelunky's languages, which crashed the console and left garbage on
 the screen:
 
@@ -445,6 +450,7 @@ to plan for.
 | `pack.py` | converts a `data.win` into a **pack** (`.gmr`) for the Game & Watch: images become 8-bit with a palette each, row-encoded so they draw in place (IMG8 replaces TXTR); WAV effects become IMA ADPCM (SNDA replaces AUDO); with `--include`, the game's included files go in too (INCL); everything else is copied. The runner plays a pack exactly like the `data.win` |
 | `compare_runs.py` | runs the runner twice with the same arguments (two builds, or a data.win and its pack) and compares the logs and every frame: `tools/compare_runs.py OLD_BIN:DATA NEW_BIN:DATA -- --frames 3000 --every 100 --press 100:z --stats`. Scratch under `build/run/`, deleted afterwards |
 | `render_room.py` | draws a room's INITIAL state (no code runs) to PNG: the check that sprites, tiles and rooms are read right (needs Pillow) |
+| `mkdeffont.py` | makes `src/deffont.h`, the font for text drawn with none set (GameMaker's default is Arial 12): DejaVu Sans rasterised at 14 px, printable ASCII, 1 bit a pixel. Run again only to change it |
 
 ## Layout facts worth knowing (bytecode 14)
 

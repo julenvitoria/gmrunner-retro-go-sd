@@ -1129,9 +1129,15 @@ static int font_frame(const Font *f, int c)
     return c - f->first;
 }
 
+/* no font set: GameMaker's default, here DejaVu Sans at 14 px (deffont.h,
+   tools/mkdeffont.py); a character outside printable ASCII as '?' */
+#include "deffont.h"
+static int def_glyph(int c) { return c >= 32 && c < 127 ? c - 32 : '?' - 32; }
+
 static int glyph_adv(int c)
 {
     const GameFont *a = cur_asset();
+    if (!a && !cur_sprite_font()) return deffont_adv[def_glyph(c)];
     if (a) {
         const uint8_t *gl = c < 256 ? a->glyph[c] : NULL;
         int16_t shift;
@@ -1156,7 +1162,7 @@ static int line_height(void)
     const GameFont *a = cur_asset();
     if (a) return a->line_h;
     const Font *f = cur_sprite_font();
-    return f ? R->g->sprites[f->sprite].h : 0;
+    return f ? R->g->sprites[f->sprite].h : DEFFONT_H;
 }
 
 void text_size(const char *str, int *w, int *h)
@@ -1185,7 +1191,7 @@ void draw_text(double x, double y, const char *str)
 {
     const GameFont *a = cur_asset();
     const Font *f = cur_sprite_font();
-    if (!a && !f) { unimplemented("draw_text without a font"); return; }
+
     int tw, th;
     text_size(str, &tw, &th);
     double cy = R->valign == 1 ? y - th * tys / 2.0 : R->valign == 2 ? y - th * tys : y;
@@ -1209,6 +1215,16 @@ void draw_text(double x, double y, const char *str)
                     draw_part(a->tpag, gx, gy, gw, gh, cx + off * txs, cy, txs, tys,
                               R->draw_color, R->draw_alpha);
                 }
+            } else if (!f) {                     /* the default font: its rows as spans */
+                const uint16_t *rows = deffont_rows[def_glyph(c)];
+                for (int y = 0; y < DEFFONT_H; y++)
+                    for (int x = 0, bits = rows[y]; bits; ) {
+                        if (!(bits & 1)) { bits >>= 1; x++; continue; }
+                        int x0 = x;
+                        while (bits & 1) { bits >>= 1; x++; }
+                        draw_rect(cx + x0 * txs, cy + y * tys, cx + x * txs - 1, cy + (y + 1) * tys - 1,
+                                  R->draw_color, R->draw_alpha);
+                    }
             } else {
                 const Sprite *s = &R->g->sprites[f->sprite];
                 int fr = c == ' ' ? -1 : font_frame(f, c);
