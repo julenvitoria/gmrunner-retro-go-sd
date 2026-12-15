@@ -229,6 +229,13 @@ What they needed:
   step vanished (Frantic Dimension's 2-pixel font at a third of its size
   could not be read); now it is bold but whole, in Frantic Dimension, Livid
   Meadow, Pac-Man ROM, Pull Chain, Neo-Gensokyo and Biomass's title;
+- persistent rooms: one left is kept as it is -- its instances, alive but
+  out of the list and of every count, its tiles, backgrounds and views --
+  and starts again as it was, with no instance placed or created again and
+  no creation code, only Room Start. `room_persistent` reads and sets the
+  current room's flag. Gaurodan's map is such a room: made again from
+  scratch, it put the player back at the first level after each one;
+  Smoothie Galaxy's ship is another;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

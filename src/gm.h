@@ -405,6 +405,18 @@ typedef struct Runtime {
     Inst **inst;                     /* creation order */
     int next_id;
     int room, pending_room;
+    /* the current room's persistence (room_persistent, from the room's own
+       flag when it starts), and each persistent room as it was left: its
+       instances, alive but out of the list, its tiles, backgrounds and
+       views. A room found here starts again as it was. */
+    bool room_persistent;
+    struct RoomKeep {
+        Inst **inst; int ninst;
+        RoomTile *tiles; int ntiles;
+        RoomBg bg[BGS]; double bg_alpha[BGS];
+        RoomView view[VIEWS]; bool views_enabled;
+        bool kept;
+    } *keep;
     bool restart, quit, ended;        /* ended: runtime_game_end() has run */
     int room_w, room_h;
     char room_caption[128];

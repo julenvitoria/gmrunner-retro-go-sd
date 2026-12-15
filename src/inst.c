@@ -900,6 +900,50 @@ bool inst_point(const Inst *i, double px, double py)
 
 /* ----------------------------------------------------------------- rooms */
 
+/* a persistent room left: its instances out of the list, alive and as they
+   are (out of every count), with its tiles, backgrounds and views */
+static void room_keep(int room)
+{
+    if (!R->keep) R->keep = calloc((size_t)R->g->nrooms, sizeof *R->keep);
+    if (!R->keep) return;
+    struct RoomKeep *k = &R->keep[room];
+    int n = 0;
+    for (int q = 0; q < R->ninst; q++)
+        if (!R->inst[q]->dead && !R->inst[q]->persistent) n++;
+    k->inst = malloc(sizeof(Inst *) * (size_t)(n ? n : 1));
+    if (!k->inst) return;
+    k->ninst = 0;
+    int m = 0;
+    grid_flush();
+    for (int q = 0; q < R->ninst; q++) {
+        Inst *i = R->inst[q];
+        if (!i->dead && !i->persistent) {
+            grid_remove(i);
+            if (i->active && counted(i)) R->live[i->obj]--;
+            k->inst[k->ninst++] = i;
+        } else R->inst[m++] = i;
+    }
+    R->ninst = m;
+    inst_epoch++;
+    k->tiles = R->tiles; k->ntiles = R->ntiles;
+    R->tiles = NULL; R->ntiles = 0;
+    memcpy(k->bg, R->bg, sizeof k->bg);
+    memcpy(k->bg_alpha, R->bg_alpha, sizeof k->bg_alpha);
+    memcpy(k->view, R->view, sizeof k->view);
+    k->views_enabled = R->views_enabled;
+    k->kept = true;
+}
+
+/* a kept room dropped: its instances freed (room_restart of a room made
+   not persistent, game_restart) */
+static void room_unkeep(struct RoomKeep *k)
+{
+    for (int q = 0; q < k->ninst; q++) inst_free(k->inst[q]);
+    free(k->inst);
+    free(k->tiles);
+    memset(k, 0, sizeof *k);
+}
+
 static void load_room(int room, bool first)
 {
     Game *g = R->g;
@@ -909,7 +953,37 @@ static void load_room(int room, bool first)
     R->cur = rm;
     R->room_w = rm->w;
     R->room_h = rm->h;
+    R->room_persistent = rm->persistent != 0;
     snprintf(R->room_caption, sizeof R->room_caption, "%s", rm->caption);
+    struct RoomKeep *kp = R->keep && R->keep[room].kept ? &R->keep[room] : NULL;
+    if (kp) {
+        /* as it was left: no instance placed or created again, no creation
+           code; Room Start runs for all */
+        free(R->tiles);
+        R->tiles = kp->tiles; R->ntiles = kp->ntiles;
+        memcpy(R->bg, kp->bg, sizeof R->bg);
+        memcpy(R->bg_alpha, kp->bg_alpha, sizeof R->bg_alpha);
+        memcpy(R->view, kp->view, sizeof R->view);
+        R->views_enabled = kp->views_enabled;
+        R->ntile_hidden = 0;
+        for (int q = 0; q < kp->ninst; q++) {
+            Inst *i = kp->inst[q];
+            if (R->ninst == R->cap) {
+                R->cap = R->cap ? R->cap * 2 : 256;
+                R->inst = realloc(R->inst, R->cap * sizeof(Inst *));
+            }
+            R->inst[R->ninst++] = i;
+            if (i->active && counted(i)) R->live[i->obj]++;
+            inst_moved(i);
+        }
+        free(kp->inst);
+        memset(kp, 0, sizeof *kp);
+        int n = R->ninst;
+        for (int k = 0; k < n; k++) event_perform(R->inst[k], R->inst[k], EV_OTHER, 4);
+        if (R->verbose)
+            fprintf(stderr, "room %s (%dx%d): %d instances, kept\n", rm->name, rm->w, rm->h, R->ninst);
+        return;
+    }
     R->views_enabled = (rm->flags & 1) != 0;
     room_views(g, rm, R->view);
     room_bgs(g, rm, R->bg);
@@ -979,6 +1053,7 @@ static void change_room(void)
 {
     int n = R->ninst;
     for (int k = 0; k < n; k++) event_perform(R->inst[k], R->inst[k], EV_OTHER, 5);
+    if (R->room_persistent) room_keep(R->room);
     for (int k = 0; k < R->ninst; k++)
         if (!R->inst[k]->persistent) inst_kill(R->inst[k]);
     compact();
@@ -1482,6 +1557,8 @@ void runtime_frame(void)
     if (R->restart) {
         R->restart = false;
         for (int k = 0; k < R->ninst; k++) inst_kill(R->inst[k]);
+        if (R->keep)
+            for (int r = 0; r < R->g->nrooms; r++) if (R->keep[r].kept) room_unkeep(&R->keep[r]);
         compact();
         load_room(0, true);
     } else if (R->pending_room >= 0) {

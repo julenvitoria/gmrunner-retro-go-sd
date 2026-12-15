@@ -21,7 +21,7 @@ enum {
     B_YPORT, B_WPORT, B_HPORT, B_VOBJECT, B_HBORDER, B_VBORDER,
     B_BG_INDEX, B_BG_X, B_BG_Y, B_BG_HSPEED, B_BG_VSPEED, B_BG_VISIBLE,
     B_BG_HTILED, B_BG_ALPHA, B_LASTKEY, B_APP_SURFACE, B_SPRITE_W,
-    B_SPRITE_H, B_KBD_STRING, B_WORK_DIR, B_VIEW_CURRENT, B_N
+    B_SPRITE_H, B_KBD_STRING, B_WORK_DIR, B_VIEW_CURRENT, B_ROOM_PERSISTENT, B_N
 };
 
 static const char *bnames[B_N] = {
@@ -40,6 +40,7 @@ static const char *bnames[B_N] = {
     "background_vspeed", "background_visible", "background_htiled",
     "background_alpha", "keyboard_lastkey", "application_surface",
     "sprite_width", "sprite_height", "keyboard_string", "working_directory", "view_current",
+    "room_persistent",
 };
 
 int builtin_var_id(const char *name)
@@ -93,6 +94,7 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_WORK_DIR: return v_str(R->work_dir);
     case B_VIEW_CURRENT: return v_real(R->view_current);
     case B_APP_SURFACE: return v_real(-1);
+    case B_ROOM_PERSISTENT: return v_real(R->room_persistent);
     }
     if (!i) return v_real(0);
     double l, t, r, bo;
@@ -198,6 +200,7 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
     case B_BG_ALPHA: R->bg_alpha[ix >= 0 && ix < BGS ? ix : 0] = x; return true;
     case B_LASTKEY: R->keyboard_lastkey = (int)x; return true;
     case B_WORK_DIR: case B_VIEW_CURRENT: return true;   /* read-only */
+    case B_ROOM_PERSISTENT: R->room_persistent = v_truthy(val); return true;
     case B_KBD_STRING:
         if (vt(val) == V_STR) snprintf(R->keyboard_string, sizeof R->keyboard_string, "%s", v_cstr(val));
         else R->keyboard_string[0] = 0;
