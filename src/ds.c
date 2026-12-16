@@ -299,12 +299,32 @@ static const char *rel_path(const char *path);
    and any "./" dropped. Included files and saves are both named this way. */
 const char *files_rel(const char *path) { return rel_path(path); }
 
+/* Windows' separators too: Reverse Bros opens working_directory + "\" +
+   "1_A.lv", and "\1_A.lv" matched no included file -- its levels were
+   empty. A backslash is a slash, doubled slashes one, and after the
+   working directory a leading one goes. The result lasts until the
+   fourth call after it. */
 static const char *rel_path(const char *path)
 {
+    static char buf[4][512];
+    static int next;
     size_t n = strlen(R->work_dir);
-    if (n && !strncmp(path, R->work_dir, n)) path += n;
-    while (path[0] == '.' && path[1] == '/') path += 2;
-    return path;
+    bool in_work = n && !strncmp(path, R->work_dir, n);
+    if (in_work) path += n;
+    if (!strchr(path, '\\') && !strstr(path, "//") && !(in_work && path[0] == '/')) {
+        while (path[0] == '.' && path[1] == '/') path += 2;
+        return path;
+    }
+    char *o = buf[next++ & 3];
+    size_t k = 0;
+    for (const char *p = path; *p && k + 1 < sizeof buf[0]; p++) {
+        char c = *p == '\\' ? '/' : *p;
+        if (c == '/' && ((k && o[k - 1] == '/') || (!k && in_work))) continue;
+        o[k++] = c;
+    }
+    o[k] = 0;
+    while (o[0] == '.' && o[1] == '/') o += 2;
+    return o;
 }
 
 static bool save_path(const char *path, char *out, size_t cap)

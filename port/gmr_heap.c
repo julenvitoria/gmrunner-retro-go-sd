@@ -81,8 +81,12 @@ bool gmr_heap_add(void *mem, size_t size)
    off-screen frame), and then it is tried once more */
 static void *retry(size_t n)
 {
-    /* more than all of it: the off-screen frame is not given up for nothing */
-    if (n >= heap_size || !gmr_heap_low()) return NULL;
+    /* not given up for nothing: an allocation the off-screen frame's
+       memory with all that is free could still not hold (Tempus Locus asks
+       for a 225 KB surface every frame, with ~90 KB free: it lost the
+       frame at its start, and the surface did not fit after either) */
+    if (n >= heap_size || heap_size - heap_used + gmr_heap_low_size() < n + 4096 ||
+        !gmr_heap_low()) return NULL;
     return tlsf_malloc(heap, n ? n : 1);
 }
 
@@ -122,7 +126,8 @@ void *realloc(void *p, size_t n)
     if (!n) { free(p); return NULL; }
     size_t old = tlsf_block_size(p);
     void *q = tlsf_realloc(heap, p, n);
-    if (!q && n < heap_size && gmr_heap_low()) q = tlsf_realloc(heap, p, n);
+    if (!q && n < heap_size && heap_size - heap_used + gmr_heap_low_size() >= n + 4096 &&
+        gmr_heap_low()) q = tlsf_realloc(heap, p, n);
     if (!q) return refused(n);
     heap_used -= old;                        /* moved or resized: count the new block */
     count(q, 1);

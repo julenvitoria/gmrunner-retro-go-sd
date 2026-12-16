@@ -214,6 +214,8 @@ static void present(void)
 
 /* out of memory: give the off-screen frame back and draw straight into
    the LCD from now on (gmr_heap.c tries the allocation again) */
+size_t gmr_heap_low_size(void) { return offscreen ? (size_t)fb_w * fb_h * 2 : 0; }
+
 bool gmr_heap_low(void)
 {
     if (!offscreen) return false;
@@ -828,6 +830,12 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         wdog_refresh();
         TRACE("frame_loop");
         bool draw = common_emu_frame_loop() && audio_can_draw();
+        /* a game slower than real time never gets its sound queue ahead,
+           and audio_can_draw() said no to every frame: Pac-Man ROM,
+           Pentasma and Neo-Gensokyo ran, and the screen stayed on
+           "Caching game file". At most 3 frames in a row go undrawn. */
+        static int skip_run;
+        if (draw || ++skip_run > 3) { draw = true; skip_run = 0; }
         TRACE("input");
         odroid_gamepad_state_t joy;
         odroid_input_read_gamepad(&joy);

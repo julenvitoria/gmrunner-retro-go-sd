@@ -352,6 +352,10 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
         gf->name = cstr(u32(f));
         gf->size = (int)u32(f + 8);
         gf->tpag = tpag_at(u32(f + 28));
+        gf->sx = f32(f + 32);
+        gf->sy = f32(f + 36);
+        if (!(gf->sx > 0 && gf->sx < 64)) gf->sx = 1;    /* older files: no scale */
+        if (!(gf->sy > 0 && gf->sy < 64)) gf->sy = 1;
         uint32_t ng = u32(f + 40);
         for (uint32_t k = 0; k < ng; k++) {
             const uint8_t *gl = g->d + u32(f + 44 + 4 * k);

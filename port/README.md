@@ -196,7 +196,13 @@ BUSY. Up to v0.4.6 BUSY also counted the wait for the panel's previous
 swap (the firmware's `lcd_sleep_while_swap_pending()` sleeps with a bare
 `__WFI` the CPU monitor never hears of): it read ~93% in Maldita Castilla
 with the overlay on or off. The core now waits through `cpumon_sleep()`
-(`wait_swap`), so BUSY is the frame's work. To run that measurement without re-caching a large pack under icount,
+(`wait_swap`), so BUSY is the frame's work.
+
+A game slower than real time never gets its sound queue ahead of the
+frame, and `audio_can_draw()` refused every frame: Pac-Man ROM, Pentasma
+and Neo-Gensokyo ran with the screen still on "Caching game file". At most
+3 frames in a row now go undrawn. The heap gives up the off-screen frame
+for an allocation only when that, with all that is free, could hold it. To run that measurement without re-caching a large pack under icount,
 boot once normally with `--keep-temp` and start the icount run from the
 kept `extflash.bin` (a `--firmware-dir` holding it) and `sdcard.img`.
 

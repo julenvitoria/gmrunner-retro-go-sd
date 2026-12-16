@@ -1292,7 +1292,7 @@ static int font_frame(const Font *f, int c)
 #include "deffont.h"
 static int def_glyph(int c) { return c >= 32 && c < 127 ? c - 32 : '?' - 32; }
 
-static int glyph_adv(int c)
+static double glyph_adv(int c)
 {
     const GameFont *a = cur_asset();
     if (!a && !cur_sprite_font()) return deffont_adv[def_glyph(c)];
@@ -1301,7 +1301,7 @@ static int glyph_adv(int c)
         int16_t shift;
         if (!gl) return 0;
         memcpy(&shift, gl + 10, 2);
-        return shift;
+        return shift * a->sx;
     }
     const Font *f = cur_sprite_font();
     if (!f) return 0;
@@ -1314,25 +1314,26 @@ static int glyph_adv(int c)
 
 static double tsep = -1;          /* draw_text_ext's line separation, -1 the font's */
 
-static int line_height(void)
+static double line_height(void)
 {
     if (tsep >= 0) return (int)tsep;
     const GameFont *a = cur_asset();
-    if (a) return a->line_h;
+    if (a) return a->line_h * a->sy;
     const Font *f = cur_sprite_font();
     return f ? R->g->sprites[f->sprite].h : DEFFONT_H;
 }
 
 void text_size(const char *str, int *w, int *h)
 {
-    int lines = 1, lw = 0;
-    *w = 0;
+    int lines = 1;
+    double lw = 0, mw = 0;
     for (const char *p = str; *p; ) {
         if (*p == '#') { lines++; lw = 0; p++; continue; }
         lw += glyph_adv((int)utf8_next(&p));
-        if (lw > *w) *w = lw;
+        if (lw > mw) mw = lw;
     }
-    *h = lines * line_height();
+    *w = (int)ceil(mw - 1e-9);
+    *h = (int)ceil(lines * line_height() - 1e-9);
 }
 
 /* draw_text_transformed's scale; the angle is not drawn */
@@ -1357,7 +1358,7 @@ void draw_text(double x, double y, const char *str)
     for (;;) {
         const char *e = line;
         while (*e && *e != '#') e++;
-        int w = 0;
+        double w = 0;
         for (const char *p = line; p < e; ) w += glyph_adv((int)utf8_next(&p));
         double cx = R->halign == 1 ? x - w * txs / 2.0 : R->halign == 2 ? x - w * txs : x;
         for (const char *p = line; p < e; ) {
@@ -1371,8 +1372,8 @@ void draw_text(double x, double y, const char *str)
                     memcpy(&gw, gl + 6, 2); memcpy(&gh, gl + 8, 2);
                     memcpy(&off, gl + 12, 2);
                     glyph_cover = true;
-                    draw_part(a->tpag, gx, gy, gw, gh, cx + off * txs, cy, txs, tys,
-                              R->draw_color, R->draw_alpha);
+                    draw_part(a->tpag, gx, gy, gw, gh, cx + off * a->sx * txs, cy,
+                              txs * a->sx, tys * a->sy, R->draw_color, R->draw_alpha);
                     glyph_cover = false;
                 }
             } else if (!f) {                     /* the default font: its rows as spans */
@@ -1414,9 +1415,9 @@ void draw_text_wrap(double x, double y, const char *str, double sep, double w,
     if (!b) return;
     memcpy(b, str, n + 1);
     if (w >= 0) {
-        int lw = 0;
+        double lw = 0;
         char *last_space = NULL;
-        int at_space = 0;
+        double at_space = 0;
         for (char *p = b; *p; ) {
             if (*p == '#' || *p == '\n') { *p++ = '#'; lw = 0; last_space = NULL; continue; }
             if (*p == ' ') { last_space = p; at_space = lw; }

@@ -136,6 +136,9 @@ typedef struct GameFont {
     const char *name;
     const Tpag *tpag;
     int size, line_h;
+    /* the scale it is drawn at: GameMaker 1.4 keeps a font made at one
+       size and draws it at another (Jimmy's Lost Fruits' at half) */
+    float sx, sy;
     const uint8_t *glyph[256];       /* 16 bytes: char x y w h shift offset pad */
 } GameFont;
 
@@ -285,6 +288,13 @@ static inline const void *rebase_ptr(const Rebase *r, const void *p)
     const uint8_t *q = (const uint8_t *)p;
     return q && q >= r->lo && q <= r->hi ? (const void *)(q + r->delta) : p;
 }
+/* a number to the bits GameMaker keeps of it (a colour, a key): through a
+   signed 64-bit integer, as its runner does. Straight to an unsigned type
+   the two machines differ -- x86 wraps -1 round to 0xFFFFFFFF, the
+   console's ARM saturates it to 0: Smoothie Galaxy draws its hero with
+   colour -1, white on the PC and black on the console. */
+static inline uint32_t gm_u32(double d) { return (uint32_t)(int64_t)d; }
+
 #define REBASE(r, p) ((p) = (__typeof__(p))(uintptr_t)rebase_ptr((r), (p)))
 void vm_rebase(const Rebase *r);       /* vm.c: string constants */
 void audio_rebase(const Rebase *r);    /* audio.c: the voices */

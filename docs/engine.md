@@ -245,6 +245,27 @@ What they needed:
   the view or more centres it, otherwise one side or the other, then the
   room's edges and the view's speed. Neo-Gensokyo's 999 borders, worked out
   one side after the other, put its heroine off the screen;
+- keyboard events (Keyboard, Key Press, Key Release, each closing with
+  vk_anykey/vk_nokey), after the alarms, object by object as GameMaker
+  1.x sends them; they were never sent (Kikai's title, Hyper Princess
+  Pitch's menus). A key still held is not released by
+  `keyboard_key_release` (on Windows the keyboard's repeat sets it again):
+  Chip 'n Dale, made for a gamepad, releases player 1's keys every step;
+- `instance_destroy(id or object[, event])`: the argument was ignored and
+  the running instance destroyed (Pentasma lost its interface, Squeek's
+  clouds piled up, Neo-Gensokyo's intro skip left only its HUD);
+- paths with Windows separators: a backslash is a slash (Reverse Bros'
+  levels are working_directory + "\\" + name);
+- colours through a signed 64-bit integer (`gm_u32`): straight to an
+  unsigned type, -1 is white on x86 and black on the console's ARM
+  (Smoothie Galaxy's hero);
+- `font_add_sprite` gives back the font already made with the same
+  arguments (Jimmy's Lost Fruits makes its HUD's in every Draw and ran out
+  of the 16); asset fonts drawn at their FONT scale;
+- `sprite_assign`, `background_assign`, `background_replace` (from an
+  included image), `place_empty`, `action_if_number`, `action_set_hspeed`
+  and `_vspeed`, `font_exists`, `font_delete`, `room_goto_previous`, and
+  Steam as never there;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

@@ -259,7 +259,7 @@ bool builtin_set(Inst *i, int b, int ix, Value val)
         return true;
     case B_BLEND:
         if (!i->lk && (int)x == 0xFFFFFF) return true;
-        if (inst_lkw(i)) i->lk->blend = (int)x;
+        if (inst_lkw(i)) i->lk->blend = (int)gm_u32(x);
         return true;
     case B_IMAGE_SINGLE:
         if (x >= 0) { i->image_index = x; i->image_speed = 0; }
@@ -301,7 +301,21 @@ FN(instance_create)
     return v_real(i ? i->id : -4);
 }
 
-FN(instance_destroy) { UNUSED; inst_destroy(self, true); return v_real(0); }
+/* instance_destroy([id or object or all, [run the Destroy event]]): with no
+   argument the running instance. The argument was ignored, so the running
+   one was always the one destroyed: Pentasma's interface destroyed itself
+   from its own Begin Step, and Neo-Gensokyo's intro skip left only its HUD */
+FN(instance_destroy)
+{
+    UNUSED;
+    if (argc < 1) { inst_destroy(self, true); return v_real(0); }
+    bool ev = argc < 2 || v_truthy(A(1));
+    Inst **l;
+    int n = target_list((int)N(0), self, other, &l);
+    for (int k = 0; k < n; k++) inst_destroy(l[k], ev);
+    free(l);
+    return v_real(0);
+}
 FN(action_kill_object) { UNUSED; inst_destroy(self, true); return v_real(0); }
 
 FN(instance_change)
@@ -672,6 +686,15 @@ FN(path_end) { UNUSED; if (self) self->path = -1; return v_real(0); }
 
 FN(room_goto) { UNUSED; room_goto((int)N(0)); return v_real(0); }
 FN(room_goto_next) { UNUSED; room_goto(R->room + 1); return v_real(0); }
+FN(room_goto_previous) { UNUSED; if (R->room > 0) room_goto(R->room - 1); return v_real(0); }
+/* Steam: never there (Pentasma and Rolling Bird ask; -1 a score request) */
+FN(steam_initialised) { UNUSED; return v_real(0); }
+FN(steam_get_achievement) { UNUSED; return v_real(0); }
+FN(steam_set_achievement) { UNUSED; return v_real(0); }
+FN(steam_is_screenshot_requested) { UNUSED; return v_real(0); }
+FN(steam_send_screenshot) { UNUSED; return v_real(0); }
+FN(steam_upload_score) { UNUSED; return v_real(-1); }
+FN(steam_download_scores) { UNUSED; return v_real(-1); }
 FN(room_next) { UNUSED; int r = (int)N(0) + 1; return v_real(r < R->g->nrooms ? r : -1); }
 FN(room_previous) { UNUSED; return v_real(N(0) > 0 ? N(0) - 1 : -1); }
 FN(game_end) { UNUSED; R->quit = true; return v_real(0); }
@@ -869,7 +892,7 @@ FN(texture_set_interpolation) { UNUSED; return v_real(0); }
 FN(application_surface_draw_enable) { UNUSED; return v_real(0); }
 
 /* drawing */
-static uint32_t col(Value v) { return (uint32_t)v_num(v) & 0xFFFFFF; }
+static uint32_t col(Value v) { return gm_u32(v_num(v)) & 0xFFFFFF; }
 static int subimg(Inst *self, Value v)
 {
     double s = v_num(v);
@@ -955,9 +978,19 @@ FN(draw_text)
     return v_real(0);
 }
 FN(make_color_rgb) { UNUSED; return v_real((double)(((int)N(0) & 255) | (((int)N(1) & 255) << 8) | (((int)N(2) & 255) << 16))); }
-FN(font_add_sprite)    /* numbered after the font assets */
+/* numbered after the font assets. The same font asked for again is the
+   one already made: Jimmy's Lost Fruits makes its HUD's font in every Draw,
+   and from the 17th frame on drew its HUD in the default font, overlapped */
+FN(font_add_sprite)
 {
     UNUSED;
+    int spr = (int)N(0), first = (int)N(1), sep = (int)N(3);
+    bool prop = v_truthy(A(2));
+    for (int k = 0; k < R->nfonts; k++) {
+        const Font *o = &R->fonts[k];
+        if (!o->map && o->sprite == spr && o->first == first && o->prop == prop && o->sep == sep)
+            return v_real(R->g->nfonts + k);
+    }
     if (R->nfonts >= 16) return v_real(-1);
     Font *f = &R->fonts[R->nfonts];
     f->sprite = (int)N(0);
@@ -1651,7 +1684,7 @@ FN(ord) { UNUSED; const char *s = v_cstr(A(0)); return v_real(*s ? utf8_next(&s)
 FN(chr)
 {
     UNUSED;
-    uint32_t c = (uint32_t)N(0);
+    uint32_t c = gm_u32(N(0));
     char b[4];
     int n;
     if (c < 0x80) { b[0] = (char)c; n = 1; }
@@ -2074,10 +2107,15 @@ FN(keyboard_key_press)
     R->kdown[k] = 1;
     return v_real(0);
 }
+/* A key still held down is not released: on Windows the keyboard's own
+   repeat sets it down again at once. Chip 'n Dale, made for a gamepad,
+   releases player 1's keys every step its stick is still -- with the
+   keyboard alone its heroes never moved. */
 FN(keyboard_key_release)
 {
     UNUSED;
     int k = key_of(A(0));
+    if (R->key[k]) return v_real(0);
     if (R->kdown[k]) R->kreleased[k] = 1;
     R->kdown[k] = 0;
     return v_real(0);
@@ -2140,7 +2178,7 @@ FN(draw_healthbar)
     int dir = (int)N(8);
     if (v_truthy(A(9))) draw_rect(x1, y1, x2, y2, col(A(5)), R->draw_alpha);
     Value mix[3] = { A(6), A(7), v_real(amt) };
-    uint32_t c = (uint32_t)v_num(f_merge_color(self, other, 3, mix));
+    uint32_t c = gm_u32(v_num(f_merge_color(self, other, 3, mix)));
     double bx1 = x1, by1 = y1, bx2 = x2, by2 = y2;
     if (dir == 0) bx2 = x1 + (x2 - x1) * amt;
     else if (dir == 1) bx1 = x2 - (x2 - x1) * amt;
@@ -2169,6 +2207,53 @@ FN(background_get_height)
     return v_real(b >= 0 && b < R->g->nbgs && R->g->bgs[b].tpag ? R->g->bgs[b].tpag->bh : 0);
 }
 FN(background_exists) { UNUSED; int b = (int)N(0); return v_real(b >= 0 && b < R->g->nbgs); }
+
+/* sprite_assign(index, source) / background_assign: the asset takes the
+   other's images (Chip 'n Dale turns its player sprites into Chip's or
+   Dale's, and its talk backgrounds into the level's). A copy of the entry:
+   the frames are shared, and neither is deleted while the game runs. */
+FN(sprite_assign)
+{
+    UNUSED;
+    int d = (int)N(0), s = (int)N(1);
+    Game *g = R->g;
+    if (d < 0 || d >= g->nsprites || s < 0 || s >= g->nsprites) return v_real(0);
+    if (d != s) g->sprites[d] = g->sprites[s];
+    return v_real(1);
+}
+FN(background_assign)
+{
+    UNUSED;
+    int d = (int)N(0), s = (int)N(1);
+    Game *g = R->g;
+    if (d < 0 || d >= g->nbgs || s < 0 || s >= g->nbgs) return v_real(0);
+    g->bgs[d].tpag = g->bgs[s].tpag;
+    return v_real(1);
+}
+/* background_replace(index, file, removeback, smooth): the background's
+   image from an included one, made as sprite_add makes a sprite (Chip 'n
+   Dale's boss rooms load files/zone_N_boss.png) */
+FN(background_replace)
+{
+    UNUSED;
+    int b = (int)N(0);
+    if (b < 0 || b >= R->g->nbgs) return v_real(0);
+    Value av[6] = { A(1), v_real(1), A(2), A(3), v_real(0), v_real(0) };
+    Value r = sprite_add_new(self, other, 6, av);
+    int s = (int)v_num(r);
+    if (s < 0 || s >= R->g->nsprites) return v_real(0);
+    const Tpag *t = sprite_frame(R->g, &R->g->sprites[s], 0);
+    if (t) R->g->bgs[b].tpag = t;
+    return v_real(t != NULL);
+}
+
+FN(font_exists)
+{
+    UNUSED;
+    int f = (int)N(0);
+    return v_real(f >= 0 && f < R->g->nfonts + R->nfonts);
+}
+FN(font_delete) { UNUSED; return v_real(0); }  /* an added font's few bytes stay */
 /* alarm_set(index, count) / alarm_get(index), on self */
 FN(alarm_set)
 {
@@ -2413,6 +2498,38 @@ FN(action_if_object)
     UNUSED;
     return v_real(place_find(self, other, rel_x(self, N(1)), rel_y(self, N(2)), (int)N(0), false) != -4);
 }
+/* place_empty(x, y): no instance at all where the instance would be */
+FN(place_empty) { UNUSED; return v_real(place_find(self, other, N(0), N(1), -3, false) == -4); }
+
+/* action_if_number(object, number, operation): 0 equal, 1 fewer, 2 more */
+FN(action_if_number)
+{
+    UNUSED;
+    Inst **l;
+    int n = target_list((int)N(0), self, other, &l);
+    free(l);
+    int want = (int)N(1), op = (int)N(2);
+    return v_real(op == 1 ? n < want : op == 2 ? n > want : n == want);
+}
+FN(action_set_hspeed)
+{
+    UNUSED;
+    if (self && inst_mvw(self)) {
+        self->mv->hspeed = (R->action_relative ? self->mv->hspeed : 0) + N(0);
+        inst_sync_polar(self);
+    }
+    return v_real(0);
+}
+FN(action_set_vspeed)
+{
+    UNUSED;
+    if (self && inst_mvw(self)) {
+        self->mv->vspeed = (R->action_relative ? self->mv->vspeed : 0) + N(0);
+        inst_sync_polar(self);
+    }
+    return v_real(0);
+}
+
 FN(action_if_empty)
 {
     UNUSED;
@@ -2522,6 +2639,9 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(event_inherited), E(action_inherited), E(script_execute), E(action_if),
     E(action_if_variable), E(action_set_alarm), E(path_start), E(path_end), E(room_goto),
     E(room_goto_next), E(room_next), E(room_previous), E(game_end), E(game_restart),
+    E(room_goto_previous), E(steam_initialised), E(steam_get_achievement),
+    E(steam_set_achievement), E(steam_is_screenshot_requested), E(steam_send_screenshot),
+    E(steam_upload_score), E(steam_download_scores),
     E(random), E(floor), E(ceil), E(round), E(abs), E(sign), E(frac), E(string),
     E(string_length), E(string_copy), E(array_length_1d), E(keyboard_check),
     E(keyboard_check_direct), E(keyboard_check_pressed), E(keyboard_check_released),
@@ -2578,7 +2698,9 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(action_next_room), E(action_previous_room), E(action_font), E(action_set_relative),
     E(action_draw_sprite), E(display_get_gui_width), E(display_get_gui_height),
     E(action_sound), E(action_end_sound), E(action_if_sound), E(action_create_object),
-    E(action_if_object), E(action_if_empty), E(action_sprite_set), E(action_sprite_transform),
+    E(action_if_object), E(action_if_empty), E(place_empty), E(action_if_number),
+    E(action_set_hspeed), E(action_set_vspeed), E(sprite_assign), E(background_assign),
+    E(background_replace), E(font_exists), E(font_delete), E(action_sprite_set), E(action_sprite_transform),
     E(action_sprite_color), E(action_move_point), E(action_draw_rectangle),
     E(draw_primitive_begin), E(draw_vertex), E(draw_vertex_color), E(draw_primitive_end),
     E(draw_text_ext), E(draw_text_ext_color), E(draw_text_ext_transformed), E(draw_healthbar),

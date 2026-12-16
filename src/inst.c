@@ -1542,6 +1542,68 @@ static void ev_timeline(Inst *i)
     }
 }
 
+/* Keyboard events, as the HTML5 runner's HandleKeyboard: Keyboard for each
+   key held, then Key Press for each pressed, then Key Release for each
+   released, each kind closing with vk_anykey (1) when there was one or
+   vk_nokey (0) when not, for every instance whose object (or an ancestor)
+   has it. They were never sent: Kikai's title waits for a Key Press Z, Hyper
+   Princess Pitch's menu for Enter. kev: which kinds any object has. */
+static int kev = -1;
+static bool obj_has_type(int obj, int type)
+{
+    Game *g = R->g;
+    for (int o = obj, d = 0; o >= 0 && o < g->nobjects && d < 64; o = g->objects[o].parent, d++)
+        if (obj_nev(&g->objects[o], type)) return true;
+    return false;
+}
+/* in object order, then instance order: GameMaker 1.x sends an event
+   object by object. Kikai's title animates on Z only once obj_press (an
+   object before it, made after it) has turned to its frame 3 */
+static int obj_order(const void *a, const void *b)
+{
+    const Inst *x = *(Inst *const *)a, *y = *(Inst *const *)b;
+    if (x->obj != y->obj) return x->obj - y->obj;
+    return x->seq < y->seq ? -1 : x->seq > y->seq;
+}
+static void key_events(int type, const uint8_t *keys)
+{
+    int n = R->ninst, m = 0, any = 0;
+    Inst **l = malloc((n ? n : 1) * sizeof(Inst *));
+    if (!l) return;
+    for (int q = 0; q < n; q++) {
+        Inst *i = R->inst[q];
+        if (!i->dead && i->active && obj_has_type(i->obj, type)) l[m++] = i;
+    }
+    if (m) {
+        qsort(l, m, sizeof *l, obj_order);
+        for (int k = 2; k < 256; k++) {
+            if (!keys[k]) continue;
+            any = 1;
+            for (int q = 0; q < m; q++)
+                if (!l[q]->dead && l[q]->active) event_perform(l[q], l[q], type, k);
+        }
+        for (int q = 0; q < m; q++)
+            if (!l[q]->dead && l[q]->active) event_perform(l[q], l[q], type, any);
+    }
+    free(l);
+}
+
+static void keyboard_events(void)
+{
+    Game *g = R->g;
+    if (kev < 0) {
+        kev = 0;
+        for (int o = 0; o < g->nobjects; o++) {
+            if (obj_nev(&g->objects[o], EV_KEYBOARD)) kev |= 1;
+            if (obj_nev(&g->objects[o], EV_KEYPRESS)) kev |= 2;
+            if (obj_nev(&g->objects[o], EV_KEYRELEASE)) kev |= 4;
+        }
+    }
+    if (kev & 1) key_events(EV_KEYBOARD, R->kdown);
+    if (kev & 2) key_events(EV_KEYPRESS, R->kpressed);
+    if (kev & 4) key_events(EV_KEYRELEASE, R->kreleased);
+}
+
 /* the keys' physical changes since the last step, into what the game sees */
 static void input_step(void)
 {
@@ -1599,6 +1661,8 @@ void runtime_frame(void)
     if (R->g->ntimelines) each(ev_timeline);
     TRACE("alarms");
     each(ev_alarms);
+    TRACE("keyboard");
+    keyboard_events();
     TRACE("step");
     each(ev_step);
     TRACE("motion");

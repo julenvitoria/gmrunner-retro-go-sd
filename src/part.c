@@ -357,7 +357,7 @@ FN(part_particles_create_color)
 {
     UNUSED; SYS;
     for (int k = 0; k < (int)N(5); k++)
-        spawn(s, (int)N(3), (float)N(1), (float)N(2), true, (uint32_t)N(4) & 0xFFFFFF);
+        spawn(s, (int)N(3), (float)N(1), (float)N(2), true, gm_u32(N(4)) & 0xFFFFFF);
     return v_real(0);
 }
 FN(part_particles_clear) { UNUSED; SYS; s->n = 0; return v_real(0); }
@@ -392,7 +392,7 @@ FN(part_type_orientation)
 static Value colours(PType *t, int argc, Value *argv, int n)
 {
     t->col_mix = t->col_rgb = t->col_hsv = false;
-    for (int k = 0; k < n; k++) t->col[k] = (uint32_t)N(1 + k) & 0xFFFFFF;
+    for (int k = 0; k < n; k++) t->col[k] = gm_u32(N(1 + k)) & 0xFFFFFF;
     t->ncol = (int8_t)n;
     return v_real(0);
 }
