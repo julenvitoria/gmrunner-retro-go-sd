@@ -38,7 +38,16 @@ P: a second tap of TIME must not close the game.
 Nor do a key that jumps to a room named test/debug (Neo-Gensokyo's W to
 "testing"), a key read only as "not held" (its Alt, kept from Alt+Enter),
 or a Key event with no code (Jester's Helper's R, G and Shift; Rev Bros'
-Space and N): the game reads none of them for play.
+Space and N): the game reads none of them for play. Keys read only by code
+that edits text (keyboard_string) or by the GameMaker Server extension
+(gms_*, __chat_* names) are a chat's: Choky Suppression's, Pentasma's and
+Rolling Bird's Tab, Shift, Backspace, Delete and Ctrl.
+
+The D-pad is W/A/S/D, too, when the game reads fewer than three arrows
+(Choky Suppression's and Pentasma's Left and Right move the chat's
+cursor), and those arrows get no button. A W/A/S/D key named for
+something else is no second set of moves (Rolling Bird: A shoots, S jumps,
+D super-jumps); and the attack goes on B even from past two jumps.
 """
 import argparse
 import os
@@ -57,6 +66,7 @@ CHECK = re.compile(r"call\.i\s+(keyboard_check(?:_pressed|_released|_direct)?)\(
 POP = re.compile(r"pop\.v(?:\.\w+)?\s+(\S+)$")
 CONST = re.compile(r"push\.[eil]\s+(-?\d+)$")
 VAR = re.compile(r"push\.v\s+(\S+)$")
+TEXT = re.compile(r"keyboard_string|keyboard_lastchar")
 STR = re.compile(r"""push\.s\s+(['"])(.*)\1$""")      # disasm quotes strings with '
 
 ARROWS = {37: "LEFT", 38: "UP", 39: "RIGHT", 40: "DOWN"}
@@ -184,6 +194,7 @@ def scan(w):
     debug = set()                       # keys that jump to a test room
     negated = {}                        # key -> checks of it read as "not held"
     rooms = [r.name for r in w.rooms]
+    texty = {}                          # key -> reads in text-editing or online-library code
     restarts = {}                       # key -> checks / events of it that restart the game
     via = OrderedDict()                 # variable -> times passed to a check
     assigned = OrderedDict()            # variable -> constants assigned, in order seen
@@ -194,6 +205,10 @@ def scan(w):
             if parts and parts[0].isdigit():
                 at[int(parts[0])] = len(lines)
             lines.append(parts[1].strip() if len(parts) > 1 else "")
+        # code that edits text (keyboard_string, keyboard_lastchar) or is the
+        # GameMaker Server extension: Choky Suppression's and Pentasma's
+        # online chat reads Tab, Shift, Backspace, Delete, Left and Right
+        edits = c.name.startswith("gml_Script_gms_") or any(TEXT.search(l) for l in lines)
         m = KEY_EVENT.match(c.name)
         if m:                           # an object's key event: its key, by the object's name
             k = int(m.group(3))
@@ -222,6 +237,8 @@ def scan(w):
                 k = _const_before(lines, i)
                 if k is not None:
                     direct[k] = direct.get(k, 0) + 1
+                    if edits:
+                        texty[k] = texty.get(k, 0) + 1
                     # a check guarding a game_end: the key ends the game
                     # (Kikai's Escape) -- straight away, or only past more
                     # tests (Smoothie Galaxy's Escape while paused; a menu's
@@ -280,6 +297,8 @@ def scan(w):
         e = keys.setdefault(k, {"uses": 0, "names": []})
         e["uses"] += n
         e["names"].append(v)
+        if v.startswith("__"):          # a library's own: __chat_teamkey
+            texty[k] = texty.get(k, 0) + n
     keys = OrderedDict((k, e) for k, e in keys.items()
                        if k not in (0, 1) and not 112 <= k <= 123 and 0 < k < 256)
     # ends the game, or does nothing but restart it (a debug key)
@@ -292,6 +311,8 @@ def scan(w):
             keys[k]["debug"] = True
         if negated.get(k, 0) >= keys[k]["uses"]:
             keys[k]["only_not"] = True
+        if texty.get(k, 0) >= keys[k]["uses"]:
+            keys[k]["typing"] = True
     # most of the alphabet (or of the digits) read by no named variable, each
     # once or twice: a name or a code being typed, not controls
     for lo, hi, need in ((65, 90, 18), (48, 57, 8), (96, 105, 8)):
@@ -328,7 +349,9 @@ def suggest(keys, title=""):
     arrows, wasd = used & set(ARROWS), used & set(WASD)
     p_arrows = {_player(keys[k]["names"]) for k in arrows}
     p_wasd = {_player(keys[k]["names"]) for k in wasd}
-    pad = WASD if len(wasd) >= 3 and (not arrows or (1 in p_wasd and 1 not in p_arrows)) else ARROWS
+    # W/A/S/D when the arrows are not all read (Choky Suppression moves on
+    # W/A/S/D; its Left and Right move the chat's cursor)
+    pad = WASD if len(wasd) >= 3 and (len(arrows) < 3 or (1 in p_wasd and 1 not in p_arrows)) else ARROWS
     for k, d in sorted(pad.items(), key=lambda kv: ["UP", "DOWN", "LEFT", "RIGHT"].index(kv[1])):
         out.append(f"{d} = {key_name(k)}")
         given.append((d, k, "move"))
@@ -337,7 +360,13 @@ def suggest(keys, title=""):
     # W/A/S/D when the pad is the arrows and the game reads them too, as a
     # second set of moves (Jester's Helper gave W and S to A and B)
     ends = [k for k, e in keys.items() if e.get("ends") and k not in pad]
-    alt_moves = [k for k in WASD if k in keys and pad is ARROWS and len(wasd) >= 3]
+    # -- unless its names say it is something else (Rolling Bird: A shoots,
+    # S jumps, D super-jumps; its moves are the arrows)
+    def moves(k):
+        ns = [n.lower() for n in keys[k]["names"]]      # upkey, p2_left: not superjumpkey
+        return not ns or any(re.search(r"(^|_|\.|move)(up|down|left|right)(_?key)?($|_)", n) for n in ns)
+    alt_moves = [k for k in WASD if k in keys and pad is ARROWS and len(wasd) >= 3 and moves(k)]
+    alt_moves += [k for k in ARROWS if k in keys and pad is WASD]   # a cursor's Left/Right
     # and a key that goes to a test room, or read only as "not held" (Neo-
     # Gensokyo's W to "testing", its Alt that keeps Alt+Enter from pausing)
     debug = [k for k, e in keys.items() if e.get("debug") and k not in pad and k not in ends]
@@ -359,7 +388,7 @@ def suggest(keys, title=""):
     if 27 in keys and keys[27].get("quits_later") and p_ok:
         menu.append(("TIME", [80], "pause"))
         ends.append(27)
-    elif 27 in keys:
+    elif 27 in keys and not keys[27].get("typing"):     # not only a chat's
         menu.append(("TIME", [27], "back / pause"))
     taken = set(start[:1]) | {13, 27} | set(pad) | {k for b, ks, w in menu for k in ks}
     actions = [(k, e) for k, e in keys.items() if k not in taken and not e.get("typing")]
@@ -383,11 +412,16 @@ def suggest(keys, title=""):
         lines.append((b, [k], what))
     # the attack (fire, shoot...) goes on B, always: with a jump it is there
     # already; with none, A and B trade (or it moves to B, alone)
+    # -- or, after two jumps, from its chord (Rolling Bird: jump, super jump, shoot)
     if lines and lines[0][2] == "attack":
         if len(lines) > 1:
             lines[0], lines[1] = ("A",) + lines[1][1:], ("B",) + lines[0][1:]
         else:
             lines[0] = ("B",) + lines[0][1:]
+    elif len(lines) > 2 and lines[1][2] != "attack":
+        ai = next((n for n, l in enumerate(lines) if l[2] == "attack"), None)
+        if ai is not None:
+            lines[1], lines[ai] = (lines[1][0],) + lines[ai][1:], (lines[ai][0],) + lines[1][1:]
     for b, ks, what in lines[:2] + menu + lines[2:]:
         comment = f"  # {what}" if what else ""
         out.append(f"{b} = {', '.join(key_name(k) for k in ks)}{comment}")

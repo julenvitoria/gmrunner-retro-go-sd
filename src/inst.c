@@ -1494,14 +1494,14 @@ static bool draw_views(Room *rm)
         R->vp_x = x0; R->vp_y = y0; R->vp_w = x1 - x0; R->vp_h = y1 - y0;
         draw_target_fb();
         R->view_current = k;
-        R->sc = fmin((double)R->vp_w / v->wview, (double)R->vp_h / v->hview);
+        R->sc = R->sc_pass = fmin((double)R->vp_w / v->wview, (double)R->vp_h / v->hview);
         draw_ox = -v->xview;
         draw_oy = -v->yview;
         draw_room_body(rm);
     }
     R->vp_on = false;
     draw_target_fb();
-    R->sc = ws > 1 ? 1 : ws;                   /* the GUI: the window's */
+    R->sc = R->sc_pass = ws > 1 ? 1 : ws;      /* the GUI: the window's */
     return true;
 }
 
@@ -1530,12 +1530,13 @@ static void draw_frame(void)
             sc = a < b ? a : b;
             if (sc > 1) sc = 1;
         }
-        R->sc = sc;
+        R->sc = R->sc_pass = sc;
     }
     if (!draw_views(rm)) draw_room_body(rm);
     /* Draw GUI: screen coordinates; view_current is left at the last of
        the 8 views GMS 1.4 walks, and games test for it */
     draw_ox = draw_oy = 0;
+    R->sc = R->sc_pass;                         /* a Draw event's projection ends */
     R->view_current = VIEWS - 1;
     /* in depth order, as the Draw event: Neo-Gensokyo writes its story over
        the transition's cover, which is deeper -- in instance order the cover

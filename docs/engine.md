@@ -181,7 +181,14 @@ What they needed:
   and the rest of `ds_list`, `position_meeting`, `collision_circle`,
   `alarm_set`, paths made at run time, `mp_grid`; stubs for shaders (they
   report compiled, and drawing goes on without them), audio groups,
-  emitters, the network, the mouse, 3D and the old high-score table;
+  emitters, the network, the mouse, 3D and the old high-score table --
+  but for `d3d_set_projection_ortho`, which scales and moves the 2D
+  drawing as GameMaker does until the next view or the GUI (Choky
+  Suppression's HUD is a 480x270 projection on a 960x540 GUI), and the
+  display mouse, which stays where `display_mouse_set` put it (Choky
+  Suppression and Dark Spasm turn by its distance from the centre). Their
+  3D worlds (`d3d_draw_wall`/`_floor`, vertex buffers) are not drawn;
+- `move_random`: a free place on the grid, inside the room, in 100 tries;
 - GML spells colour both ways: `builtin_fn` tries `color` for `colour`;
 - particle systems (`src/part.c`): types, emitters, streams and bursts,
   updated after End Step and drawn among the instances at their depth;

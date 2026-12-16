@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 
@@ -37,9 +38,13 @@ static int parse_key(const char *s)
         {"esc", 27}, {"space", 32}, {"shift", 16}, {"ctrl", 17},
     };
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-        if (!strcmp(s, names[i].n)) return names[i].k;
+        if (!strcasecmp(s, names[i].n)) return names[i].k;
     if (strlen(s) == 1 && isalpha((unsigned char)s[0])) return toupper((unsigned char)s[0]);
-    return atoi(s);
+    if (!strcasecmp(s, "escape")) return 27;
+    if (!strcasecmp(s, "return")) return 13;
+    char *end;
+    long k = strtol(s, &end, 10);     /* a key code; a name not known was key 0, silently */
+    return *s && !*end && k > 0 && k < 256 ? (int)k : -1;
 }
 
 int gmr_mkdir(const char *path) { return mkdir(path, 0755); }
@@ -71,6 +76,7 @@ int main(int argc, char **argv)
             if (!a || !b) { fprintf(stderr, "--press FRAME:KEY[:LEN]\n"); return 2; }
             press[npress].frame = atol(a);
             press[npress].key = parse_key(b);
+            if (press[npress].key < 0) { fprintf(stderr, "--press: no key %s\n", b); return 2; }
             press[npress].len = c ? atoi(c) : 6;
             npress++;
         } else if (!strcmp(argv[i], "-v")) verbose = 1;

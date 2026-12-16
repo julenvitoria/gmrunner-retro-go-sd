@@ -896,6 +896,15 @@ FN(audio_resume_all) { UNUSED; audio_pause_all(false); return v_real(0); }
 
 /* window / display */
 FN(display_get_width) { UNUSED; return v_real(R->fb_w); }
+
+/* the mouse on the display: where display_mouse_set put it, the centre at
+   first. Choky Suppression and Dark Spasm turn by how far it is from the
+   centre and put it back each step: read as 0 it was always half a screen
+   off, and they turned for ever. */
+static double dmouse_x = -1, dmouse_y = -1;
+FN(display_mouse_get_x) { UNUSED; return v_real(dmouse_x < 0 ? R->fb_w / 2.0 : dmouse_x); }
+FN(display_mouse_get_y) { UNUSED; return v_real(dmouse_y < 0 ? R->fb_h / 2.0 : dmouse_y); }
+FN(display_mouse_set) { UNUSED; dmouse_x = N(0); dmouse_y = N(1); return v_real(0); }
 FN(display_get_height) { UNUSED; return v_real(R->fb_h); }
 FN(window_set_fullscreen) { UNUSED; return v_real(0); }
 FN(window_get_fullscreen) { UNUSED; return v_real(0); }
@@ -1549,6 +1558,31 @@ FN(move_snap)
     if (self && v > 0) self->y = nearbyint(self->y / v) * v;
     return v_real(0);
 }
+/* move_random(hsnap, vsnap): a place in the room, on the grid, its bounding
+   box inside the room, and free of solids -- or where it is, after 100
+   tries. Choky Suppression moves its drones on until place_free: as a
+   no-op it looped for ever. */
+FN(move_random)
+{
+    UNUSED;
+    if (!self) return v_real(0);
+    double hs = N(0), vs = N(1);
+    double l = self->x, t = self->y, r = self->x, b = self->y;
+    inst_bbox(self, self->x, self->y, &l, &t, &r, &b);
+    double xmin = self->x - l, ymin = self->y - t;      /* the box at the room's edges */
+    double xmax = R->room_w - (r - self->x), ymax = R->room_h - (b - self->y);
+    for (int k = 0; k < 100; k++) {
+        double x = xmin + gm_random(xmax - xmin), y = ymin + gm_random(ymax - ymin);
+        if (hs > 0) x = floor(x / hs) * hs;
+        if (vs > 0) y = floor(y / vs) * vs;
+        if (!meeting(self, x, y, -3, true)) {
+            inst_moved(self);
+            self->x = x; self->y = y;
+            break;
+        }
+    }
+    return v_real(0);
+}
 /* relative to where it is when action_set_relative: Rolling Bird's hit
    moves its bird by (0, -1 - vspeed), and went to (8, -24) off the screen */
 FN(action_move_to)
@@ -2171,6 +2205,23 @@ FN(action_draw_sprite)
 }
 FN(display_get_gui_width) { UNUSED; return v_real(R->fb_w); }
 FN(display_get_gui_height) { UNUSED; return v_real(R->fb_h); }
+
+/* d3d_set_projection_ortho(x, y, w, h, angle): the rectangle x,y,w,h fills
+   what this view (or the GUI) shows, until the next view or the GUI starts.
+   Choky Suppression draws its HUD in a 480x270 one on a 960x540 GUI: it was
+   drawn in the top-left quarter. The angle is left out. */
+FN(d3d_set_projection_ortho)
+{
+    UNUSED;
+    double w = N(2), h = N(3);
+    if (R->tgt_surface >= 0 || w <= 0 || h <= 0 || R->sc_pass <= 0) return v_real(0);
+    double ew = (R->vp_on ? R->vp_w : R->scr_w) / R->sc_pass;   /* the extent, in its units */
+    double eh = (R->vp_on ? R->vp_h : R->scr_h) / R->sc_pass;
+    R->sc = R->sc_pass * fmin(ew / w, eh / h);
+    draw_ox = -N(0);
+    draw_oy = -N(1);
+    return v_real(0);
+}
 
 /* text with wrapping: draw_text_ext(x, y, str, sep, w) and its variants */
 FN(draw_text_ext)
@@ -3116,6 +3167,8 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(keyboard_key_press), E(keyboard_key_release),
     E(action_next_room), E(action_previous_room), E(action_font), E(action_set_relative),
     E(action_draw_sprite), E(display_get_gui_width), E(display_get_gui_height),
+    E(d3d_set_projection_ortho), E(move_random),
+    E(display_mouse_get_x), E(display_mouse_get_y), E(display_mouse_set),
     E(action_sound), E(action_end_sound), E(action_if_sound), E(action_create_object),
     E(action_if_object), E(action_if_empty), E(place_empty), E(action_if_number),
     E(action_set_hspeed), E(action_set_vspeed), E(sprite_assign), E(background_assign),
@@ -3154,8 +3207,7 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     /* no mouse, network, vibration or window on the console */
     { "mouse_check_button_pressed", f_nothing }, { "mouse_check_button_released", f_nothing },
     { "device_mouse_check_button", f_nothing }, { "device_mouse_check_button_pressed", f_nothing },
-    { "device_mouse_check_button_released", f_nothing }, { "display_mouse_get_x", f_nothing },
-    { "display_mouse_get_y", f_nothing }, { "display_mouse_set", f_nothing },
+    { "device_mouse_check_button_released", f_nothing }, 
     { "joystick_buttons", f_nothing }, { "joystick_axes", f_nothing },
     { "gamepad_set_axis_deadzone", f_nothing }, { "gamepad_set_vibration", f_nothing },
     { "network_create_socket", f_minus_one }, { "network_connect", f_minus_one },
@@ -3174,7 +3226,7 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     /* 3D: the games seen set up an orthographic 2D projection; nothing drawn in 3D */
     { "d3d_start", f_nothing }, { "d3d_end", f_nothing }, { "d3d_set_lighting", f_nothing },
     { "d3d_set_hidden", f_nothing }, { "d3d_set_fog", f_nothing }, { "d3d_set_culling", f_nothing },
-    { "d3d_set_projection_ortho", f_nothing }, { "d3d_set_projection_ext", f_nothing },
+    { "d3d_set_projection_ext", f_nothing },
     { "d3d_draw_wall", f_nothing }, { "d3d_draw_floor", f_nothing }, { "d3d_draw_block", f_nothing },
     { "d3d_transform_set_identity", f_nothing }, { "d3d_transform_add_translation", f_nothing },
     { "d3d_transform_add_rotation_z", f_nothing }, { "d3d_transform_add_scaling", f_nothing },

@@ -500,6 +500,7 @@ typedef struct Runtime {
     bool vp_on; int vp_x, vp_y, vp_w, vp_h;
     double sc;                           /* < 1: a game larger than the panel, drawn smaller */
     double sc_base;                      /* the scale its first view or room got */
+    double sc_pass;                      /* this view's or the GUI's, before a projection */
     int tile_hidden[8], ntile_hidden;     /* tile_layer_hide's depths, this room */
     bool action_relative;                /* action_set_relative */
     uint8_t bm_src, bm_dst;              /* blend_mode 5: the factors, bm_zero 1 .. bm_src_alpha_sat 11 */
