@@ -461,6 +461,7 @@ typedef struct Runtime {
        moves, and a press read after that is still a press) */
     uint8_t key[256], key_prev[256];
     uint8_t kdown[256], kpressed[256], kreleased[256];
+    uint8_t keymap[256];             /* keyboard_set_map: key k held holds keymap[k] too */
     int keyboard_lastkey;
     char keyboard_string[1024];      /* typed text: letters, digits, space */
     int view_current;                /* 0 while drawing, 7 in Draw GUI (as GMS 1.4) */
@@ -492,6 +493,9 @@ typedef struct Runtime {
     /* framebuffer of the first view's size, RGBA */
     int fb_w, fb_h;                      /* the game's resolution, as it sees it */
     int scr_w, scr_h;                    /* the framebuffer: fb_w x fb_h scaled by sc */
+    /* the view being drawn, when a room shows more than one: its port in
+       the framebuffer, where draw_target_fb() points (RGB565 only) */
+    bool vp_on; int vp_x, vp_y, vp_w, vp_h;
     double sc;                           /* < 1: a game larger than the panel, drawn smaller */
     double sc_base;                      /* the scale its first view or room got */
     int tile_hidden[8], ntile_hidden;     /* tile_layer_hide's depths, this room */

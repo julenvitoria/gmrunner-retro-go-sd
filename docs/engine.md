@@ -284,6 +284,17 @@ What they needed:
   `sprite_set_offset`, `room_set_view_enabled`, `audio_pause_sound`,
   `audio_resume_sound`, `audio_sound_length`; textured primitives, sprite
   deletion and saving the game into a buffer as no-ops;
+- a path of one point (length 0) ends at once (Jester's Helper stood
+  still after its first move);
+- a room showing more than one view draws each into its port, with
+  view_current set (Frantic Dimension's play area is view 1); RGB565 only;
+- `action_color` (a no-op: Rolling Bird's door names and Game Over menu
+  were black on black), `action_draw_variable`, `action_path`,
+  `action_linear_step`, `keyboard_set_map`, `draw_arrow`, `draw_roundrect`,
+  `draw_sprite_stretched_ext`, `draw_text_ext_transformed_colour`,
+  `audio_sound_get_gain`, `date_current_datetime`, `date_datetime_string`
+  (by hand: the console's C library has no gmtime_r), `sha1_string_utf8`;
+  `http_post_string` as no network;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

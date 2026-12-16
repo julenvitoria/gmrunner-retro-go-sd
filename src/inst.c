@@ -1138,6 +1138,17 @@ static void motion(Inst *i)
             i->y = pe->path_y0 + (py - p0.y) * pe->path_scale;
             inst_moved(i);
             if (ended) i->path = -1;
+        } else if (pe->path_speed != 0) {
+            /* a path of one point (length 0) ends at once, as in GameMaker:
+               Jester's Helper starts one when no move is possible, and takes
+               the next only once path_index is -1 -- its hero stood still */
+            if (p->n > 0) {                      /* the path's one point: where it started */
+                i->x = pe->path_x0; i->y = pe->path_y0;
+                inst_moved(i);
+            }
+            pe->path_pos = pe->path_speed < 0 ? 0 : 1;
+            if (pe->path_end == 0) i->path = -1;
+            event_perform(i, i, EV_OTHER, 8);
         }
     }
     if (!m) return;                              /* never had a speed */
@@ -1428,12 +1439,79 @@ static void draw_instances(void)
     free(l);
 }
 
+/* what a view (or a room without one) shows: its colour, backgrounds,
+   instances, foregrounds */
+static void draw_room_body(Room *rm)
+{
+    draw_clear(rm && rm->draw_bgcolor ? rm->bgcolor : 0);
+    for (int k = 0; k < BGS; k++) {
+        RoomBg *b = &R->bg[k];
+        if (b->enabled && !b->foreground && b->bg >= 0)
+            draw_background(b->bg, b->x, b->y, b->htiled, b->vtiled, R->bg_alpha[k]);
+    }
+    TRACE("draw: instances");
+    draw_instances();
+    TRACE("draw: foregrounds, gui");
+    for (int k = 0; k < BGS; k++) {
+        RoomBg *b = &R->bg[k];
+        if (b->enabled && b->foreground && b->bg >= 0)
+            draw_background(b->bg, b->x, b->y, b->htiled, b->vtiled, R->bg_alpha[k]);
+    }
+}
+
+/* A room showing more than one view: each drawn into its port, as
+   GameMaker does, view_current set for its Draw events. Only view 0 was
+   drawn: Frantic Dimension's play area is view 1 (540x540 at x 210),
+   view 0 its scores, and its game ran on a black screen. The window is
+   what the ports cover, fitted into the framebuffer. RGB565 only. */
+static bool draw_views(Room *rm)
+{
+    if (!R->views_enabled || !R->fb16) return false;
+    int nv = 0;
+    double ww = 0, wh = 0;
+    for (int k = 0; k < VIEWS; k++) {
+        RoomView *v = &R->view[k];
+        if (!v->enabled) continue;
+        nv++;
+        if (v->xport + v->wport > ww) ww = v->xport + v->wport;
+        if (v->yport + v->hport > wh) wh = v->yport + v->hport;
+    }
+    if (nv < 2 || ww <= 0 || wh <= 0) return false;
+    double ws = fmin(R->scr_w / ww, R->scr_h / wh);
+    draw_target_fb();
+    draw_clear(0);
+    for (int k = 0; k < VIEWS; k++) {
+        RoomView *v = &R->view[k];
+        if (!v->enabled || v->wview <= 0 || v->hview <= 0) continue;
+        int x0 = (int)floor(v->xport * ws), y0 = (int)floor(v->yport * ws);
+        int x1 = (int)ceil((v->xport + v->wport) * ws), y1 = (int)ceil((v->yport + v->hport) * ws);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > R->scr_w) x1 = R->scr_w;
+        if (y1 > R->scr_h) y1 = R->scr_h;
+        if (x1 <= x0 || y1 <= y0) continue;
+        R->vp_on = true;
+        R->vp_x = x0; R->vp_y = y0; R->vp_w = x1 - x0; R->vp_h = y1 - y0;
+        draw_target_fb();
+        R->view_current = k;
+        R->sc = fmin((double)R->vp_w / v->wview, (double)R->vp_h / v->hview);
+        draw_ox = -v->xview;
+        draw_oy = -v->yview;
+        draw_room_body(rm);
+    }
+    R->vp_on = false;
+    draw_target_fb();
+    R->sc = ws > 1 ? 1 : ws;                   /* the GUI: the window's */
+    return true;
+}
+
 static void draw_frame(void)
 {
     Room *rm = R->cur;
     RoomView *v = &R->view[0];
     bool use_view = R->views_enabled && v->enabled;
     /* a surface target left set by the game ends with the frame */
+    R->vp_on = false;
     draw_target_fb();
     R->view_current = 0;
     draw_ox = use_view ? -v->xview : 0;
@@ -1454,20 +1532,7 @@ static void draw_frame(void)
         }
         R->sc = sc;
     }
-    draw_clear(rm && rm->draw_bgcolor ? rm->bgcolor : 0);
-    for (int k = 0; k < BGS; k++) {
-        RoomBg *b = &R->bg[k];
-        if (b->enabled && !b->foreground && b->bg >= 0)
-            draw_background(b->bg, b->x, b->y, b->htiled, b->vtiled, R->bg_alpha[k]);
-    }
-    TRACE("draw: instances");
-    draw_instances();
-    TRACE("draw: foregrounds, gui");
-    for (int k = 0; k < BGS; k++) {
-        RoomBg *b = &R->bg[k];
-        if (b->enabled && b->foreground && b->bg >= 0)
-            draw_background(b->bg, b->x, b->y, b->htiled, b->vtiled, R->bg_alpha[k]);
-    }
+    if (!draw_views(rm)) draw_room_body(rm);
     /* Draw GUI: screen coordinates; view_current is left at the last of
        the 8 views GMS 1.4 walks, and games test for it */
     draw_ox = draw_oy = 0;
@@ -1638,6 +1703,8 @@ static void keyboard_events(void)
 /* the keys' physical changes since the last step, into what the game sees */
 static void input_step(void)
 {
+    for (int k = 0; k < 256; k++)                /* keyboard_set_map */
+        if (R->keymap[k] && R->key[k]) R->key[R->keymap[k]] = 1;
     for (int k = 0; k < 256; k++) {
         R->kpressed[k] = R->kreleased[k] = 0;
         if (R->key[k] != R->key_prev[k]) {

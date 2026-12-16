@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ------------------------------------------------------------- variables */
 
@@ -2809,6 +2810,158 @@ FN(action_draw_text)
     return v_real(0);
 }
 
+/* the third test round's: action_color was a no-op, every text drawn
+   after it black (Rolling Bird's START and OPTION, its Game Over menu) */
+FN(action_color) { UNUSED; R->draw_color = col(A(0)); return v_real(0); }
+FN(action_draw_variable)
+{
+    UNUSED;
+    Value s = v_tostring(A(0));
+    draw_text(rel_x(self, N(1)), rel_y(self, N(2)), v_cstr(s));
+    v_dec(s);
+    return v_real(0);
+}
+FN(action_fullscreen) { UNUSED; return v_real(0); }
+FN(action_path) { UNUSED; return f_path_start(self, other, argc < 4 ? argc : 4, argv); }
+FN(action_linear_step)
+{
+    UNUSED;
+    return v_real(mp_step(self, rel_x(self, N(0)), rel_y(self, N(1)), N(2), -3, !v_truthy(A(3)), false));
+}
+FN(http_post_string) { UNUSED; return v_real(-1); }     /* no network */
+FN(ds_list_read) { UNUSED; return v_real(0); }          /* ds_list_write writes nothing */
+FN(audio_sound_get_gain)
+{
+    UNUSED;
+    int s = (int)N(0);
+    return v_real(s >= 0 && s < R->g->nsounds ? R->g->sounds[s].volume : 1);
+}
+FN(draw_roundrect)
+{
+    UNUSED;
+    Value a[5] = { A(0), A(1), A(2), A(3), A(4) };
+    return f_draw_rectangle(self, other, 5, a);
+}
+/* draw_arrow(x1, y1, x2, y2, size): a line and a head of two strokes */
+FN(draw_arrow)
+{
+    UNUSED;
+    double x1 = N(0), y1 = N(1), x2 = N(2), y2 = N(3), s = N(4);
+    double l = hypot(x2 - x1, y2 - y1);
+    draw_line(x1, y1, x2, y2, R->draw_color, R->draw_alpha);
+    if (l <= 0) return v_real(0);
+    double ux = (x2 - x1) / l, uy = (y2 - y1) / l;
+    draw_line(x2, y2, x2 - s * (ux + uy * 0.5), y2 - s * (uy - ux * 0.5), R->draw_color, R->draw_alpha);
+    draw_line(x2, y2, x2 - s * (ux - uy * 0.5), y2 - s * (uy + ux * 0.5), R->draw_color, R->draw_alpha);
+    return v_real(0);
+}
+FN(draw_sprite_stretched_ext)
+{
+    UNUSED;
+    int s = (int)N(0);
+    if (s < 0 || s >= R->g->nsprites) return v_real(0);
+    const Sprite *sp = &R->g->sprites[s];
+    double xs = sp->w ? N(4) / sp->w : 1, ys = sp->h ? N(5) / sp->h : 1;
+    draw_sprite(s, subimg(self, A(1)), N(2) + sp->ox * xs, N(3) + sp->oy * ys, xs, ys, 0,
+                col(A(6)), N(7));
+    return v_real(0);
+}
+FN(draw_text_ext_transformed_colour)
+{
+    UNUSED;
+    uint32_t c = R->draw_color;
+    double a = R->draw_alpha;
+    R->draw_color = col(A(8));
+    R->draw_alpha = N(12);
+    Value s = v_tostring(A(2));
+    draw_text_wrap(N(0), N(1), v_cstr(s), N(3), N(4), N(5), N(6));
+    v_dec(s);
+    R->draw_color = c; R->draw_alpha = a;
+    return v_real(0);
+}
+/* keyboard_set_map(key1, key2): key1 held is key2 held too */
+FN(keyboard_set_map)
+{
+    UNUSED;
+    int a = key_of(A(0)), b = key_of(A(1));
+    R->keymap[a] = (uint8_t)b;
+    return v_real(0);
+}
+FN(keyboard_unset_map) { UNUSED; memset(R->keymap, 0, sizeof R->keymap); return v_real(0); }
+
+/* dates: GameMaker's datetime is days since 30 December 1899 */
+FN(date_current_datetime) { UNUSED; return v_real((double)time(NULL) / 86400.0 + 25569.0); }
+FN(date_datetime_string)
+{
+    UNUSED;
+    /* by hand: the console's C library has no gmtime_r (days to a civil
+       date, Howard Hinnant's algorithm) */
+    long long secs = (long long)floor((N(0) - 25569.0) * 86400.0 + 0.5);
+    long long z = secs >= 0 ? secs / 86400 : (secs - 86399) / 86400;
+    int sod = (int)(secs - z * 86400);
+    z += 719468;
+    long long era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long long y = (long long)yoe + era * 400;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned d = doy - (153 * mp + 2) / 5 + 1;
+    unsigned m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    char b[80];
+    snprintf(b, sizeof b, "%02u/%02u/%04lld %02d:%02d:%02d", d, m, y, sod / 3600, sod / 60 % 60, sod % 60);
+    return v_str(b);
+}
+
+/* sha1_string_utf8: the SHA-1 of the string's bytes, in hex */
+static void sha1(const uint8_t *m, size_t n, uint8_t out[20])
+{
+    uint32_t h[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
+    size_t total = ((n + 8) / 64 + 1) * 64;
+    for (size_t off = 0; off < total; off += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; i++) {
+            uint32_t v = 0;
+            for (int j = 0; j < 4; j++) {
+                size_t p = off + 4 * i + j;
+                uint8_t c = p < n ? m[p] : p == n ? 0x80 : 0;
+                if (p >= total - 8) c = (uint8_t)(((uint64_t)n * 8) >> (8 * (total - 1 - p)));
+                v = v << 8 | c;
+            }
+            w[i] = v;
+        }
+        for (int i = 16; i < 80; i++) {
+            uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+            w[i] = x << 1 | x >> 31;
+        }
+        uint32_t a = h[0], bb = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20) { f = (bb & c) | (~bb & d); k = 0x5A827999; }
+            else if (i < 40) { f = bb ^ c ^ d; k = 0x6ED9EBA1; }
+            else if (i < 60) { f = (bb & c) | (bb & d) | (c & d); k = 0x8F1BBCDC; }
+            else { f = bb ^ c ^ d; k = 0xCA62C1D6; }
+            uint32_t t = (a << 5 | a >> 27) + f + e + k + w[i];
+            e = d; d = c; c = bb << 30 | bb >> 2; bb = a; a = t;
+        }
+        h[0] += a; h[1] += bb; h[2] += c; h[3] += d; h[4] += e;
+    }
+    for (int i = 0; i < 20; i++) out[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
+}
+FN(sha1_string_utf8)
+{
+    UNUSED;
+    Value s = v_tostring(A(0));
+    const char *t = v_cstr(s);
+    uint8_t d[20];
+    char hex[41];
+    sha1((const uint8_t *)t, strlen(t), d);
+    for (int i = 0; i < 20; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    v_dec(s);
+    return v_str(hex);
+}
+
 /* sound */
 FN(audio_pause_sound) { UNUSED; audio_pause_one((int)N(0), true); return v_real(0); }
 FN(audio_resume_sound) { UNUSED; audio_pause_one((int)N(0), false); return v_real(0); }
@@ -2887,7 +3040,11 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(draw_ellipse_color), E(draw_roundrect_ext), E(draw_line_width_colour), E(action_draw_text),
     E(audio_pause_sound), E(audio_resume_sound), E(audio_sound_length), E(game_save_buffer),
     E(game_load_buffer), E(draw_primitive_begin_texture), E(draw_vertex_texture),
-    E(draw_vertex_texture_color), E(steam_initialised), E(steam_get_achievement),
+    E(draw_vertex_texture_color), E(steam_initialised), E(action_color), E(action_draw_variable),
+    E(action_fullscreen), E(action_path), E(action_linear_step), E(http_post_string),
+    E(ds_list_read), E(audio_sound_get_gain), E(draw_roundrect), E(draw_arrow),
+    E(draw_sprite_stretched_ext), E(draw_text_ext_transformed_colour), E(keyboard_set_map),
+    E(keyboard_unset_map), E(date_current_datetime), E(date_datetime_string), E(sha1_string_utf8), E(steam_get_achievement),
     E(steam_set_achievement), E(steam_is_screenshot_requested), E(steam_send_screenshot),
     E(steam_upload_score), E(steam_download_scores),
     E(random), E(floor), E(ceil), E(round), E(abs), E(sign), E(frac), E(string),
@@ -3009,8 +3166,7 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     { "d3d_transform_add_rotation_z", f_nothing }, { "d3d_transform_add_scaling", f_nothing },
 
     /* path actions with no path, no input devices of these kinds, no TTF fonts */
-    { "action_path", f_nothing }, { "action_linear_step", f_nothing },
-    { "action_color", f_nothing }, { "mouse_check_button", f_nothing },
+    { "mouse_check_button", f_nothing },
     { "gamepad_button_value", f_nothing }, { "gamepad_get_description", f_empty_string },
     { "gamepad_set_button_threshold", f_nothing }, { "virtual_key_add", f_nothing },
     { "font_add", f_minus_one },
@@ -3021,7 +3177,7 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     { "file_find_close", f_nothing },
     /* extensions: none is present, every function of one answers 0 or "" */
     { "extension_stubfunc_real", f_nothing }, { "extension_stubfunc_string", f_empty_string },
-    { "keyboard_set_map", f_nothing }, { "window_set_cursor", f_nothing },
+    { "window_set_cursor", f_nothing },
     { "os_get_language", f_os_language },
     { "game_save", f_nothing }, { "game_load", f_nothing }, { "screen_save", f_nothing },
     { "http_get_file", f_minus_one }, { "joystick_exists", f_nothing },

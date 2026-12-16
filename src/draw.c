@@ -61,6 +61,10 @@ void draw_target_fb(void)
     R->tgt = R->fb;
     R->tgt16 = R->fb16;
     R->tgt_w = R->scr_w; R->tgt_h = R->scr_h; R->tgt_surface = -1;
+    if (R->vp_on && R->fb16) {
+        R->tgt16 = R->fb16 + R->vp_y * R->fb16_stride + R->vp_x;
+        R->tgt_w = R->vp_w; R->tgt_h = R->vp_h;
+    }
 }
 
 static inline uint16_t to565(int r, int g, int b)
