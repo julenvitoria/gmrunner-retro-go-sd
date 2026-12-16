@@ -34,6 +34,11 @@ whose check reaches a game_end only past more tests -- a menu's confirm on
 its Quit line, Smoothie Galaxy's Escape that pauses and quits when paused --
 keeps its button, except Escape, which gives TIME to P when the game reads
 P: a second tap of TIME must not close the game.
+
+Nor do a key that jumps to a room named test/debug (Neo-Gensokyo's W to
+"testing"), a key read only as "not held" (its Alt, kept from Alt+Enter),
+or a Key event with no code (Jester's Helper's R, G and Shift; Rev Bros'
+Space and N): the game reads none of them for play.
 """
 import argparse
 import os
@@ -147,6 +152,22 @@ def _guarded(lines, at, i):
     return []
 
 
+TEST_ROOM = re.compile(r"test|debug", re.I)
+WARP = re.compile(r"call\.i\s+\w*(room|goto)\w*\(argc=\d\)", re.I)
+
+
+def _warps_to_test(rooms, body):
+    """True when these lines go to a room named test/debug: a constant room
+    passed to a room_goto (or a game's own changeRoom) -- Neo-Gensokyo's W"""
+    for n, x in enumerate(body):
+        m = CONST.match(x)
+        if m and 0 <= int(m.group(1)) < len(rooms) and TEST_ROOM.search(rooms[int(m.group(1))]):
+            nxt = [y for y in body[n + 1:n + 3] if not y.startswith("conv")]
+            if nxt and WARP.match(nxt[0]):
+                return True
+    return False
+
+
 def _short(var):
     """global.keyJumpVal -> keyJumpVal"""
     return var.split(".")[-1]
@@ -160,6 +181,9 @@ def scan(w):
     mapped = OrderedDict()              # key -> names of what keyboard_set_map maps to it
     quits = set()                       # keys whose event or check ends the game
     quits_later = set()                 # keys that end it only in some state (a menu, a pause)
+    debug = set()                       # keys that jump to a test room
+    negated = {}                        # key -> checks of it read as "not held"
+    rooms = [r.name for r in w.rooms]
     restarts = {}                       # key -> checks / events of it that restart the game
     via = OrderedDict()                 # variable -> times passed to a check
     assigned = OrderedDict()            # variable -> constants assigned, in order seen
@@ -173,11 +197,13 @@ def scan(w):
         m = KEY_EVENT.match(c.name)
         if m:                           # an object's key event: its key, by the object's name
             k = int(m.group(3))
-            if k > 1:                   # not vk_nokey / vk_anykey
+            if k > 1 and any(lines):    # not vk_nokey / vk_anykey, nor an empty event
                 e = direct_named.setdefault(k, [0, []])
                 e[0] += 1
                 if m.group(1) not in e[1]:
                     e[1].append(m.group(1))
+                if _warps_to_test(rooms, lines):
+                    debug.add(k)
                 if any(QUITS.search(l) for l in lines):
                     quits.add(k)
                 elif any(RESTARTS.search(l) for l in lines):
@@ -203,6 +229,11 @@ def scan(w):
                     # counted, as Pac-Man's credits restart on Enter, which
                     # it also starts with
                     body = _guarded(lines, at, i)
+                    if _warps_to_test(rooms, body):
+                        debug.add(k)
+                    # "and not Alt": a modifier the game only tells apart
+                    if [x for x in lines[i + 1:i + 3] if not x.startswith("conv")][:1] == ["not.b.d"]:
+                        negated[k] = negated.get(k, 0) + 1
                     q = next((n for n, x in enumerate(body) if QUITS.search(x)), None)
                     if q is not None:
                         if any(BRANCH.match(x) for x in body[:q]):
@@ -257,6 +288,10 @@ def scan(w):
             keys[k]["ends"] = True
         elif k in quits_later:
             keys[k]["quits_later"] = True
+        if k in debug:
+            keys[k]["debug"] = True
+        if negated.get(k, 0) >= keys[k]["uses"]:
+            keys[k]["only_not"] = True
     # most of the alphabet (or of the digits) read by no named variable, each
     # once or twice: a name or a code being typed, not controls
     for lo, hi, need in ((65, 90, 18), (48, 57, 8), (96, 105, 8)):
@@ -303,7 +338,13 @@ def suggest(keys, title=""):
     # second set of moves (Jester's Helper gave W and S to A and B)
     ends = [k for k, e in keys.items() if e.get("ends") and k not in pad]
     alt_moves = [k for k in WASD if k in keys and pad is ARROWS and len(wasd) >= 3]
-    keys = OrderedDict((k, e) for k, e in keys.items() if k not in ends and k not in alt_moves)
+    # and a key that goes to a test room, or read only as "not held" (Neo-
+    # Gensokyo's W to "testing", its Alt that keeps Alt+Enter from pausing)
+    debug = [k for k, e in keys.items() if e.get("debug") and k not in pad and k not in ends]
+    only_not = [k for k, e in keys.items() if e.get("only_not") and k not in pad
+                and k not in ends and k not in debug]
+    keys = OrderedDict((k, e) for k, e in keys.items()
+                       if k not in ends and k not in alt_moves and k not in debug and k not in only_not)
     menu = []
     start = [k for k, e in keys.items() if k not in pad and k not in (13, 27)
              and any(re.search(START, n.lower()) for n in e["names"] + e.get("objects", []))]
@@ -360,6 +401,12 @@ def suggest(keys, title=""):
         out.append("")
         out.append("# not given a button: they end or restart the game")
         out.append("#   " + " ".join(key_name(k) for k in ends))
+    if debug:
+        out.append("")
+        out.append("# not given a button, debugging (a test room): " + " ".join(key_name(k) for k in debug))
+    if only_not:
+        out.append("")
+        out.append("# not given a button, read only as not held: " + " ".join(key_name(k) for k in only_not))
     if alt_moves:
         out.append("")
         out.append("# not given a button, moves too: " + " ".join(key_name(k) for k in alt_moves))
