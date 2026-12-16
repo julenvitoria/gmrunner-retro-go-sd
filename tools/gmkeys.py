@@ -34,6 +34,7 @@ from collections import OrderedDict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 SETMAP = re.compile(r"call\.i\s+keyboard_set_map\(argc=2\)")
+ENDS = re.compile(r"call\.i\s+(game_end|game_restart|action_end_game|action_restart_game)\(")
 KEY_EVENT = re.compile(r"^gml_Object_(.+)_(Keyboard|KeyPress|KeyRelease)_(\d+)$")
 CHECK = re.compile(r"call\.i\s+(keyboard_check(?:_pressed|_released|_direct)?)\(argc=1\)")
 POP = re.compile(r"pop\.v(?:\.\w+)?\s+(\S+)$")
@@ -116,9 +117,14 @@ def scan(w):
     direct = OrderedDict()
     direct_named = OrderedDict()        # key -> [events, object names]
     mapped = OrderedDict()              # key -> names of what keyboard_set_map maps to it
+    ends = set()                        # keys whose event or check ends or restarts the game
     via = OrderedDict()                 # variable -> times passed to a check
     assigned = OrderedDict()            # variable -> constants assigned, in order seen
     for c in w.codes:
+        lines = []
+        for l in fmt(w, c).splitlines():
+            parts = l.split(None, 1)
+            lines.append(parts[1].strip() if len(parts) > 1 else "")
         m = KEY_EVENT.match(c.name)
         if m:                           # an object's key event: its key, by the object's name
             k = int(m.group(3))
@@ -127,10 +133,8 @@ def scan(w):
                 e[0] += 1
                 if m.group(1) not in e[1]:
                     e[1].append(m.group(1))
-        lines = []
-        for l in fmt(w, c).splitlines():
-            parts = l.split(None, 1)
-            lines.append(parts[1].strip() if len(parts) > 1 else "")
+                if any(ENDS.search(l) for l in lines):
+                    ends.add(k)
         for i, l in enumerate(lines):
             if SETMAP.match(l):
                 # keyboard_set_map(variable, KEY): the game reads KEY for what
@@ -145,6 +149,10 @@ def scan(w):
                 k = _const_before(lines, i)
                 if k is not None:
                     direct[k] = direct.get(k, 0) + 1
+                    # the check right before a game_end / game_restart: the
+                    # key ends or restarts the game (Kikai's Escape)
+                    if any(ENDS.search(n) for n in lines[i + 1:i + 6]):
+                        ends.add(k)
                 else:
                     for p in reversed(lines[max(0, i - 3):i]):
                         if p.startswith("conv"):
@@ -185,6 +193,9 @@ def scan(w):
         e["names"].append(v)
     keys = OrderedDict((k, e) for k, e in keys.items()
                        if k not in (0, 1) and not 112 <= k <= 123 and 0 < k < 256)
+    for k in ends:
+        if k in keys:
+            keys[k]["ends"] = True
     # most of the alphabet (or of the digits) read by no named variable, each
     # once or twice: a name or a code being typed, not controls
     for lo, hi, need in ((65, 90, 18), (48, 57, 8), (96, 105, 8)):
@@ -225,6 +236,13 @@ def suggest(keys, title=""):
     for k, d in sorted(pad.items(), key=lambda kv: ["UP", "DOWN", "LEFT", "RIGHT"].index(kv[1])):
         out.append(f"{d} = {key_name(k)}")
         given.append((d, k, "move"))
+    # not given a button: a key whose event or check ends or restarts the
+    # game (Squeek's R restarted it all, Kikai's Escape closed it); and
+    # W/A/S/D when the pad is the arrows and the game reads them too, as a
+    # second set of moves (Jester's Helper gave W and S to A and B)
+    ends = [k for k, e in keys.items() if e.get("ends") and k not in pad]
+    alt_moves = [k for k in WASD if k in keys and pad is ARROWS and len(wasd) >= 3]
+    keys = OrderedDict((k, e) for k, e in keys.items() if k not in ends and k not in alt_moves)
     menu = []
     start = [k for k, e in keys.items() if k not in pad and k not in (13, 27)
              and any(re.search(START, n.lower()) for n in e["names"] + e.get("objects", []))]
@@ -237,8 +255,11 @@ def suggest(keys, title=""):
         menu.append(("TIME", [27], "back / pause"))
     taken = set(start[:1]) | {13, 27} | set(pad)
     actions = [(k, e) for k, e in keys.items() if k not in taken and not e.get("typing")]
+    # read as often: the usual action keys first (Jester's Helper reads Z,
+    # Space and others three times each, and Z is its "take")
+    pref = [ord("Z"), ord("X"), ord("C"), ord("V"), 32]
     actions.sort(key=lambda ke: (_player(ke[1]["names"]) == 2, _role(ke[1]["names"])[0],
-                                 -ke[1]["uses"]))
+                                 -ke[1]["uses"], pref.index(ke[0]) if ke[0] in pref else 99))
     slots = list(SLOTS)
     run = None
     lines, extra = [], []
@@ -268,6 +289,13 @@ def suggest(keys, title=""):
             dk = key_name([k for k, n in pad.items() if n == d][0])
             out.append(f"GAME+{d} = {key_name(run)}, {dk}  # run")
             given.append((f"GAME+{d}", run, "run"))
+    if ends:
+        out.append("")
+        out.append("# not given a button: they end or restart the game")
+        out.append("#   " + " ".join(key_name(k) for k in ends))
+    if alt_moves:
+        out.append("")
+        out.append("# not given a button, moves too: " + " ".join(key_name(k) for k in alt_moves))
     if extra:
         out.append("")
         out.append("# not given a button (no slot left):")

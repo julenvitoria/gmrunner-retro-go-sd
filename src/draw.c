@@ -1523,10 +1523,7 @@ void draw_triangle(double x1, double y1, double x2, double y2, double x3, double
        (~290 triangles a step reaching 2000 units past the room) filled
        1,400 rows a triangle, each screen row about three times at its 0.34
        scale -- 83% of its frame. A screen row gets the union of the spans
-       of the room rows that drew into it before, the same pixels: the
-       spans' ends are those of the first and the last of those rows, or of
-       a row next to a corner (the left edge of a triangle is convex, its
-       right edge concave). */
+       of the room rows that drew into it before: the same pixels. */
     double sc = draw_cur_scale();
     double px[3] = { x1, x2, x3 }, py[3] = { y1, y2, y3 };
     double ymin = fmin(y1, fmin(y2, y3)), ymax = fmax(y1, fmax(y2, y3));
@@ -1547,15 +1544,9 @@ void draw_triangle(double x1, double y1, double x2, double y2, double x3, double
         if (ra < r0) ra = r0;
         if (rb > r1) rb = r1;
         if (ra > rb) continue;
-        int cand[8], nc = 0;
-        cand[nc++] = ra; cand[nc++] = rb;
-        for (int k = 0; k < 3; k++) {
-            int v = (int)floor(py[k]);
-            if (v > ra && v < rb) { cand[nc++] = v - 1; cand[nc++] = v; }
-        }
         int xa = 1 << 30, xb = -(1 << 30);
-        for (int c = 0; c < nc; c++) {
-            double y = cand[c] + 0.5;
+        for (int r = ra; r <= rb; r++) {         /* 1 row at scale 1, ~3 at Pac-Man's */
+            double y = r + 0.5;
             if (y < ymin || y >= ymax) continue;
             double lo = 1e30, hi = -1e30;
             for (int k = 0; k < 3; k++) {
