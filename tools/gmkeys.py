@@ -24,6 +24,16 @@ then by how often they are read, to A, B, then the chords TIME+A, TIME+B,
 GAME+A, GAME+B, TIME+UP, TIME+DOWN, GAME+UP, GAME+DOWN; a "run" key is
 GAME+LEFT/RIGHT (run while moving) instead. Keys beyond the slots are listed
 as comments: edit the file to taste, it is plain text.
+
+A key that ends the game gets no button: its Key event calls game_end, or a
+check of it guards one straight away -- the body its bf (through a && / ||)
+branches over, with no further test before the game_end (Kikai's Escape,
+Pac-Man's "Escape or Q", Alt+F4). So does a key read only to restart it (a
+debug R; Gaurodan's Ctrl+Shift+R, which deletes config.ini first). A key
+whose check reaches a game_end only past more tests -- a menu's confirm on
+its Quit line, Smoothie Galaxy's Escape that pauses and quits when paused --
+keeps its button, except Escape, which gives TIME to P when the game reads
+P: a second tap of TIME must not close the game.
 """
 import argparse
 import os
@@ -34,7 +44,9 @@ from collections import OrderedDict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 SETMAP = re.compile(r"call\.i\s+keyboard_set_map\(argc=2\)")
-ENDS = re.compile(r"call\.i\s+(game_end|game_restart|action_end_game|action_restart_game)\(")
+QUITS = re.compile(r"call\.i\s+(game_end|action_end_game)\(")
+RESTARTS = re.compile(r"call\.i\s+(game_restart|action_restart_game)\(")
+BRANCH = re.compile(r"(bf|bt|b)\.d\s+->\s+(\d+)$")
 KEY_EVENT = re.compile(r"^gml_Object_(.+)_(Keyboard|KeyPress|KeyRelease)_(\d+)$")
 CHECK = re.compile(r"call\.i\s+(keyboard_check(?:_pressed|_released|_direct)?)\(argc=1\)")
 POP = re.compile(r"pop\.v(?:\.\w+)?\s+(\S+)$")
@@ -106,6 +118,35 @@ def _ini_default(lines, i):
     return _const_before(lines, j)
 
 
+def _guarded(lines, at, i):
+    """The lines a check at lines[i] guards: the body its condition branches
+    over, through a short-circuit && / || to the final bf (Pac-Man's
+    "Escape or Q" game_end, Smoothie Galaxy's Escape-while-paused game_end)."""
+    for j in range(i + 1, min(i + 4, len(lines))):
+        m = BRANCH.match(lines[j])
+        if m:
+            break
+        if not lines[j].startswith("conv"):
+            return []
+    else:
+        return []
+    t = at.get(int(m.group(2)), len(lines))     # past the last line: the end
+    if t >= len(lines):
+        return lines[j + 1:] if m.group(1) == "bf" else []
+    # the && / || join: push.e 0|1, then the bf that guards the body
+    if CONST.match(lines[t]) and t + 1 < len(lines):
+        m2 = BRANCH.match(lines[t + 1])
+        if m2 and m2.group(1) == "bf":
+            e = at.get(int(m2.group(2)), len(lines))
+            return lines[t + 2:e]
+    if m.group(1) == "bf":
+        return lines[j + 1:t]
+    m2 = BRANCH.match(lines[t])     # the || operand's b to the guarding bf
+    if m2 and m2.group(1) == "bf":
+        return lines[t + 1:at.get(int(m2.group(2)), len(lines))]
+    return []
+
+
 def _short(var):
     """global.keyJumpVal -> keyJumpVal"""
     return var.split(".")[-1]
@@ -117,13 +158,17 @@ def scan(w):
     direct = OrderedDict()
     direct_named = OrderedDict()        # key -> [events, object names]
     mapped = OrderedDict()              # key -> names of what keyboard_set_map maps to it
-    ends = set()                        # keys whose event or check ends or restarts the game
+    quits = set()                       # keys whose event or check ends the game
+    quits_later = set()                 # keys that end it only in some state (a menu, a pause)
+    restarts = {}                       # key -> checks / events of it that restart the game
     via = OrderedDict()                 # variable -> times passed to a check
     assigned = OrderedDict()            # variable -> constants assigned, in order seen
     for c in w.codes:
-        lines = []
+        lines, at = [], {}
         for l in fmt(w, c).splitlines():
             parts = l.split(None, 1)
+            if parts and parts[0].isdigit():
+                at[int(parts[0])] = len(lines)
             lines.append(parts[1].strip() if len(parts) > 1 else "")
         m = KEY_EVENT.match(c.name)
         if m:                           # an object's key event: its key, by the object's name
@@ -133,8 +178,10 @@ def scan(w):
                 e[0] += 1
                 if m.group(1) not in e[1]:
                     e[1].append(m.group(1))
-                if any(ENDS.search(l) for l in lines):
-                    ends.add(k)
+                if any(QUITS.search(l) for l in lines):
+                    quits.add(k)
+                elif any(RESTARTS.search(l) for l in lines):
+                    restarts[k] = restarts.get(k, 0) + 1
         for i, l in enumerate(lines):
             if SETMAP.match(l):
                 # keyboard_set_map(variable, KEY): the game reads KEY for what
@@ -149,10 +196,21 @@ def scan(w):
                 k = _const_before(lines, i)
                 if k is not None:
                     direct[k] = direct.get(k, 0) + 1
-                    # the check right before a game_end / game_restart: the
-                    # key ends or restarts the game (Kikai's Escape)
-                    if any(ENDS.search(n) for n in lines[i + 1:i + 6]):
-                        ends.add(k)
+                    # a check guarding a game_end: the key ends the game
+                    # (Kikai's Escape) -- straight away, or only past more
+                    # tests (Smoothie Galaxy's Escape while paused; a menu's
+                    # confirm on its Quit line); guarding a game_restart:
+                    # counted, as Pac-Man's credits restart on Enter, which
+                    # it also starts with
+                    body = _guarded(lines, at, i)
+                    q = next((n for n, x in enumerate(body) if QUITS.search(x)), None)
+                    if q is not None:
+                        if any(BRANCH.match(x) for x in body[:q]):
+                            quits_later.add(k)
+                        else:
+                            quits.add(k)
+                    elif any(RESTARTS.search(n) for n in body):
+                        restarts[k] = restarts.get(k, 0) + 1
                 else:
                     for p in reversed(lines[max(0, i - 3):i]):
                         if p.startswith("conv"):
@@ -193,9 +251,12 @@ def scan(w):
         e["names"].append(v)
     keys = OrderedDict((k, e) for k, e in keys.items()
                        if k not in (0, 1) and not 112 <= k <= 123 and 0 < k < 256)
-    for k in ends:
-        if k in keys:
+    # ends the game, or does nothing but restart it (a debug key)
+    for k in keys:
+        if k in quits or restarts.get(k, 0) >= keys[k]["uses"]:
             keys[k]["ends"] = True
+        elif k in quits_later:
+            keys[k]["quits_later"] = True
     # most of the alphabet (or of the digits) read by no named variable, each
     # once or twice: a name or a code being typed, not controls
     for lo, hi, need in ((65, 90, 18), (48, 57, 8), (96, 105, 8)):
@@ -251,9 +312,15 @@ def suggest(keys, title=""):
         menu.append(("GAME", game, "start" + (" / confirm" if 13 in keys else "")))
     elif 13 in keys:
         menu.append(("GAME", [13], "confirm"))
-    if 27 in keys:
+    # TIME: Escape -- unless it also ends the game in some state (Smoothie
+    # Galaxy quits on a second Escape) and P, the usual pause, is there
+    p_ok = 80 in keys and 80 not in pad and not start[:1] == [80]
+    if 27 in keys and keys[27].get("quits_later") and p_ok:
+        menu.append(("TIME", [80], "pause"))
+        ends.append(27)
+    elif 27 in keys:
         menu.append(("TIME", [27], "back / pause"))
-    taken = set(start[:1]) | {13, 27} | set(pad)
+    taken = set(start[:1]) | {13, 27} | set(pad) | {k for b, ks, w in menu for k in ks}
     actions = [(k, e) for k, e in keys.items() if k not in taken and not e.get("typing")]
     # read as often: the usual action keys first (Jester's Helper reads Z,
     # Space and others three times each, and Z is its "take")
