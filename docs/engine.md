@@ -230,12 +230,17 @@ What they needed:
   room). A surface with no room for its pixels is now lost, as GameMaker
   loses surfaces: a game that makes it again when `surface_exists` says it
   is gone makes it later at the size it needs;
-- text in a game the console draws scaled down is drawn by coverage: each
-  pixel shows the first coloured pixel of the block of the glyph it
-  covers, not the one at its centre. Sampled, a stroke thinner than the
-  step vanished (Frantic Dimension's 2-pixel font at a third of its size
-  could not be read); now it is bold but whole, in Frantic Dimension, Livid
-  Meadow, Pac-Man ROM, Pull Chain, Neo-Gensokyo and Biomass's title;
+- text in a game the console draws scaled down is drawn by area: each
+  pixel gets the glyph pixels it covers, weighted by how much of each,
+  their alpha times that area its alpha -- a box downscale. Sampled at its
+  centre, a stroke thinner than the step vanished (Frantic Dimension's
+  2-pixel font at a third of its size could not be read); lit by any glyph
+  pixel it touched, every stroke grew bold until letters ran together
+  (Choky Suppression's "BCATTER BHOT", Pentasma's menu a green block). By
+  area, thin strokes stay as fainter pixels: Choky Suppression, Dark
+  Spasm, Frantic Dimension, Livid Meadow, Pac-Man ROM, Pentasma, Pull
+  Chain and Rolling Bird read better. Labels a few pixels tall after the
+  scale (Choky Suppression's HUD at a third) stay unreadable;
 - persistent rooms: one left is kept as it is -- its instances, alive but
   out of the list and of every count, its tiles, backgrounds and views --
   and starts again as it was, with no instance placed or created again and

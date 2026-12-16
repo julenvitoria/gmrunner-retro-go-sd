@@ -958,62 +958,78 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
    a game the console draws scaled down: one drawn at its size keeps
    GameMaker's sampling. */
 static bool glyph_cover;
-static bool draw_img8_cover(Src *s, int sx, int sy, int sw, int sh, double px, double py,
-                            double X0, double Y0, double xs, double ys, int dx0, int dx1,
-                            int dy0, int dy1, uint32_t blend, double alpha)
+/* A glyph drawn smaller: each target pixel gets the glyph pixels it covers,
+   weighted by the area of each it covers -- their colour, and their alpha
+   times that area as its alpha -- as a good downscale does. Sampling the
+   nearest pixel lost the 1-pixel strokes of a font drawn a third of its
+   size (Dark Spasm's, Frantic Dimension's); lighting a pixel any glyph
+   pixel touched kept them but fattened every stroke, until letters ran
+   together (Choky Suppression's menus at 2/3: "BCATTER BHOT"). */
+static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, double py,
+                           double X0, double Y0, double xs, double ys, int dx0, int dx1,
+                           int dy0, int dy1, uint32_t blend, double alpha)
 {
     const Tpag *t = s->t;
+    static float u0s[1024], u1s[1024], ar[1024], ag[1024], ab[1024], aa[1024];
     static int16_t clo[1024], chi[1024];
-    static uint8_t comb[1024];
     int n = dx1 - dx0;
-    if (n > (int)(sizeof clo / sizeof clo[0]) || xs <= 0 || ys <= 0) return false;
+    if (n > 1024 || xs <= 0 || ys <= 0) return false;
     int iw = s->m.w < t->tw ? s->m.w : t->tw, ih = s->m.h < t->th ? s->m.h : t->th;
+    int ox = sx - t->tx, oy = sy - t->ty;        /* source -> image coordinates */
     bool any = false;
-    for (int k = 0; k < n; k++) {                /* the image columns each X covers */
+    for (int k = 0; k < n; k++) {
         double u0 = (dx0 + k - X0) / xs + px, u1 = (dx0 + k + 1 - X0) / xs + px;
+        u0s[k] = (float)u0; u1s[k] = (float)u1;
         int a = (int)floor(u0), b = (int)ceil(u1) - 1;
         if (a < 0) a = 0;
         if (b > sw - 1) b = sw - 1;
-        a += sx - t->tx; b += sx - t->tx;
-        if (a < 0) a = 0;
-        if (b > iw - 1) b = iw - 1;
+        if (a + ox < 0) a = -ox;
+        if (b + ox > iw - 1) b = iw - 1 - ox;
         clo[k] = (int16_t)a; chi[k] = (int16_t)b;
         any |= a <= b;
     }
     if (!any) return true;
-    const int mode = put_mode(&s->m, blend, alpha);
+    float area = (float)(1.0 / (xs * ys));       /* source pixels per target pixel */
     for (int Y = dy0; Y < dy1; Y++) {
         double v0 = (Y - Y0) / ys + py, v1 = (Y + 1 - Y0) / ys + py;
         int r0 = (int)floor(v0), r1 = (int)ceil(v1) - 1;
         if (r0 < 0) r0 = 0;
         if (r1 > sh - 1) r1 = sh - 1;
-        r0 += sy - t->ty; r1 += sy - t->ty;
-        if (r0 < 0) r0 = 0;
-        if (r1 > ih - 1) r1 = ih - 1;
+        if (r0 + oy < 0) r0 = -oy;
+        if (r1 + oy > ih - 1) r1 = ih - 1 - oy;
         if (r0 > r1) continue;
-        memset(comb, 0, (size_t)n);
-        for (int ty = r0; ty <= r1; ty++) {
+        memset(aa, 0, (size_t)n * sizeof aa[0]);
+        memset(ar, 0, (size_t)n * sizeof ar[0]);
+        memset(ag, 0, (size_t)n * sizeof ag[0]);
+        memset(ab, 0, (size_t)n * sizeof ab[0]);
+        for (int r = r0; r <= r1; r++) {
+            float wy = (float)(fmin(r + 1, v1) - fmax(r, v0));
+            if (wy <= 0) continue;
+            int ty = r + oy;
             if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
-            for (int k = 0; k < n; k++) {
-                if (comb[k]) continue;
-                for (int c = clo[k]; c <= chi[k]; c++)
-                    if (s->idx[c]) { comb[k] = s->idx[c]; break; }
-            }
+            for (int k = 0; k < n; k++)
+                for (int c = clo[k]; c <= chi[k]; c++) {
+                    int idx = s->idx[c + ox];
+                    if (!idx) continue;
+                    uint32_t col;
+                    memcpy(&col, s->m.pal + 4 * idx, 4);
+                    float w = wy * (fminf((float)(c + 1), u1s[k]) - fmaxf((float)c, u0s[k]));
+                    if (w <= 0) continue;
+                    w *= (float)(col >> 24);
+                    aa[k] += w;
+                    ar[k] += w * (float)(col & 0xFF);
+                    ag[k] += w * (float)((col >> 8) & 0xFF);
+                    ab[k] += w * (float)((col >> 16) & 0xFF);
+                }
         }
-        if (mode == PUT_565) {
-            uint16_t *row = &R->tgt16[Y * R->fb16_stride + dx0];
-            for (int k = 0; k < n; k++) {
-                int idx = comb[k];
-                if (!idx) continue;
-                if (dopaque) row[k] = dpal16[idx];
-                else put565(&row[k], idx);
-            }
-            if (draw_count_pixels)
-                for (int k = 0; k < n; k++) R->st_pixels += (dpal[comb[k]] >> 24) != 0;
-            continue;
+        for (int k = 0; k < n; k++) {
+            if (aa[k] <= 0) continue;
+            float cov = aa[k] * area;             /* 0..255 */
+            if (cov > 255) cov = 255;
+            uint32_t src = (uint32_t)(ar[k] / aa[k] + 0.5f) | (uint32_t)(ag[k] / aa[k] + 0.5f) << 8 |
+                           (uint32_t)(ab[k] / aa[k] + 0.5f) << 16 | (uint32_t)(cov + 0.5f) << 24;
+            plot(dx0 + k, Y, src, blend, alpha);
         }
-        if (mode == PUT_32) put_run(PUT_32, s->m.pal, dx0, Y, 1, comb, 0, n, blend, alpha, false);
-        else put_run(PUT_PLOT, s->m.pal, dx0, Y, 1, comb, 0, n, blend, alpha, false);
     }
     return true;
 }
@@ -1130,8 +1146,8 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
         return;
     }
     if (s.img8 && a == 0 && glyph_cover && sc < 1 && (xs < 1 || ys < 1) &&
-        draw_img8_cover(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
-                        blend, alpha))
+        draw_img8_area(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
+                       blend, alpha))
         return;
     if (s.img8 && a == 0 &&
         draw_img8_scaled(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
