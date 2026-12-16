@@ -239,7 +239,7 @@ What they needed:
   (Choky Suppression's "BCATTER BHOT", Pentasma's menu a green block). By
   area, thin strokes stay as fainter pixels: Choky Suppression, Dark
   Spasm, Frantic Dimension, Livid Meadow, Pac-Man ROM, Pentasma, Pull
-  Chain and Rolling Bird read better. Labels a few pixels tall after the
+  Chain, Rolling Bird and Biomass's title read better. Labels a few pixels tall after the
   scale (Choky Suppression's HUD at a third) stay unreadable;
 - persistent rooms: one left is kept as it is -- its instances, alive but
   out of the list and of every count, its tiles, backgrounds and views --
