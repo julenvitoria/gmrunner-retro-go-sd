@@ -301,6 +301,10 @@ What they needed:
   shadow was 83% of a frame);
 - `string_width_ext`/`_height_ext`, `string_byte_length`, `is_undefined`,
   `script_exists`; `sprite_get_texture` -1 and textures 1x1;
+- a surface of a size that did not fit once is, asked for again, made
+  without pixels: it exists, is not a target and is not drawn. Lost again
+  every time, Pac-Man ROM made its 800x704 noise (563,200 draw_point
+  calls) every frame on the console, at under a frame a second;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

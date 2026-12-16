@@ -487,7 +487,9 @@ typedef struct Runtime {
     /* A surface gets its pixels only when something is drawn into it
        (dyn_pixels): Super Crate Box makes a 240x160 one every room and
        never draws into it. */
-    struct DynPage { int w, h; uint32_t *px; bool used, surface; } *dyn;
+    /* nopix: a surface of a size that did not fit once already -- it is
+       there, drawing into it does nothing and it is not drawn */
+    struct DynPage { int w, h; uint32_t *px; bool used, surface, nopix; } *dyn;
     /* ini */
     char ini_path[256];
     /* framebuffer of the first view's size, RGBA */

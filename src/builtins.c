@@ -1101,6 +1101,9 @@ FN(surface_set_target)
 {
     UNUSED;
     int s = (int)N(0);
+    /* a surface without pixels (nopix) is not a target: what is drawn goes
+       where it would have, as when the surface was lost -- Tempus Locus
+       draws its scene for a surface it cannot have, and it shows */
     if (!surf_ok(s) || !dyn_pixels(s)) return v_real(0);
     if (R->tgt_surface < 0) { R->tgt_ox = draw_ox; R->tgt_oy = draw_oy; }
     R->tgt = R->dyn[s].px; R->tgt16 = NULL; R->tgt_w = R->dyn[s].w; R->tgt_h = R->dyn[s].h;

@@ -121,6 +121,13 @@ void draw_init(void)
 #endif
 }
 
+/* surface sizes that did not fit: asked for again, the surface is made
+   without pixels (nopix) rather than lost again -- it exists, it is not a
+   target and it is not drawn. Pac-Man ROM makes its
+   800x704 noise whenever the surface is gone -- 563,200 draw_point calls,
+   every frame on the console, at under a frame a second */
+static int failed[8][2], nfailed;
+
 int dyn_new(int w, int h, bool surface)
 {
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return -1;
@@ -136,6 +143,10 @@ int dyn_new(int w, int h, bool surface)
     R->dyn[k].surface = surface;
     R->dyn[k].px = NULL;
     R->dyn[k].used = true;
+    R->dyn[k].nopix = false;
+    if (surface)
+        for (int f = 0; f < nfailed; f++)
+            if (failed[f][0] == w && failed[f][1] == h) R->dyn[k].nopix = true;
     if (!surface && !dyn_pixels(k)) { R->dyn[k].used = false; return -1; }
     return k;
 }
@@ -143,6 +154,7 @@ int dyn_new(int w, int h, bool surface)
 uint32_t *dyn_pixels(int k)
 {
     if (k < 0 || k >= R->ndyn || !R->dyn[k].used) return NULL;
+    if (R->dyn[k].nopix) return NULL;
     if (!R->dyn[k].px) {                          /* a surface without pixels is not drawn */
         gmr_heap_soft++;
         R->dyn[k].px = calloc((size_t)R->dyn[k].w * R->dyn[k].h, 4);
@@ -152,7 +164,16 @@ uint32_t *dyn_pixels(int k)
            again when it is gone (Biomass's lighting, asked for at
            1024x768 in its title room, which has no view) then makes it
            the size it needs later (the 160x144 view of its levels) */
-        if (!R->dyn[k].px && R->dyn[k].surface) R->dyn[k].used = false;
+        if (!R->dyn[k].px && R->dyn[k].surface) {
+            R->dyn[k].used = false;
+            int f = 0;
+            while (f < nfailed && !(failed[f][0] == R->dyn[k].w && failed[f][1] == R->dyn[k].h)) f++;
+            if (f == nfailed && nfailed < 8) {
+                failed[nfailed][0] = R->dyn[k].w;
+                failed[nfailed][1] = R->dyn[k].h;
+                nfailed++;
+            }
+        }
     }
     return R->dyn[k].px;
 }
