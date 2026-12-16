@@ -85,9 +85,25 @@ static void *retry(size_t n)
        memory with all that is free could still not hold (Tempus Locus asks
        for a 225 KB surface every frame, with ~90 KB free: it lost the
        frame at its start, and the surface did not fit after either) */
-    if (n >= heap_size || heap_size - heap_used + gmr_heap_low_size() < n + 4096 ||
-        !gmr_heap_low()) return NULL;
-    return tlsf_malloc(heap, n ? n : 1);
+    /* nor for an allocation its caller copes without (a surface, an Ogg
+       decoder, sprite_add): given back, the frame cannot be had again --
+       TLSF rounds a large request up past the very block just freed */
+    if (gmr_heap_soft) return NULL;
+    static bool retrying;                    /* gmr_heap_unlow's own malloc */
+    /* one that did not fit even so is not tried that way again (Tempus
+       Locus asks every frame) until 16 KB more is free than then */
+    static size_t fail_n, fail_used;
+    if (retrying || n >= heap_size || heap_size - heap_used + gmr_heap_low_size() < n + 4096 ||
+        (fail_n && n >= fail_n && heap_used + 16384 > fail_used) || !gmr_heap_low()) return NULL;
+    void *p = tlsf_malloc(heap, n ? n : 1);
+    if (!p) {
+        retrying = true;
+        gmr_heap_unlow();
+        retrying = false;
+        fail_n = n;
+        fail_used = heap_used;
+    }
+    return p;
 }
 
 void *malloc(size_t n)
@@ -126,8 +142,8 @@ void *realloc(void *p, size_t n)
     if (!n) { free(p); return NULL; }
     size_t old = tlsf_block_size(p);
     void *q = tlsf_realloc(heap, p, n);
-    if (!q && n < heap_size && heap_size - heap_used + gmr_heap_low_size() >= n + 4096 &&
-        gmr_heap_low()) q = tlsf_realloc(heap, p, n);
+    if (!q && !gmr_heap_soft && n < heap_size && heap_size - heap_used + gmr_heap_low_size() >= n + 4096 &&
+        gmr_heap_low() && !(q = tlsf_realloc(heap, p, n))) gmr_heap_unlow();
     if (!q) return refused(n);
     heap_used -= old;                        /* moved or resized: count the new block */
     count(q, 1);

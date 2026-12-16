@@ -345,6 +345,17 @@ static Value get_var(Frame *f, int var, int it, bool arr, int index)
 static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
 {
     Value *slot;
+    int vb = var_builtin[var];
+    if (it != -7 && vb <= VB_ARGC && vb != VB_ARGC) {
+        /* argumentk written: the frame's own argument, as get_var reads it
+           (Biomass's approach() does argument0 += argument2 and returns it;
+           kept in the instance, the script returned the value it was given
+           and nothing in the game moved). The caller frees argv after. */
+        int k = vb == VB_ARGV ? (arr ? index : 0) : VB_ARG0 - vb;
+        if (k >= 0 && k < f->argc) { v_dec(f->argv[k]); f->argv[k] = val; }
+        else v_dec(val);
+        return;
+    }
     if (it == -7) {
         slot = local_slot(f, var, true);
     } else if (it == -5 && var_builtin[var] < 0) {

@@ -751,6 +751,7 @@ void  audio_stop(int which);                 /* handle or sound; -1 all */
 bool  audio_playing(int which);
 void  audio_set_volume(int sound, double vol);
 void  audio_pause_all(bool pause);
+void  audio_pause_one(int which, bool pause);   /* handle or sound */
 void  audio_mix(int16_t *out, int frames, int out_rate);  /* stereo */
 
 #endif

@@ -614,6 +614,16 @@ FN(instance_deactivate_all)
     return v_real(0);
 }
 
+/* inside a region: the instance's box touches it, as GameMaker tests --
+   its origin alone left out a large object reaching into the region from
+   outside it (Kikai deactivates what is off its camera every step, and
+   lost the backdrop over its level) */
+static bool in_region(Inst *i, double l, double t, double r, double b)
+{
+    double bl, bt, br, bb;
+    inst_bbox(i, i->x, i->y, &bl, &bt, &br, &bb);
+    return br >= l && bl < r && bb >= t && bt < b;
+}
 FN(instance_activate_region)
 {
     UNUSED;
@@ -621,7 +631,7 @@ FN(instance_activate_region)
     bool inside = v_truthy(A(4));
     for (int k = 0; k < R->ninst; k++) {
         Inst *i = R->inst[k];
-        bool in = i->x >= l && i->x < r && i->y >= t && i->y < b;
+        bool in = in_region(i, l, t, r, b);
         if (in == inside) inst_set_active(i, true);
     }
     return v_real(0);
@@ -657,7 +667,8 @@ FN(action_set_alarm)
 {
     UNUSED;
     int a = (int)N(1);
-    if (self && a >= 0 && a < NALARM && inst_ext(self)) self->ext->alarm[a] = N(0);
+    if (self && a >= 0 && a < NALARM && inst_ext(self))   /* relative: added to it */
+        self->ext->alarm[a] = (R->action_relative ? self->ext->alarm[a] : 0) + N(0);
     return v_real(0);
 }
 
@@ -1525,7 +1536,18 @@ FN(move_snap)
     if (self && v > 0) self->y = nearbyint(self->y / v) * v;
     return v_real(0);
 }
-FN(action_move_to) { UNUSED; if (self) { self->x = N(0); self->y = N(1); inst_moved(self); } return v_real(0); }
+/* relative to where it is when action_set_relative: Rolling Bird's hit
+   moves its bird by (0, -1 - vspeed), and went to (8, -24) off the screen */
+FN(action_move_to)
+{
+    UNUSED;
+    if (self) {
+        self->x = (R->action_relative ? self->x : 0) + N(0);
+        self->y = (R->action_relative ? self->y : 0) + N(1);
+        inst_moved(self);
+    }
+    return v_real(0);
+}
 FN(object_get_parent)
 {
     UNUSED;
@@ -2589,6 +2611,218 @@ FN(action_move_point)
    offline either way: network_connect fails. */
 FN(network_send) { UNUSED; return v_real(N(2) > 0 ? N(2) : 0); }
 
+/* ---- the second test round's missing functions ---- */
+
+/* rooms and the game, as Drag and Drop actions */
+FN(action_another_room) { UNUSED; room_goto((int)N(0)); return v_real(0); }
+FN(action_current_room) { UNUSED; room_goto(R->room); return v_real(0); }
+FN(action_end_game) { UNUSED; R->quit = true; return v_real(0); }
+FN(action_restart_game) { UNUSED; R->restart = true; return v_real(0); }
+FN(room_set_view_enabled)
+{
+    UNUSED;
+    int r = (int)N(0);
+    if (r < 0 || r >= R->g->nrooms) return v_real(0);
+    if (v_truthy(A(1))) R->g->rooms[r].flags |= 1; else R->g->rooms[r].flags &= ~1;
+    if (r == R->room) R->views_enabled = v_truthy(A(1));
+    return v_real(0);
+}
+/* action_if_dice(sides): true one time in `sides` */
+FN(action_if_dice) { UNUSED; double s = N(0); return v_real(s <= 1 || gm_random(s) < 1); }
+
+/* motion */
+static void motion_to(Inst *self, double dir, double speed, bool add)
+{
+    InstMove *m = self ? inst_mvw(self) : NULL;
+    if (!m) return;
+    double d = dir * M_PI / 180;
+    if (!add) { m->hspeed = 0; m->vspeed = 0; }
+    m->hspeed += speed * cos(d);
+    m->vspeed -= speed * sin(d);
+    inst_sync_polar(self);
+}
+FN(motion_set) { UNUSED; motion_to(self, N(0), N(1), false); return v_real(0); }
+FN(action_set_motion) { UNUSED; motion_to(self, N(0), N(1), R->action_relative); return v_real(0); }
+FN(action_set_gravity)
+{
+    UNUSED;
+    InstMove *m = self ? inst_mvw(self) : NULL;
+    if (!m) return v_real(0);
+    m->gravity_dir = (R->action_relative ? m->gravity_dir : 0) + N(0);
+    m->gravity = (R->action_relative ? m->gravity : 0) + N(1);
+    return v_real(0);
+}
+/* action_move(directions, speed): the nine of "000010000" set to 1 are the
+   directions to pick from, the centre one to stop */
+FN(action_move)
+{
+    UNUSED;
+    static const double dirs[9] = { 135, 90, 45, 180, -1, 0, 225, 270, 315 };
+    Value s = v_tostring(A(0));
+    const char *t = v_cstr(s);
+    int pick[9], n = 0;
+    for (int k = 0; k < 9 && t[k]; k++) if (t[k] == '1') pick[n++] = k;
+    v_dec(s);
+    if (!n || !self) return v_real(0);
+    int k = pick[(int)gm_random(n) % n];
+    double sp = N(1);
+    if (dirs[k] < 0) motion_to(self, 0, 0, false);
+    else motion_to(self, dirs[k], sp, false);
+    return v_real(0);
+}
+FN(action_create_object_motion)
+{
+    UNUSED;
+    Inst *i = inst_create((int)N(0), rel_x(self, N(1)), rel_y(self, N(2)), true);
+    if (i && !i->dead) motion_to(i, N(4), N(3), false);
+    return v_real(i ? i->id : -4);
+}
+FN(action_move_contact) { UNUSED; move_contact(self, N(0), N(1), (int)N(2) == 0); return v_real(0); }
+
+/* mp_linear_step(x, y, step, all) and _object(x, y, step, obj): a step
+   straight towards the point, none when it would meet something (a solid,
+   or any instance with all; the object for _object). True once there. */
+static double mp_step(Inst *self, double tx, double ty, double step, int obj, bool solid, bool around)
+{
+    if (!self) return 1;
+    double dx = tx - self->x, dy = ty - self->y, l = hypot(dx, dy);
+    if (l <= step) {
+        if (!meeting(self, tx, ty, obj, solid)) { self->x = tx; self->y = ty; inst_moved(self); return 1; }
+        return 0;
+    }
+    double a0 = atan2(-dy, dx);
+    /* mp_potential_step: straight on, else turned a little more each try
+       to either side, up to a right angle -- not GameMaker's potential
+       field, but around the obstacles a step meets */
+    for (int k = 0; k <= (around ? 18 : 0); k++) {
+        double a = a0 + (k & 1 ? 1 : -1) * ((k + 1) / 2) * (M_PI / 36);
+        double nx = self->x + step * cos(a), ny = self->y - step * sin(a);
+        if (!meeting(self, nx, ny, obj, solid)) {
+            self->x = nx; self->y = ny; inst_moved(self);
+            return 0;
+        }
+    }
+    return 0;
+}
+FN(mp_linear_step) { UNUSED; bool all = v_truthy(A(3)); return v_real(mp_step(self, N(0), N(1), N(2), -3, !all, false)); }
+FN(mp_linear_step_object) { UNUSED; return v_real(mp_step(self, N(0), N(1), N(2), (int)N(3), false, false)); }
+FN(mp_potential_step) { UNUSED; bool all = v_truthy(A(3)); return v_real(mp_step(self, N(0), N(1), N(2), -3, !all, true)); }
+FN(mp_potential_step_object) { UNUSED; return v_real(mp_step(self, N(0), N(1), N(2), (int)N(3), false, true)); }
+
+/* instances */
+FN(instance_deactivate_region)
+{
+    UNUSED;
+    double l = N(0), t = N(1), r = l + N(2), b = t + N(3);
+    bool inside = v_truthy(A(4)), notme = v_truthy(A(5));
+    for (int k = 0; k < R->ninst; k++) {
+        Inst *i = R->inst[k];
+        if (i->dead || (notme && i == self)) continue;
+        bool in = in_region(i, l, t, r, b);
+        if (in == inside) inst_set_active(i, false);
+    }
+    return v_real(0);
+}
+FN(object_is_ancestor)
+{
+    UNUSED;
+    int o = (int)N(0), p = (int)N(1);
+    Game *g = R->g;
+    if (o < 0 || o >= g->nobjects) return v_real(0);
+    for (int d = 0, q = g->objects[o].parent; q >= 0 && q < g->nobjects && d < 64; q = g->objects[q].parent, d++)
+        if (q == p) return v_real(1);
+    return v_real(0);
+}
+/* collision_ellipse(x1, y1, x2, y2, obj, prec, notme): an instance whose
+   box comes into the ellipse in the rectangle */
+static bool hit_ellipse(Inst *self, Inst *i, const double *a)
+{
+    (void)self;
+    double l, t, r, b;
+    inst_bbox(i, i->x, i->y, &l, &t, &r, &b);
+    double cx = a[0], cy = a[1], rx = a[2], ry = a[3];
+    double px = cx < l ? l : cx > r ? r : cx, py = cy < t ? t : cy > b ? b : cy;
+    double ex = rx > 0 ? (px - cx) / rx : 0, ey = ry > 0 ? (py - cy) / ry : 0;
+    return ex * ex + ey * ey <= 1;
+}
+FN(collision_ellipse)
+{
+    UNUSED;
+    double x1 = fmin(N(0), N(2)), x2 = fmax(N(0), N(2)), y1 = fmin(N(1), N(3)), y2 = fmax(N(1), N(3));
+    double a[4] = { (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 2, (y2 - y1) / 2 };
+    double box[4] = { x1, y1, x2, y2 };
+    return v_real(find_first(self, other, (int)N(4), v_truthy(A(6)) ? self : NULL, false,
+                             hit_ellipse, a, box));
+}
+
+/* sprites: an origin moved; a delete that keeps the images (no sprite of
+   the file is freed, and an added one may be cached for sprite_add) */
+FN(sprite_set_offset)
+{
+    UNUSED;
+    int s = (int)N(0);
+    if (s < 0 || s >= R->g->nsprites) return v_real(0);
+    R->g->sprites[s].ox = (int16_t)N(1);
+    R->g->sprites[s].oy = (int16_t)N(2);
+    return v_real(0);
+}
+FN(sprite_delete) { UNUSED; return v_real(0); }
+
+/* drawing */
+static void ellipse(double x1, double y1, double x2, double y2, uint32_t c, double a, bool outline)
+{
+    double cx = (x1 + x2) / 2, cy = (y1 + y2) / 2, rx = fabs(x2 - x1) / 2, ry = fabs(y2 - y1) / 2;
+    const int N_ = 24;
+    double px = cx + rx, py = cy;
+    for (int k = 1; k <= N_; k++) {
+        double t = 2 * M_PI * k / N_, qx = cx + rx * cos(t), qy = cy + ry * sin(t);
+        if (outline) draw_line(px, py, qx, qy, c, a);
+        else draw_triangle(cx, cy, px, py, qx, qy, false, c, a);
+        px = qx; py = qy;
+    }
+}
+FN(draw_ellipse) { UNUSED; ellipse(N(0), N(1), N(2), N(3), R->draw_color, R->draw_alpha, v_truthy(A(4))); return v_real(0); }
+FN(draw_ellipse_color) { UNUSED; ellipse(N(0), N(1), N(2), N(3), col(A(4)), R->draw_alpha, v_truthy(A(6))); return v_real(0); }
+FN(draw_roundrect_ext)
+{
+    UNUSED;
+    Value a[5] = { A(0), A(1), A(2), A(3), A(6) };
+    return f_draw_rectangle(self, other, 5, a);
+}
+FN(draw_line_width_colour)
+{
+    UNUSED;
+    uint32_t c = R->draw_color;
+    R->draw_color = col(A(5));
+    Value a[5] = { A(0), A(1), A(2), A(3), A(4) };
+    f_draw_line_width(self, other, 5, a);
+    R->draw_color = c;
+    return v_real(0);
+}
+/* action_draw_text(text, x, y) / action_draw_variable(value, x, y) */
+FN(action_draw_text)
+{
+    UNUSED;
+    Value s = v_tostring(A(0));
+    draw_text(rel_x(self, N(1)), rel_y(self, N(2)), v_cstr(s));
+    v_dec(s);
+    return v_real(0);
+}
+
+/* sound */
+FN(audio_pause_sound) { UNUSED; audio_pause_one((int)N(0), true); return v_real(0); }
+FN(audio_resume_sound) { UNUSED; audio_pause_one((int)N(0), false); return v_real(0); }
+FN(audio_sound_length)
+{
+    UNUSED;
+    int s = (int)N(0);
+    return v_real(s >= 0 && s < R->g->nsounds ? R->g->sounds[s].seconds : 0);
+}
+
+/* saving the whole game into a buffer: not kept (Kikai asks) */
+FN(game_save_buffer) { UNUSED; return v_real(0); }
+FN(game_load_buffer) { UNUSED; return v_real(0); }
+
 /* primitives: draw_primitive_begin(kind), draw_vertex(x, y) /
    draw_vertex_colour(x, y, col, alpha), draw_primitive_end(). Kinds:
    pr_pointlist 1, pr_linelist 2, pr_linestrip 3, pr_trianglelist 4,
@@ -2596,6 +2830,11 @@ FN(network_send) { UNUSED; return v_real(N(2) > 0 ? N(2) : 0); }
    vertex's colour. */
 static struct { int kind, n; double x[64], y[64]; uint32_t c[64]; double a[64]; } prim;
 FN(draw_primitive_begin) { UNUSED; prim.kind = (int)N(0); prim.n = 0; return v_real(0); }
+/* textured primitives are not drawn: their vertices are taken and dropped
+   (a flat colour where a texture was meant would be worse than nothing) */
+FN(draw_primitive_begin_texture) { UNUSED; prim.kind = 0; prim.n = 0; return v_real(0); }
+FN(draw_vertex_texture) { UNUSED; return v_real(0); }
+FN(draw_vertex_texture_color) { UNUSED; return v_real(0); }
 static void prim_add(double x, double y, uint32_t c, double a)
 {
     if (prim.n >= 64) return;
@@ -2639,7 +2878,16 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(event_inherited), E(action_inherited), E(script_execute), E(action_if),
     E(action_if_variable), E(action_set_alarm), E(path_start), E(path_end), E(room_goto),
     E(room_goto_next), E(room_next), E(room_previous), E(game_end), E(game_restart),
-    E(room_goto_previous), E(steam_initialised), E(steam_get_achievement),
+    E(room_goto_previous), E(action_another_room), E(action_current_room), E(action_end_game),
+    E(action_restart_game), E(room_set_view_enabled), E(action_if_dice), E(motion_set),
+    E(action_set_motion), E(action_set_gravity), E(action_move), E(action_create_object_motion),
+    E(action_move_contact), E(mp_linear_step), E(mp_linear_step_object), E(mp_potential_step),
+    E(mp_potential_step_object), E(instance_deactivate_region), E(object_is_ancestor),
+    E(collision_ellipse), E(sprite_set_offset), E(sprite_delete), E(draw_ellipse),
+    E(draw_ellipse_color), E(draw_roundrect_ext), E(draw_line_width_colour), E(action_draw_text),
+    E(audio_pause_sound), E(audio_resume_sound), E(audio_sound_length), E(game_save_buffer),
+    E(game_load_buffer), E(draw_primitive_begin_texture), E(draw_vertex_texture),
+    E(draw_vertex_texture_color), E(steam_initialised), E(steam_get_achievement),
     E(steam_set_achievement), E(steam_is_screenshot_requested), E(steam_send_screenshot),
     E(steam_upload_score), E(steam_download_scores),
     E(random), E(floor), E(ceil), E(round), E(abs), E(sign), E(frac), E(string),

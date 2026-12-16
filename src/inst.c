@@ -1356,6 +1356,29 @@ static int depth_cmp(const void *a, const void *b)
     return x->id - y->id;
 }
 
+/* which of Draw's other kinds any object has: bit 0 Draw Begin (72), 1 Draw
+   End (73), 2 Draw GUI Begin (74), 3 Draw GUI End (75). They were never run:
+   Jester's Helper draws its lives bar in Draw End, Pull Chain its fade,
+   Smoothie Galaxy its characters' talk. */
+static int draw_kinds = -1;
+static int draw_kinds_get(void)
+{
+    if (draw_kinds >= 0) return draw_kinds;
+    Game *g = R->g;
+    draw_kinds = 0;
+    for (int o = 0; o < g->nobjects; o++) {
+        const Event *ev = obj_ev(&g->objects[o], EV_DRAW);
+        for (int k = 0, n = obj_nev(&g->objects[o], EV_DRAW); k < n; k++)
+            if (ev[k].sub >= 72 && ev[k].sub <= 75) draw_kinds |= 1 << (ev[k].sub - 72);
+    }
+    return draw_kinds;
+}
+static void draw_pass(Inst **l, int m, int sub)
+{
+    for (int k = 0; k < m; k++)
+        if (!l[k]->dead && has_event(l[k]->obj, EV_DRAW, sub)) event_perform(l[k], l[k], EV_DRAW, sub);
+}
+
 static void draw_instances(void)
 {
     int n = R->ninst;
@@ -1374,6 +1397,8 @@ static void draw_instances(void)
         for (int b = a; b > 0 && tl[b]->depth > tl[b - 1]->depth; b--) {
             RoomTile *t = tl[b]; tl[b] = tl[b - 1]; tl[b - 1] = t;
         }
+    int kinds = draw_kinds_get();
+    if (kinds & 1) draw_pass(l, m, 72);
     int ti = 0;
     part_draw_begin();
     for (int k = 0; k <= m; k++) {
@@ -1398,6 +1423,7 @@ static void draw_instances(void)
                         lk->xscale, lk->yscale, lk->angle, (uint32_t)lk->blend, lk->alpha);
         }
     }
+    if (kinds & 2) draw_pass(l, m, 73);
     free(tl);
     free(l);
 }
@@ -1454,11 +1480,16 @@ static void draw_frame(void)
     if (!l) return;
     for (int k = 0; k < n; k++) {
         Inst *i = R->inst[k];
-        if (!i->dead && i->active && i->visible && has_event(i->obj, EV_DRAW, 64)) l[m++] = i;
+        if (!i->dead && i->active && i->visible &&
+            (has_event(i->obj, EV_DRAW, 64) || (draw_kinds_get() & 12 &&
+             (has_event(i->obj, EV_DRAW, 74) || has_event(i->obj, EV_DRAW, 75))))) l[m++] = i;
     }
     qsort(l, m, sizeof(Inst *), depth_cmp);
+    int kinds = draw_kinds_get();
+    if (kinds & 4) draw_pass(l, m, 74);
     for (int k = 0; k < m; k++)
-        if (!l[k]->dead) event_perform(l[k], l[k], EV_DRAW, 64);
+        if (!l[k]->dead && has_event(l[k]->obj, EV_DRAW, 64)) event_perform(l[k], l[k], EV_DRAW, 64);
+    if (kinds & 8) draw_pass(l, m, 75);
     free(l);
 }
 

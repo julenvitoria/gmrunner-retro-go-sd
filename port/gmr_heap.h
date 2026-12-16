@@ -9,7 +9,8 @@ bool gmr_heap_add(void *mem, size_t size);
 /* the platform's: called when an allocation fails; true if it gave memory
    back, and the allocation is tried again */
 bool gmr_heap_low(void);
-size_t gmr_heap_low_size(void);     /* what gmr_heap_low() would give back, 0 if nothing */
+size_t gmr_heap_low_size(void);
+void gmr_heap_unlow(void);          /* gmr_heap_low() undone: it did not help */     /* what gmr_heap_low() would give back, 0 if nothing */
 /* out of memory for good (the off-screen frame given back already): the
    platform stops the game with a message (gmr_main.c). A refused allocation
    returned NULL to the runner, much of which does not test for it, and on

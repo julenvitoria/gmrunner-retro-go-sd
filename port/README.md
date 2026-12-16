@@ -202,7 +202,11 @@ A game slower than real time never gets its sound queue ahead of the
 frame, and `audio_can_draw()` refused every frame: Pac-Man ROM, Pentasma
 and Neo-Gensokyo ran with the screen still on "Caching game file". At most
 3 frames in a row now go undrawn. The heap gives up the off-screen frame
-for an allocation only when that, with all that is free, could hold it. To run that measurement without re-caching a large pack under icount,
+only for an allocation the game cannot go on without, and only when that
+with all that is free could hold it -- never for one its caller copes
+without (a surface, an Ogg decoder): TLSF rounds a large request up past
+the very block just freed, and the frame could not be had again (Tempus
+Locus lost it at its first step for a surface that never fitted). To run that measurement without re-caching a large pack under icount,
 boot once normally with `--keep-temp` and start the icount run from the
 kept `extflash.bin` (a `--firmware-dir` holding it) and `sdcard.img`.
 

@@ -229,6 +229,21 @@ bool gmr_heap_low(void)
     return true;
 }
 
+/* the allocation it was given up for did not fit even so: taken back --
+   the free memory is counted over three regions and no gap of it need be
+   that large (Tempus Locus lost its frame at its first step for a surface
+   that never fitted, and drew straight into the LCD from then on) */
+void gmr_heap_unlow(void)
+{
+    if (offscreen) return;
+    gmr_heap_soft++;
+    offscreen = malloc((size_t)fb_w * fb_h * 2);
+    gmr_heap_soft--;
+    if (!offscreen) return;
+    draw_set_fb16(offscreen, fb_w);
+    gmr_direct = 0;
+}
+
 /* the pause menu repaints over the last frame: put it in the back buffer */
 static void repaint(void)
 {

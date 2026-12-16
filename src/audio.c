@@ -284,6 +284,12 @@ bool audio_playing(int which)
 }
 
 void audio_pause_all(bool pause) { all_paused = pause; }
+void audio_pause_one(int which, bool pause)
+{
+    for (int k = 0; k < VOICES; k++)
+        if (voices[k].used && (voices[k].handle == which || voices[k].sound == which))
+            voices[k].paused = pause;
+}
 
 /* sound handles and sound indices must not collide: GML hands out handles
    above every index */

@@ -266,6 +266,24 @@ What they needed:
   included image), `place_empty`, `action_if_number`, `action_set_hspeed`
   and `_vspeed`, `font_exists`, `font_delete`, `room_goto_previous`, and
   Steam as never there;
+- `argumentk` written is the script's argument (Biomass's approach() does
+  argument0 += argument2 and returns it; kept in the instance, nothing
+  walked);
+- Draw Begin, Draw End, Draw GUI Begin and Draw GUI End (Jester's Helper's
+  lives and pause, Pull Chain's fade, Smoothie Galaxy's speech);
+- `action_move_to` and `action_set_alarm` relative (Rolling Bird's hit);
+- regions (`instance_activate_region`, `_deactivate_region`) by the
+  instance's box, not its origin (Kikai's backdrop);
+- `action_another_room`, `_current_room`, `_end_game`, `_restart_game`,
+  `_if_dice`, `_set_motion`, `_set_gravity`, `_move`,
+  `_create_object_motion`, `_move_contact`, `_draw_text`; `motion_set`;
+  `mp_linear_step`/`_object` and `mp_potential_step`/`_object` (the latter
+  turning up to a right angle each side, not a potential field);
+  `object_is_ancestor`, `collision_ellipse`, `draw_ellipse`/`_color`,
+  `draw_roundrect_ext` (square), `draw_line_width_colour`,
+  `sprite_set_offset`, `room_set_view_enabled`, `audio_pause_sound`,
+  `audio_resume_sound`, `audio_sound_length`; textured primitives, sprite
+  deletion and saving the game into a buffer as no-ops;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and
