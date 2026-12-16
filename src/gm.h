@@ -706,6 +706,7 @@ void  draw_line(double x1, double y1, double x2, double y2, uint32_t c, double a
 void  draw_triangle(double x1, double y1, double x2, double y2, double x3, double y3,
                     bool outline, uint32_t c, double alpha);
 void  text_size(const char *s, int *w, int *h);
+void  text_size_ext(const char *s, double sep, double w, int *tw, int *th);
 void  draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, double py,
                     double x, double y, double xs, double ys, double angle,
                     uint32_t blend, double alpha);

@@ -295,6 +295,12 @@ What they needed:
   `audio_sound_get_gain`, `date_current_datetime`, `date_datetime_string`
   (by hand: the console's C library has no gmtime_r), `sha1_string_utf8`;
   `http_post_string` as no network;
+- `draw_triangle` filled once a target row, only the rows on the target,
+  each the union of the room rows' spans that drew into it before: the
+  same pixels, a third of the time in Pac-Man ROM (its line-of-sight
+  shadow was 83% of a frame);
+- `string_width_ext`/`_height_ext`, `string_byte_length`, `is_undefined`,
+  `script_exists`; `sprite_get_texture` -1 and textures 1x1;
 - the blend modes' real factors: `bm_subtract` is (zero, inv_src_colour),
   the destination darkened by the source, not the source taken from it
   (Biomass's darkness was black), `bm_max` (src_alpha, inv_src_colour), and

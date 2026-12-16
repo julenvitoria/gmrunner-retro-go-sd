@@ -1316,6 +1316,15 @@ FN(draw_rectangle)
 }
 FN(string_width) { UNUSED; Value s = v_tostring(A(0)); int w, h; text_size(v_cstr(s), &w, &h); v_dec(s); return v_real(w); }
 FN(string_height) { UNUSED; Value s = v_tostring(A(0)); int w, h; text_size(v_cstr(s), &w, &h); v_dec(s); return v_real(h); }
+FN(string_width_ext) { UNUSED; Value s = v_tostring(A(0)); int w, h; text_size_ext(v_cstr(s), N(1), N(2), &w, &h); v_dec(s); return v_real(w); }
+FN(string_height_ext) { UNUSED; Value s = v_tostring(A(0)); int w, h; text_size_ext(v_cstr(s), N(1), N(2), &w, &h); v_dec(s); return v_real(h); }
+FN(string_byte_length) { UNUSED; Value s = v_tostring(A(0)); double n = (double)strlen(v_cstr(s)); v_dec(s); return v_real(n); }
+FN(is_undefined) { UNUSED; return v_real(argc > 0 && vt(A(0)) == V_UNDEF); }
+FN(script_exists) { UNUSED; int s = (int)N(0); return v_real(s >= 0 && s < R->g->nscripts && R->g->script_code[s] >= 0); }
+/* textures are not handed out: -1, and a size of 1 for it */
+FN(sprite_get_texture) { UNUSED; return v_real(-1); }
+FN(texture_get_width) { UNUSED; return v_real(1); }
+FN(texture_get_height) { UNUSED; return v_real(1); }
 
 /* tiles */
 FN(tile_layer_delete)
@@ -3044,7 +3053,9 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     E(action_fullscreen), E(action_path), E(action_linear_step), E(http_post_string),
     E(ds_list_read), E(audio_sound_get_gain), E(draw_roundrect), E(draw_arrow),
     E(draw_sprite_stretched_ext), E(draw_text_ext_transformed_colour), E(keyboard_set_map),
-    E(keyboard_unset_map), E(date_current_datetime), E(date_datetime_string), E(sha1_string_utf8), E(steam_get_achievement),
+    E(keyboard_unset_map), E(date_current_datetime), E(string_width_ext), E(string_height_ext),
+    E(string_byte_length), E(is_undefined), E(script_exists), E(sprite_get_texture),
+    E(texture_get_width), E(texture_get_height), E(date_datetime_string), E(sha1_string_utf8), E(steam_get_achievement),
     E(steam_set_achievement), E(steam_is_screenshot_requested), E(steam_send_screenshot),
     E(steam_upload_score), E(steam_download_scores),
     E(random), E(floor), E(ceil), E(round), E(abs), E(sign), E(frac), E(string),
@@ -3153,7 +3164,7 @@ static const struct { const char *name; BuiltinFn fn; } table[] = {
     { "window_set_min_width", f_nothing }, { "window_set_min_height", f_nothing },
     { "display_reset", f_nothing }, { "display_set_gui_maximise", f_nothing },
     { "display_set_gui_maximize", f_nothing }, { "scheduler_resolution_set", f_nothing },
-    { "action_set_cursor", f_nothing }, { "keyboard_unset_map", f_nothing },
+    { "action_set_cursor", f_nothing }, 
     { "surface_save", f_nothing }, { "draw_set_alpha_test", f_nothing },
     { "draw_set_alpha_test_ref_value", f_nothing }, { "draw_enable_drawevent", f_nothing },
     { "draw_set_circle_precision", f_nothing }, { "draw_texture_flush", f_nothing },

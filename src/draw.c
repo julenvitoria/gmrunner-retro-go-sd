@@ -1168,6 +1168,7 @@ void draw_background(int bg, double x, double y, bool htile, bool vtile, double 
 
 /* clipped to the target once; an opaque colour with normal blending is a
    plain fill, anything else goes through plot() */
+static void rect_px(int xa, int ya, int xb, int yb, uint32_t c, double alpha);
 void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double alpha)
 {
     if (skipping()) return;
@@ -1180,6 +1181,12 @@ void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double al
         if (xb < xa) xb = xa;
         if (yb < ya) yb = ya;
     }
+    rect_px(xa, ya, xb, yb, c, alpha);
+}
+
+/* the pixels [xa, xb] x [ya, yb] of the target, clipped to it */
+static void rect_px(int xa, int ya, int xb, int yb, uint32_t c, double alpha)
+{
     if (xa < 0) xa = 0;
     if (ya < 0) ya = 0;
     if (xb >= R->tgt_w) xb = R->tgt_w - 1;
@@ -1411,12 +1418,13 @@ void draw_text(double x, double y, const char *str)
 
 /* draw_text_ext: words wrapped at width w (a space where a line would
    overflow becomes a line break; w < 0 none), lines sep apart (-1 the font's) */
-void draw_text_wrap(double x, double y, const char *str, double sep, double w,
-                    double xs, double ys)
+/* a copy of str with '#' where draw_text_ext breaks its lines; the
+   caller frees it */
+static char *text_wrapped(const char *str, double w, double xs)
 {
     size_t n = strlen(str);
     char *b = malloc(n + 1);
-    if (!b) return;
+    if (!b) return NULL;
     memcpy(b, str, n + 1);
     if (w >= 0) {
         double lw = 0;
@@ -1435,10 +1443,30 @@ void draw_text_wrap(double x, double y, const char *str, double sep, double w,
             }
         }
     }
+    return b;
+}
+
+void draw_text_wrap(double x, double y, const char *str, double sep, double w,
+                    double xs, double ys)
+{
+    char *b = text_wrapped(str, w, xs);
+    if (!b) return;
     tsep = sep;
     txs = xs; tys = ys;
     draw_text(x, y, b);
     txs = tys = 1;
+    tsep = -1;
+    free(b);
+}
+
+/* string_width_ext / string_height_ext: the size draw_text_ext gives it */
+void text_size_ext(const char *str, double sep, double w, int *tw, int *th)
+{
+    char *b = text_wrapped(str, w, 1);
+    *tw = *th = 0;
+    if (!b) return;
+    tsep = sep;
+    text_size(b, tw, th);
     tsep = -1;
     free(b);
 }
@@ -1468,19 +1496,68 @@ void draw_triangle(double x1, double y1, double x2, double y2, double x3, double
         draw_line(x3, y3, x1, y1, c, alpha);
         return;
     }
-    double ymin = fmin(y1, fmin(y2, y3)), ymax = fmax(y1, fmax(y2, y3));
+    if (skipping()) return;
+    /* Each row of the target once, and only those on it: walked in room
+       rows, one span a row then scaled, Pac-Man ROM's line-of-sight shadow
+       (~290 triangles a step reaching 2000 units past the room) filled
+       1,400 rows a triangle, each screen row about three times at its 0.34
+       scale -- 83% of its frame. A screen row gets the union of the spans
+       of the room rows that drew into it before, the same pixels: the
+       spans' ends are those of the first and the last of those rows, or of
+       a row next to a corner (the left edge of a triangle is convex, its
+       right edge concave). */
+    double sc = draw_cur_scale();
     double px[3] = { x1, x2, x3 }, py[3] = { y1, y2, y3 };
-    for (double y = floor(ymin) + 0.5; y < ymax; y++) {     /* one span a row, at its centre */
-        double lo = 1e30, hi = -1e30;
+    double ymin = fmin(y1, fmin(y2, y3)), ymax = fmax(y1, fmax(y2, y3));
+    int r0 = (int)floor(ymin), r1 = (int)ceil(ymax - 0.5) - 1;   /* rows whose centre is in */
+    while (r1 + 0.5 >= ymax) r1--;
+    while (r1 + 1 + 0.5 < ymax) r1++;
+    if (r1 < r0) return;
+    int Y0 = (int)floor((r0 + draw_oy) * sc), Y1 = (int)ceil((r1 + 1 + draw_oy) * sc) - 1;
+    if (Y0 < 0) Y0 = 0;
+    if (Y1 > R->tgt_h - 1) Y1 = R->tgt_h - 1;
+    for (int Y = Y0; Y <= Y1; Y++) {
+        /* the room rows r that drew into Y: floor((r+oy)sc) <= Y < ceil((r+1+oy)sc) */
+        int ra = (int)floor(Y / sc - draw_oy - 1) + 1, rb = (int)ceil((Y + 1) / sc - draw_oy) - 1;
+        while (ra > r0 && (int)ceil((ra + draw_oy) * sc) > Y) ra--;  /* rounding: widen, */
+        while ((int)ceil((ra + 1 + draw_oy) * sc) - 1 < Y) ra++;     /* then exact */
+        while ((int)floor((rb + 1 + draw_oy) * sc) <= Y) rb++;
+        while ((int)floor((rb + draw_oy) * sc) > Y) rb--;
+        if (ra < r0) ra = r0;
+        if (rb > r1) rb = r1;
+        if (ra > rb) continue;
+        int cand[8], nc = 0;
+        cand[nc++] = ra; cand[nc++] = rb;
         for (int k = 0; k < 3; k++) {
-            int j = (k + 1) % 3;
-            double ya = py[k], yb = py[j];
-            if ((y < ya) == (y < yb)) continue;
-            double x = px[k] + (y - ya) * (px[j] - px[k]) / (yb - ya);
-            if (x < lo) lo = x;
-            if (x > hi) hi = x;
+            int v = (int)floor(py[k]);
+            if (v > ra && v < rb) { cand[nc++] = v - 1; cand[nc++] = v; }
         }
-        if (lo <= hi) draw_rect(ceil(lo - 0.5), y - 0.5, ceil(hi - 0.5) - 1, y - 0.5, c, alpha);
+        int xa = 1 << 30, xb = -(1 << 30);
+        for (int c = 0; c < nc; c++) {
+            double y = cand[c] + 0.5;
+            if (y < ymin || y >= ymax) continue;
+            double lo = 1e30, hi = -1e30;
+            for (int k = 0; k < 3; k++) {
+                int j = (k + 1) % 3;
+                double ya = py[k], yb = py[j];
+                if ((y < ya) == (y < yb)) continue;
+                double x = px[k] + (y - ya) * (px[j] - px[k]) / (yb - ya);
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+            }
+            if (lo > hi) continue;
+            double l = ceil(lo - 0.5), h = ceil(hi - 0.5) - 1;   /* room pixels */
+            if (h < l) continue;
+            int a2, b2;
+            if (sc == 1) { a2 = (int)(l + draw_ox); b2 = (int)(h + draw_ox); }
+            else {
+                a2 = (int)floor((l + draw_ox) * sc); b2 = (int)ceil((h + 1 + draw_ox) * sc) - 1;
+                if (b2 < a2) b2 = a2;
+            }
+            if (a2 < xa) xa = a2;
+            if (b2 > xb) xb = b2;
+        }
+        if (xa <= xb) rect_px(xa, Y, xb, Y, c, alpha);
     }
 }
 

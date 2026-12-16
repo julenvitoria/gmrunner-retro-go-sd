@@ -5,7 +5,9 @@
     gmkeys.py DATA.WIN --write GAME.keys
 
 scan() walks every code entry for keyboard_check, _pressed, _released and
-_direct calls and takes their argument: a constant (vk_left, ord("Z"), a
+_direct calls, and every object's Keyboard, Key Press and Key Release event
+(gml_Object_NAME_KeyPress_16: shift; Hyper Princess Pitch changes weapon
+and pauses only so), and takes their key: a constant (vk_left, ord("Z"), a
 number), or a variable, followed to the constants assigned to it
 (Spelunky keeps its controls in globals: global.keyJumpVal = ord("Z")) --
 whose name then says what the key is for. F1-F12 (debugging), vk_nokey and
@@ -31,6 +33,8 @@ from collections import OrderedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+SETMAP = re.compile(r"call\.i\s+keyboard_set_map\(argc=2\)")
+KEY_EVENT = re.compile(r"^gml_Object_(.+)_(Keyboard|KeyPress|KeyRelease)_(\d+)$")
 CHECK = re.compile(r"call\.i\s+(keyboard_check(?:_pressed|_released|_direct)?)\(argc=1\)")
 POP = re.compile(r"pop\.v(?:\.\w+)?\s+(\S+)$")
 CONST = re.compile(r"push\.[eil]\s+(-?\d+)$")
@@ -47,7 +51,7 @@ ROLES = [("jump", r"jump"), ("attack", r"attack|fire|shoot|action|whip|swing|hit
          ("button 1", r"button_?1|btn_?1|action_?1|key_?a\b"),
          ("button 2", r"button_?2|btn_?2|action_?2|key_?b\b"),
          ("run", r"run|dash|sprint"), ("bomb", r"bomb|special|power"),
-         ("rope", r"rope|secondary"), ("item", r"item|use|interact|weapon|switch"),
+         ("rope", r"rope|secondary"), ("item", r"item|use|interact|weapon|switch|change"),
          ("button 3", r"button_?3|btn_?3|action_?3")]
 START = r"start|pause"
 # a name that says which player the key is for: p1_left, player2_jump, 1p...
@@ -110,14 +114,33 @@ def scan(w):
     """{vk: {"uses": n, "names": [variable names]}} for every key the game reads"""
     from disasm import fmt
     direct = OrderedDict()
+    direct_named = OrderedDict()        # key -> [events, object names]
+    mapped = OrderedDict()              # key -> names of what keyboard_set_map maps to it
     via = OrderedDict()                 # variable -> times passed to a check
     assigned = OrderedDict()            # variable -> constants assigned, in order seen
     for c in w.codes:
+        m = KEY_EVENT.match(c.name)
+        if m:                           # an object's key event: its key, by the object's name
+            k = int(m.group(3))
+            if k > 1:                   # not vk_nokey / vk_anykey
+                e = direct_named.setdefault(k, [0, []])
+                e[0] += 1
+                if m.group(1) not in e[1]:
+                    e[1].append(m.group(1))
         lines = []
         for l in fmt(w, c).splitlines():
             parts = l.split(None, 1)
             lines.append(parts[1].strip() if len(parts) > 1 else "")
         for i, l in enumerate(lines):
+            if SETMAP.match(l):
+                # keyboard_set_map(variable, KEY): the game reads KEY for what
+                # the variable names (Hyper Princess Pitch: firekey -> control)
+                args = [p for p in lines[max(0, i - 4):i] if not p.startswith("conv")][-2:]
+                if len(args) == 2:
+                    kc, kv = CONST.match(args[0]), VAR.match(args[1])
+                    if kc and kv:
+                        mapped.setdefault(int(kc.group(1)), []).append(_short(kv.group(1)))
+                continue
             if CHECK.match(l):
                 k = _const_before(lines, i)
                 if k is not None:
@@ -144,6 +167,14 @@ def scan(w):
     keys = OrderedDict()
     for k, n in direct.items():
         keys.setdefault(k, {"uses": 0, "names": []})["uses"] += n
+    for k, names in mapped.items():
+        if k in keys or k in direct_named:
+            e = keys.setdefault(k, {"uses": 0, "names": []})
+            e["names"].extend(v for v in names if v not in e["names"])
+    for k, (n, objs) in direct_named.items():
+        e = keys.setdefault(k, {"uses": 0, "names": []})
+        e["uses"] += n
+        e.setdefault("objects", []).extend(o for o in objs if o not in e.get("objects", []))
     for v, n in via.items():
         ks = [k for k in assigned.get(v, []) if k not in (0, 1, 10)]
         if not ks:
@@ -196,7 +227,7 @@ def suggest(keys, title=""):
         given.append((d, k, "move"))
     menu = []
     start = [k for k, e in keys.items() if k not in pad and k not in (13, 27)
-             and any(re.search(START, n.lower()) for n in e["names"])]
+             and any(re.search(START, n.lower()) for n in e["names"] + e.get("objects", []))]
     if start:                           # GAME: the game's start key, Enter too
         game = [start[0]] + ([13] if 13 in keys else [])
         menu.append(("GAME", game, "start" + (" / confirm" if 13 in keys else "")))
