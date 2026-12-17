@@ -380,6 +380,44 @@ static void img8_row(const Img8 *m, int y, uint8_t *idx)
     }
 }
 
+/* columns [c0, c1) of row y into idx[c0..c1) -- the tokens before them only
+   read past, none after them read at all. A large image drawn smaller shows
+   a part of each row: Chip 'n Dale draws its 2048-wide backgrounds at 0.4,
+   320 columns of them, and decoding every row whole was over a third of
+   its work on the PC. */
+static void img8_row_part(const Img8 *m, int y, uint8_t *idx, int c0, int c1)
+{
+    if (c0 <= 0 && c1 >= m->w) { img8_row(m, y, idx); return; }
+    const uint8_t *r = m->rows + rd32(m->rowofs + 4 * y);
+    int a = m->x0 + c0, b = m->x0 + c1, x = 0;
+    while (x < b && x < m->full) {
+        uint8_t c = *r++;
+        int n;
+        if (!(c & 0x80)) {                       /* skip */
+            n = (c & 0x7F) + 1;
+            if (x + n > a) {
+                int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
+                if (hi > lo) memset(idx + lo - m->x0, 0, (size_t)(hi - lo));
+            }
+        } else if (!(c & 0x40)) {                /* literal */
+            n = (c & 0x3F) + 1;
+            if (x + n > a) {
+                int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
+                if (hi > lo) memcpy(idx + lo - m->x0, r + (lo - x), (size_t)(hi - lo));
+            }
+            r += n;
+        } else {                                 /* repeat */
+            n = (c & 0x3F) + 1;
+            if (x + n > a) {
+                int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
+                if (hi > lo) memset(idx + lo - m->x0, *r, (size_t)(hi - lo));
+            }
+            r++;
+        }
+        x += n;
+    }
+}
+
 /* img8_row for a window: the full row's tokens, the window's columns kept */
 static void img8_row_window(const Img8 *m, int y, uint8_t *idx)
 {
@@ -1062,6 +1100,7 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
     if (dx1 - dx0 > SCR_N) return false;        /* general path */
     int iw = s->m.w < t->tw ? s->m.w : t->tw, ih = s->m.h < t->th ? s->m.h : t->th;
     bool any = false;
+    int cmin = s->m.w, cmax = -1;               /* the columns read: decoded, no more */
     for (int X = dx0; X < dx1; X++) {
         double u = (X + 0.5 - X0) / xs + px;
         int tx = -1;
@@ -1071,12 +1110,15 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
         }
         colmap[X - dx0] = (int16_t)(tx < 0 ? s->m.w : tx);    /* past the row: index 0 */
         any |= tx >= 0;
+        if (tx >= 0 && tx < cmin) cmin = tx;
+        if (tx > cmax) cmax = tx;
     }
     if (!any) return true;
     /* every column inside the row: a row of one index blends as a repeat */
     bool inrow = true;
     for (int k = 0; inrow && k < dx1 - dx0; k++) inrow = colmap[k] < s->m.w;
     const int mode = put_mode(&s->m, blend, alpha);
+    int part = -1;                               /* the row this call decoded (a part of) */
     for (int Y = dy0; Y < dy1; Y++) {
         double v = (Y + 0.5 - Y0) / ys + py;
         if (v < 0 || v >= sh) continue;
@@ -1095,7 +1137,11 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
             else if (inv < 32) blend_rep(row, 1, n, inv, dmi[2 * rep]);
             continue;
         }
-        if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
+        if (ty != s->row && ty != part) {        /* the part the colmap reads */
+            img8_row_part(&s->m, ty, s->idx, cmin, cmax + 1);
+            part = ty;
+            s->row = cmin <= 0 && cmax + 1 >= s->m.w ? ty : -1;   /* a part: no one else's row */
+        }
         s->idx[s->m.w] = 0;
         if (mode == PUT_565) {                   /* straight from the row, through colmap */
             uint16_t *row = &R->tgt16[Y * R->fb16_stride + dx0];
