@@ -424,13 +424,23 @@ static int cmp_vals(Value a, Value b, int *eq)
 
 static int64_t to_int(Value v) { return (int64_t)v_num(v); }
 
+/* The value helpers' common case inline in the interpreter: a real needs
+   no reference count, reads as itself, is true above 0.5. vm_run called
+   v_dec, v_num, v_truthy and v_real out of line for every operand of every
+   instruction; the string and array cases still go to them. */
+static inline void vdec(Value v) { int t = vt(v); if (t == V_STR || t == V_ARR) v_dec(v); }
+static inline double vnum(Value v) { return vt(v) == V_REAL ? v.r : v_num(v); }
+static inline bool vtruthy(Value v) { return vt(v) == V_REAL ? v.r > 0.5 : v_truthy(v); }
+static inline Value vreal(double r) { Value v; v_setr(&v, r); return v; }
+
 Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 {
     Game *g = R->g;
     vars_init();
-    if (code < 0 || code >= g->ncodes) return v_real(0);
+    if (code < 0 || code >= g->ncodes) return vreal(0);
     const Code cc = game_code(g, code), *c = &cc;
     const uint32_t *ins = c->ins;
+    const uint8_t *const op14 = g->op14;        /* in a register, not reloaded each op */
     int n = c->nwords;
 
     Frame f = { self, other, argc, argv, NULL, 0, 0 };
@@ -439,11 +449,11 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     int sp = 0, hw = 0;
     Env env[32];
     int nenv = 0;
-    Value ret = v_real(0);
+    Value ret = vreal(0);
 
 #define PUSH(v) do { if (sp >= limit) goto overflow; st[sp++] = (v); \
                      if (sp > hw) hw = sp; } while (0)
-#define POP() (sp > 0 ? st[--sp] : v_real(0))
+#define POP() (sp > 0 ? st[--sp] : vreal(0))
 
     /* Threaded dispatch: every handler ends by decoding the next
        instruction and jumping straight to its handler (GCC's labels as
@@ -466,7 +476,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         if (pc >= n) goto done;                                      \
         w = ld32(&ins[pc]);                                          \
         COUNT_OP();                                                  \
-        op = g->op14[w >> 24];                                       \
+        op = op14[w >> 24];                                       \
         if (op == 0) op = 0x10 + (int)((w >> 8) & 0xFF);             \
         goto *jt[op];                                                \
     } while (0)
@@ -518,8 +528,8 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             st[sp - 1].r = (double)(int64_t)st[sp - 1].r;
         else if (sp > 0 && t2 == 4) {
             Value v = st[sp - 1];
-            st[sp - 1] = v_real(v_truthy(v));
-            v_dec(v);
+            st[sp - 1] = vreal(vtruthy(v));
+            vdec(v);
         }
         pc++;
         NEXT;
@@ -533,38 +543,38 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             memcpy(s->s + la, vs(b)->s, lb);
             r = v_mks(s);
         } else {
-            double x = v_num(a), y = v_num(b);
+            double x = vnum(a), y = vnum(b);
             switch (op) {
-            case 0x04: r = v_real(x * y); break;
-            case 0x05: r = v_real(y != 0 ? x / y : 0); break;
-            case 0x06: r = v_real(y != 0 ? trunc(x / y) : 0); break;
-            case 0x07: r = v_real(y != 0 ? fmod(x, y) : 0); break;
-            case 0x08: r = v_real(x + y); break;
-            case 0x09: r = v_real(x - y); break;
-            case 0x0A: r = v_real((double)(to_int(a) & to_int(b))); break;
-            case 0x0B: r = v_real((double)(to_int(a) | to_int(b))); break;
-            case 0x0C: r = v_real((double)(to_int(a) ^ to_int(b))); break;
-            case 0x0F: r = v_real((double)(to_int(a) << to_int(b))); break;
-            default:   r = v_real((double)(to_int(a) >> to_int(b))); break;
+            case 0x04: r = vreal(x * y); break;
+            case 0x05: r = vreal(y != 0 ? x / y : 0); break;
+            case 0x06: r = vreal(y != 0 ? trunc(x / y) : 0); break;
+            case 0x07: r = vreal(y != 0 ? fmod(x, y) : 0); break;
+            case 0x08: r = vreal(x + y); break;
+            case 0x09: r = vreal(x - y); break;
+            case 0x0A: r = vreal((double)(to_int(a) & to_int(b))); break;
+            case 0x0B: r = vreal((double)(to_int(a) | to_int(b))); break;
+            case 0x0C: r = vreal((double)(to_int(a) ^ to_int(b))); break;
+            case 0x0F: r = vreal((double)(to_int(a) << to_int(b))); break;
+            default:   r = vreal((double)(to_int(a) >> to_int(b))); break;
             }
         }
-        v_dec(a); v_dec(b);
+        vdec(a); vdec(b);
         PUSH(r);
         pc++;
         NEXT;
     }
     op_0d: {                              /* neg */
         Value a = POP();
-        PUSH(v_real(-v_num(a)));
-        v_dec(a);
+        PUSH(vreal(-vnum(a)));
+        vdec(a);
         pc++;
         NEXT;
     }
     op_0e: {                              /* not: logical on bool */
         Value a = POP();
-        if (T1 == 4) PUSH(v_real(!v_truthy(a)));
-        else PUSH(v_real((double)(~to_int(a))));
-        v_dec(a);
+        if (T1 == 4) PUSH(vreal(!vtruthy(a)));
+        else PUSH(vreal((double)(~to_int(a))));
+        vdec(a);
         pc++;
         NEXT;
     }
@@ -580,8 +590,8 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         case 0x15: r = eq || c2 > 0; break;
         default:   r = !eq && c2 > 0; break;
         }
-        v_dec(a); v_dec(b);
-        PUSH(v_real(r));
+        vdec(a); vdec(b);
+        PUSH(vreal(r));
         pc++;
         NEXT;
     }
@@ -597,17 +607,17 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
            instance id lands in the variable: Maldita Castilla's
            `nnn.hspeed *= -1.5` sent the player off at 103,440 px a frame. */
         bool value_on_top = T1 == 2 && (kind == 0x00 || kind == 0x80);
-        Value val = value_on_top ? POP() : v_real(0);
+        Value val = value_on_top ? POP() : vreal(0);
         if (kind == 0x00) {
-            index = (int)to_int(st[sp - 1]); v_dec(POP());
-            Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
+            index = (int)to_int(st[sp - 1]); vdec(POP());
+            Value iv = POP(); it = (int)to_int(iv); vdec(iv);
             arr = true;
         } else if (kind == 0x80) {
-            Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
+            Value iv = POP(); it = (int)to_int(iv); vdec(iv);
         }
         if (!value_on_top) val = POP();
         if (ref >= 0) set_var(&f, ref, it, arr, index, val);
-        else v_dec(val);
+        else vdec(val);
         pc += 2;
         NEXT;
     }
@@ -623,19 +633,19 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_9d: ret = POP(); goto done;        /* ret */
     op_9e: goto done;                     /* exit */
-    op_9f: v_dec(POP()); pc++; NEXT;      /* popz */
+    op_9f: vdec(POP()); pc++; NEXT;      /* popz */
     op_b7: pc += BOFF; NEXT;
     op_b8: {
         Value v = POP();
-        bool t = v_truthy(v);
-        v_dec(v);
+        bool t = vtruthy(v);
+        vdec(v);
         if ((op == 0xB8) == t) pc += BOFF; else pc++;
         NEXT;
     }
     op_bb: {                              /* pushenv */
         Value tv = POP();
         int target = (int)to_int(tv);
-        v_dec(tv);
+        vdec(tv);
         if (nenv >= 32) { fprintf(stderr, "with nested too deep\n"); goto done; }
         Env *e = &env[nenv++];
         e->self = f.self; e->other = f.other;
@@ -675,17 +685,17 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_c0: {                              /* push */
         switch (T1) {
-        case 0: { double d; uint64_t u = ld64w(&ins[pc + 1]); memcpy(&d, &u, 8); PUSH(v_real(d)); pc += 3; break; }
-        case 1: { float fl; uint32_t u = ld32(&ins[pc + 1]); memcpy(&fl, &u, 4); PUSH(v_real(fl)); pc += 2; break; }
-        case 2: case 4: { int32_t v = (int32_t)ld32(&ins[pc + 1]); PUSH(v_real(v)); pc += 2; break; }
-        case 3: { int64_t v = (int64_t)ld64w(&ins[pc + 1]); PUSH(v_real((double)v)); pc += 3; break; }
+        case 0: { double d; uint64_t u = ld64w(&ins[pc + 1]); memcpy(&d, &u, 8); PUSH(vreal(d)); pc += 3; break; }
+        case 1: { float fl; uint32_t u = ld32(&ins[pc + 1]); memcpy(&fl, &u, 4); PUSH(vreal(fl)); pc += 2; break; }
+        case 2: case 4: { int32_t v = (int32_t)ld32(&ins[pc + 1]); PUSH(vreal(v)); pc += 2; break; }
+        case 3: { int64_t v = (int64_t)ld64w(&ins[pc + 1]); PUSH(vreal((double)v)); pc += 3; break; }
         case 6: {
             uint32_t si = ld32(&ins[pc + 1]);
             PUSH(v_strconst(si));
             pc += 2;
             break;
         }
-        case 0xF: PUSH(v_real(LOW)); pc++; break;
+        case 0xF: PUSH(vreal(LOW)); pc++; break;
         case 5: {
             int ref = game_ref(g, &ins[pc]);
             uint32_t opw = ld32(&ins[pc + 1]);
@@ -693,13 +703,13 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             int it = LOW, index = 0;
             bool arr = false;
             if (kind == 0x00) {
-                Value ix = POP(); index = (int)to_int(ix); v_dec(ix);
-                Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
+                Value ix = POP(); index = (int)to_int(ix); vdec(ix);
+                Value iv = POP(); it = (int)to_int(iv); vdec(iv);
                 arr = true;
             } else if (kind == 0x80) {
-                Value iv = POP(); it = (int)to_int(iv); v_dec(iv);
+                Value iv = POP(); it = (int)to_int(iv); vdec(iv);
             }
-            PUSH(ref >= 0 ? get_var(&f, ref, it, arr, index) : v_real(0));
+            PUSH(ref >= 0 ? get_var(&f, ref, it, arr, index) : vreal(0));
             pc += 2;
             break;
         }
@@ -716,10 +726,10 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         Value args[16];
         for (int k = 0; k < argn; k++) {
             Value a = POP();
-            if (k < 16) args[k] = a; else v_dec(a);
+            if (k < 16) args[k] = a; else vdec(a);
         }
         if (argn > 16) argn = 16;
-        Value r = v_real(0);
+        Value r = vreal(0);
         vtop = base + sp;                     /* a nested vm_run starts above */
         if (ref >= 0) {
             int fi = ref & 0x3FFFFFFF;
@@ -730,7 +740,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
                 r = b(f.self, f.other, argn, args);
             else unimplemented(game_func_name(g, fi));
         }
-        for (int k = 0; k < argn; k++) v_dec(args[k]);
+        for (int k = 0; k < argn; k++) vdec(args[k]);
         PUSH(r);
         pc += 2;
         NEXT;
@@ -748,9 +758,9 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 overflow:
     fprintf(stderr, "stack overflow in %s\n", c->name);
 done:
-    while (sp > 0) v_dec(st[--sp]);
+    while (sp > 0) vdec(st[--sp]);
     while (nenv > 0) free(env[--nenv].list);
-    for (int k = 0; k < f.nloc; k++) v_dec(f.loc[k].v);
+    for (int k = 0; k < f.nloc; k++) vdec(f.loc[k].v);
     free(f.loc);
     if (base + hw > vm_stack_peak) vm_stack_peak = base + hw;
     vtop = base;
