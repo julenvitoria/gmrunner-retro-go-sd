@@ -229,8 +229,8 @@ static bool has_event(int obj, int type, int sub)
    thousands of times a frame: the scan alone was 15% of its work. */
 Inst *inst_by_id(int id)
 {
-    static struct { int id; uint32_t epoch; Inst *i; } memo[256];
-    unsigned h = (unsigned)id & 255u;
+    static struct { int id; uint32_t epoch; Inst *i; } memo[64];
+    unsigned h = (unsigned)id & 63u;
     if (memo[h].i && memo[h].id == id && memo[h].epoch == inst_epoch && !memo[h].i->dead)
         return memo[h].i;
     for (int k = 0; k < R->ninst; k++)
