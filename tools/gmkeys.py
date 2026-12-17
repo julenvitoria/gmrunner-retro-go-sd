@@ -47,7 +47,9 @@ The D-pad is W/A/S/D, too, when the game reads fewer than three arrows
 (Choky Suppression's and Pentasma's Left and Right move the chat's
 cursor), and those arrows get no button. A W/A/S/D key named for
 something else is no second set of moves (Rolling Bird: A shoots, S jumps,
-D super-jumps); and the attack goes on B even from past two jumps.
+D super-jumps); and the attack goes on B even from past two jumps. Two
+opposite moves the game checks held together ("Left and Right"), which a
+D-pad cannot press, get one button that gives both (NVPW starts so).
 """
 import argparse
 import os
@@ -195,6 +197,7 @@ def scan(w):
     negated = {}                        # key -> checks of it read as "not held"
     rooms = [r.name for r in w.rooms]
     texty = {}                          # key -> reads in text-editing or online-library code
+    pairs = []                          # (k1, k2) read as "k1 and k2 held"
     restarts = {}                       # key -> checks / events of it that restart the game
     via = OrderedDict()                 # variable -> times passed to a check
     assigned = OrderedDict()            # variable -> constants assigned, in order seen
@@ -245,6 +248,16 @@ def scan(w):
                     # confirm on its Quit line); guarding a game_restart:
                     # counted, as Pac-Man's credits restart on Enter, which
                     # it also starts with
+                    # "k1 && k2": a bf past this check straight into a check
+                    # of another key, not negated (NVPW starts on Left and
+                    # Right together)
+                    nxt = [x for x in lines[i + 1:i + 9] if not x.startswith("conv")]
+                    if len(nxt) >= 4 and BRANCH.match(nxt[0]) and nxt[0].startswith("bf") \
+                            and CONST.match(nxt[1]) and CHECK.match(nxt[2]) and nxt[3] != "not.b.d":
+                        k2 = int(CONST.match(nxt[1]).group(1))
+                        pr = tuple(sorted((k, k2)))
+                        if k2 != k and pr not in pairs:
+                            pairs.append(pr)
                     body = _guarded(lines, at, i)
                     if _warps_to_test(rooms, body):
                         debug.add(k)
@@ -313,6 +326,7 @@ def scan(w):
             keys[k]["only_not"] = True
         if texty.get(k, 0) >= keys[k]["uses"]:
             keys[k]["typing"] = True
+    keys.pairs = [p for p in pairs if p[0] in keys and p[1] in keys]
     # most of the alphabet (or of the digits) read by no named variable, each
     # once or twice: a name or a code being typed, not controls
     for lo, hi, need in ((65, 90, 18), (48, 57, 8), (96, 105, 8)):
@@ -339,6 +353,7 @@ def _role(names):
 
 def suggest(keys, title=""):
     """(the .keys text, [(button, key, what)] as given out)"""
+    pairs = getattr(keys, "pairs", [])
     out = [f"# gmrunner: the console's buttons as {title or 'the game'}'s keys",
            "# (written by tools/gmkeys.py from the keys the game reads; edit freely).",
            "# BUTTON[+BUTTON...] = KEY[, KEY, KEY]  -- in a chord the last button fires it,",
@@ -410,6 +425,12 @@ def suggest(keys, title=""):
             continue
         b = slots.pop(0)
         lines.append((b, [k], what))
+    # two opposite moves the game wants held together, which a D-pad cannot
+    # do: one button gives both (NVPW starts on Left and Right at once)
+    for k1, k2 in pairs:
+        if k1 in pad and k2 in pad and {pad[k1], pad[k2]} in ({"LEFT", "RIGHT"}, {"UP", "DOWN"}) \
+                and slots:
+            lines.append((slots.pop(0), [k1, k2], "both at once"))
     # the attack (fire, shoot...) goes on B, always: with a jump it is there
     # already; with none, A and B trade (or it moves to B, alone)
     # -- or, after two jumps, from its chord (Rolling Bird: jump, super jump, shoot)

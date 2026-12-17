@@ -59,7 +59,9 @@ and, for the details, [docs/engine.md](../docs/engine.md).
   where drawn and the same logs.
 - **Sound.** The runner's mix at 22,050 Hz, summed to mono, scaled by the
   menu volume, one DMA half-buffer per game frame; the loop is paced by the
-  firmware at the room's speed.
+  firmware at the room's speed. Muted, the ring is played at volume 0, so
+  it keeps draining: with the firmware's "silent" flag it did not, and
+  every game ran at ~14 frames a second with the volume at 0.
 - **Keys.** `/roms/gmr/<pack name>.keys`, a text file beside the pack, maps
   the buttons to the game's keys (`src/keymap.c`): `A = Z`, `GAME = ENTER`,
   and chords whose last button fires them while the others are held --

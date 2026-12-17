@@ -313,7 +313,12 @@ static void audio_submit(void)
         vol = common_emu_sound_get_volume();  /* 0..255 */
         gmr_snd_vol = (uint32_t)vol;
     }
-    pcm_audio_set(vol, !gmr_snd_muted);
+    /* muted: played at volume 0, never with play = 0 -- the firmware's
+       pcm_fill then writes silence WITHOUT taking from the ring, the ring
+       stays full and audio_pace() waited out its 200 ms every few frames:
+       every game at ~14 frames a second with the volume at 0, on the
+       console, and the sound "restarted" ~4 times a second */
+    pcm_audio_set(gmr_snd_muted ? 0 : vol, 1);
     pcm_audio_enable(1);                     /* in case the menu restarted the DMA */
     {   /* each DMA half takes frame_n samples; what it did not find was silence */
         uint32_t e = dma_counter;
