@@ -1015,6 +1015,7 @@ static bool glyph_cover;
    AREA_W: draw_img8_area draws only into the framebuffer (it needs a scale
    under 1, which a surface target never has), at most the panel's width. */
 #define AREA_W 640
+#define ROT_MAX 12288                   /* draw_img8_rot: the most pixels of image it decodes */
 #define SCR_N 1024
 #ifndef TRI_N
 #define TRI_N SCR_N                 /* draw_triangle's rows a piece (a test sets it smaller) */
@@ -1025,6 +1026,7 @@ static union {
     int16_t colmap16[SCR_N];                                     /* draw_img8_scaled */
     struct { int32_t colmap[SCR_N]; uint8_t alut[256]; } rgba;   /* draw_part_rot, RGBA */
     struct { int16_t sxa[TRI_N], sxb[TRI_N]; } tri;             /* draw_triangle */
+    uint8_t img[ROT_MAX + 4096];                                 /* draw_img8_rot: the image, a row */
 } scr;
 
 /* A glyph drawn smaller: each target pixel gets the glyph pixels it covers,
@@ -1179,6 +1181,58 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
     return true;
 }
 
+/* A rotated image: the general loop's inverse map and test, a pixel at a
+   time, the same arithmetic, so the same pixels -- but the part of the image
+   it can reach decoded once, not a row each time the sampled row changes,
+   and an opaque entry stored straight, not through plot(). Neo-Gensokyo
+   draws some 260 rotated bullets a frame: over half its work on the PC. */
+static bool draw_img8_rot(Src *s, int sx, int sy, int sw, int sh, double px, double py,
+                          double X0, double Y0, double xs, double ys, double ca, double sa,
+                          int dx0, int dx1, int dy0, int dy1, uint32_t blend, double alpha)
+{
+    const Tpag *t = s->t;
+    int iw = s->m.w < t->tw ? s->m.w : t->tw, ih = s->m.h < t->th ? s->m.h : t->th;
+    /* the image's columns and rows the rectangle covers */
+    int c0 = sx - t->tx, c1 = sx + sw - 1 - t->tx, r0 = sy - t->ty, r1 = sy + sh - 1 - t->ty;
+    if (c0 < 0) c0 = 0;
+    if (r0 < 0) r0 = 0;
+    if (c1 > iw - 1) c1 = iw - 1;
+    if (r1 > ih - 1) r1 = ih - 1;
+    if (c0 > c1 || r0 > r1) return true;         /* nothing stored there */
+    int bw = c1 - c0 + 1, bh = r1 - r0 + 1;
+    if (bw * bh > ROT_MAX || s->m.w > 4096) return false;
+    uint8_t *img = scr.img, *row = scr.img + ROT_MAX;
+    for (int r = 0; r < bh; r++) {
+        img8_row_part(&s->m, r0 + r, row, c0, c1 + 1);
+        memcpy(img + r * bw, row + c0, (size_t)bw);
+    }
+    s->row = -1;
+    const int mode = put_mode(&s->m, blend, alpha);
+    for (int Y = dy0; Y < dy1; Y++) {
+        double dy = Y + 0.5 - Y0;
+        uint16_t *d16 = mode == PUT_565 ? &R->tgt16[Y * R->fb16_stride] : NULL;
+        for (int X = dx0; X < dx1; X++) {
+            double dx = X + 0.5 - X0;
+            double u = (ca * dx - sa * dy) / xs + px;     /* inverse map */
+            double v = (sa * dx + ca * dy) / ys + py;
+            if (u < 0 || v < 0 || u >= sw || v >= sh) continue;
+            int tx = sx + (int)u - t->tx, ty = sy + (int)v - t->ty;
+            if (tx < c0 || ty < r0 || tx > c1 || ty > r1) continue;
+            int idx = img[(ty - r0) * bw + (tx - c0)];
+            if (!idx) continue;
+            if (d16 && (dpal[idx] >> 24) == 255) {    /* plot()'s store of an opaque pixel */
+                d16[X] = dpal16[idx];
+                if (draw_count_pixels) R->st_pixels++;
+                continue;
+            }
+            uint32_t c;
+            memcpy(&c, s->m.pal + 4 * idx, 4);
+            plot(X, Y, c, blend, alpha);
+        }
+    }
+    return true;
+}
+
 /* Draw the rectangle (sx,sy,sw,sh) of a texture entry's FULL bounds (bw x
    bh, of which only tw x th at tx,ty is stored). The rectangle's point
    (px,py), relative to its corner, lands at room position (x,y); it is
@@ -1188,6 +1242,11 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
                    uint32_t blend, double alpha)
 {
     if (!t || xs == 0 || ys == 0 || sw <= 0 || sh <= 0 || skipping()) return;
+    /* an alpha that leaves no pixel any (plot()'s (int)(a * alpha) is 0 for
+       every entry, a <= 255): nothing to walk. Neo-Gensokyo draws a
+       full-screen additive sprite at alpha 0 every frame -- 77,000 pixels
+       through plot() to store none, a third of its work on the PC */
+    if ((int)(255 * alpha) <= 0) return;
     double a = angle == 0 ? 0 : fmod(angle, 360) * M_PI / 180;   /* fmod is a call */
     double ca = a ? cos(a) : 1, sa = a ? sin(a) : 0;
     double X0 = x + draw_ox, Y0 = y + draw_oy;
@@ -1230,6 +1289,10 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
     if (s.img8 && a == 0 &&
         draw_img8_scaled(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
                          blend, alpha))
+        return;
+    if (s.img8 && a != 0 &&
+        draw_img8_rot(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, ca, sa, dx0, dx1, dy0, dy1,
+                      blend, alpha))
         return;
     if (!s.img8 && a == 0 && dx1 - dx0 <= SCR_N) {
         /* an RGBA page (a surface) unrotated: the loop below with the
@@ -1421,6 +1484,7 @@ static void rect_px(int xa, int ya, int xb, int yb, uint32_t c, double alpha)
     if (yb >= R->tgt_h) yb = R->tgt_h - 1;
     if (xa > xb || ya > yb) return;
     uint32_t src = (c & 0xFFFFFF) | 0xFF000000u;
+    if ((int)(255 * alpha) <= 0) return;        /* plot() would store none */
     if (R->blend_mode == 5 && rect_ext(xa, ya, xb, yb, c, alpha)) return;
     if (R->blend_mode != 0) {
         for (int y = ya; y <= yb; y++)
