@@ -1847,6 +1847,88 @@ void draw_line(double x1, double y1, double x2, double y2, uint32_t c, double al
     }
 }
 
+/* room row r's span on the target, as draw_triangle's walk works it out:
+   false when the row's centre is outside the triangle or the span empty */
+static inline bool tri_span(const double *px, const double *py, const double *em,
+                            double ymin, double ymax, int r, double sc, int *a2, int *b2)
+{
+    double y = r + 0.5;
+    if (y < ymin || y >= ymax) return false;
+    double lo = 1e30, hi = -1e30;
+    for (int k = 0; k < 3; k++) {
+        int j = k == 2 ? 0 : k + 1;
+        double e0 = py[k], e1 = py[j];
+        if ((y < e0) == (y < e1)) continue;
+        double x = px[k] + (y - e0) * em[k];
+        if (x < lo) lo = x;
+        if (x > hi) hi = x;
+    }
+    if (lo > hi) return false;
+    double l = ceil(lo - 0.5), h = ceil(hi - 0.5) - 1;
+    if (h < l) return false;
+    int a = (int)floor((l + draw_ox) * sc), b = (int)ceil((h + 1 + draw_ox) * sc) - 1;
+    if (b < a) b = a;
+    if (a < -16384) a = -16384;
+    if (b > 16383) b = 16383;
+    *a2 = a; *b2 = b;
+    return true;
+}
+
+/* A triangle drawn smaller (sc < 1): each target row Y is the union of the
+   spans of the room rows that land on it -- [ra, rb], found by two pointers
+   walking the rows once -- but only the ends of that run, and the rows
+   either side of the middle vertex, are worked out: the triangle's left
+   edge is convex in y and its right concave, so the leftmost and rightmost
+   of the run's spans are among those (and each end's span is monotone in
+   its edge). Pac-Man ROM's line-of-sight shadow at 0.34 put ~3 room rows
+   on each target row, every one worked out: 42% of its maze on the
+   console. A run with an empty row inside it (a sliver) is walked whole. */
+static void tri_rows(const double *px, const double *py, const double *em, double ymin,
+                     double ymax, int r0, int r1, int Y0, int Y1, double sc, uint32_t c,
+                     double alpha)
+{
+    /* the middle vertex's y: the rows either side of it are candidates */
+    double ys[3] = { py[0], py[1], py[2] };
+    double ymid = ys[0] + ys[1] + ys[2] - fmin(ys[0], fmin(ys[1], ys[2])) - fmax(ys[0], fmax(ys[1], ys[2]));
+    int rm = (int)floor(ymid - 0.5);             /* rm + 0.5 <= ymid < rm + 1.5 */
+    /* rows that end above Y0 never reach it: start a little before it */
+    int rs = (int)floor(Y0 / sc - draw_oy) - 2;
+    int ra = rs > r0 ? rs : r0, rb = ra - 1;
+    for (int Y = Y0; Y <= Y1; Y++) {
+        /* ra: the first row whose target rows reach Y; rb: the last that starts at or before it */
+        while (ra <= r1) {
+            int yb = (int)ceil((ra + 1 + draw_oy) * sc) - 1, ya = (int)floor((ra + draw_oy) * sc);
+            if (yb < ya) yb = ya;
+            if (yb >= Y) break;
+            ra++;
+        }
+        while (rb + 1 <= r1 && (int)floor((rb + 1 + draw_oy) * sc) <= Y) rb++;
+        if (ra > rb) continue;
+        int a2, b2, xa = INT32_MAX, xb = INT32_MIN;
+        int va = ra, vb = rb;
+        while (va <= vb && !tri_span(px, py, em, ymin, ymax, va, sc, &a2, &b2)) va++;
+        if (va > vb) continue;
+        xa = a2; xb = b2;
+        while (vb > va && !tri_span(px, py, em, ymin, ymax, vb, sc, &a2, &b2)) vb--;
+        if (vb > va) { if (a2 < xa) xa = a2; if (b2 > xb) xb = b2; }
+        bool whole = false;
+        for (int r = rm; r <= rm + 1 && !whole; r++) {
+            if (r <= va || r >= vb) continue;
+            if (tri_span(px, py, em, ymin, ymax, r, sc, &a2, &b2)) {
+                if (a2 < xa) xa = a2;
+                if (b2 > xb) xb = b2;
+            } else whole = true;
+        }
+        if (whole)                               /* a sliver: every row of the run */
+            for (int r = va + 1; r < vb; r++)
+                if (tri_span(px, py, em, ymin, ymax, r, sc, &a2, &b2)) {
+                    if (a2 < xa) xa = a2;
+                    if (b2 > xb) xb = b2;
+                }
+        rect_px(xa, Y, xb, Y, c, alpha);
+    }
+}
+
 void draw_triangle(double x1, double y1, double x2, double y2, double x3, double y3,
                    bool outline, uint32_t c, double alpha)
 {
@@ -1886,6 +1968,10 @@ void draw_triangle(double x1, double y1, double x2, double y2, double x3, double
     for (int k = 0; k < 3; k++) {
         int j = (k + 1) % 3;
         em[k] = py[j] != py[k] ? (px[j] - px[k]) / (py[j] - py[k]) : 0;
+    }
+    if (sc < 1) {                                /* each target row from its room rows' ends */
+        tri_rows(px, py, em, ymin, ymax, r0, r1, Y0, Y1, sc, c, alpha);
+        return;
     }
     /* in pieces of TRI_N target rows, the tables' height (a surface can be
        taller than the panel) */
