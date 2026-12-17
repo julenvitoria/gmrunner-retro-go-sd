@@ -664,17 +664,25 @@ void draw_rebase(const Rebase *r)
     for (int k = 0; k < R->nximg; k++) REBASE(r, R->ximg[k]);   /* a strip's image, in the pack */
 }
 
-static void draw_palette(const Img8 *m, double alpha)
+static void draw_palette(const Img8 *m, double alpha, uint32_t tint)
 {
     static double last_alpha;
-    if (m->pal == pal_last && alpha == last_alpha) return;
+    static uint32_t last_tint;
+    tint &= 0xFFFFFF;
+    if (m->pal == pal_last && alpha == last_alpha && tint == last_tint) return;
     pal_last = m->pal;
     last_alpha = alpha;
+    last_tint = tint;
     int n = m->npal < 256 ? m->npal : 256;
     dopaque = true;
     for (int k = 0; k < n; k++) {
         uint32_t c;
         memcpy(&c, m->pal + 4 * k, 4);
+        if (tint != 0xFFFFFF) {                  /* plot()'s tint, on the entry */
+            uint32_t r = (c & 0xFF) * (tint & 0xFF) / 255, g = ((c >> 8) & 0xFF) * ((tint >> 8) & 0xFF) / 255;
+            uint32_t b = ((c >> 16) & 0xFF) * ((tint >> 16) & 0xFF) / 255;
+            c = (c & 0xFF000000u) | r | g << 8 | b << 16;
+        }
         int a = alpha == 1 ? (int)(c >> 24) : (int)(((c >> 24) & 0xFF) * alpha);
         if (a < 0) a = 0;
         if (a > 255) a = 255;
@@ -820,8 +828,13 @@ enum { PUT_PLOT, PUT_565, PUT_32 };
 
 static int put_mode(const Img8 *m, uint32_t tint, double alpha)
 {
-    if (!simple_draw(tint, alpha)) return PUT_PLOT;
-    draw_palette(m, alpha);
+    if (R->blend_mode != 0) return PUT_PLOT;
+    draw_palette(m, alpha, tint);
+    /* tinted: through the tinted palette only when every entry is opaque --
+       plot()'s tint then its store, the same pixels; a translucent entry
+       would take the 565 mix's 1/32 steps where plot() blends exactly.
+       Pentasma tints its stars and radar a frame: a third of its work. */
+    if ((tint & 0xFFFFFF) != 0xFFFFFF && !dopaque) return PUT_PLOT;
     return R->tgt16 ? PUT_565 : PUT_32;
 }
 
