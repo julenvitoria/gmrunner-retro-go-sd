@@ -1032,6 +1032,7 @@ static bool glyph_cover;
 #define AREA_W 640
 #define ROT_MAX 12288                   /* draw_img8_rot: the most pixels of image it decodes */
 #define SCR_N 1024
+#define TRI_TAB 512                     /* tri_rows' table: target rows (the panel has 240) */
 #ifndef TRI_N
 #define TRI_N SCR_N                 /* draw_triangle's rows a piece (a test sets it smaller) */
 #endif
@@ -1891,18 +1892,48 @@ static void tri_rows(const double *px, const double *py, const double *em, doubl
     double ys[3] = { py[0], py[1], py[2] };
     double ymid = ys[0] + ys[1] + ys[2] - fmin(ys[0], fmin(ys[1], ys[2])) - fmax(ys[0], fmax(ys[1], ys[2]));
     int rm = (int)floor(ymid - 0.5);             /* rm + 0.5 <= ymid < rm + 1.5 */
+    /* which room rows land on each target row depends on the scale and the
+       view alone, not on the triangle: worked out once into a table for
+       all of a frame's triangles (the walk below was a third of Pac-Man
+       ROM's draw_triangle on the console -- found in its disassembly by the
+       other session), each triangle's run its [r0, r1] part of it */
+    static struct { double sc, oy; int h, base; int16_t ra[TRI_TAB], rb[TRI_TAB]; } tt;   /* sc 0: none yet */
+    bool tab = R->tgt_h <= TRI_TAB;
+    if (tab && (tt.sc != sc || tt.oy != draw_oy || tt.h != R->tgt_h)) {
+        tt.sc = sc; tt.oy = draw_oy; tt.h = R->tgt_h;
+        int rs = (int)floor(0 / sc - draw_oy) - 2;
+        tt.base = rs;
+        int a = rs, b = rs - 1;
+        for (int Y = 0; Y < tt.h; Y++) {
+            for (;;) {
+                int yb = (int)ceil((a + 1 + draw_oy) * sc) - 1, ya = (int)floor((a + draw_oy) * sc);
+                if (yb < ya) yb = ya;
+                if (yb >= Y) break;
+                a++;
+            }
+            while ((int)floor((b + 1 + draw_oy) * sc) <= Y) b++;
+            tt.ra[Y] = (int16_t)(a - rs);
+            tt.rb[Y] = (int16_t)(b - rs);
+        }
+    }
     /* rows that end above Y0 never reach it: start a little before it */
     int rs = (int)floor(Y0 / sc - draw_oy) - 2;
     int ra = rs > r0 ? rs : r0, rb = ra - 1;
     for (int Y = Y0; Y <= Y1; Y++) {
-        /* ra: the first row whose target rows reach Y; rb: the last that starts at or before it */
-        while (ra <= r1) {
-            int yb = (int)ceil((ra + 1 + draw_oy) * sc) - 1, ya = (int)floor((ra + draw_oy) * sc);
-            if (yb < ya) yb = ya;
-            if (yb >= Y) break;
-            ra++;
+        if (tab) {                               /* the run, from the table */
+            ra = tt.base + tt.ra[Y]; rb = tt.base + tt.rb[Y];
+            if (ra < r0) ra = r0;
+            if (rb > r1) rb = r1;
+        } else {
+            /* ra: the first row whose target rows reach Y; rb: the last that starts at or before it */
+            while (ra <= r1) {
+                int yb = (int)ceil((ra + 1 + draw_oy) * sc) - 1, ya = (int)floor((ra + draw_oy) * sc);
+                if (yb < ya) yb = ya;
+                if (yb >= Y) break;
+                ra++;
+            }
+            while (rb + 1 <= r1 && (int)floor((rb + 1 + draw_oy) * sc) <= Y) rb++;
         }
-        while (rb + 1 <= r1 && (int)floor((rb + 1 + draw_oy) * sc) <= Y) rb++;
         if (ra > rb) continue;
         int a2, b2, xa = INT32_MAX, xb = INT32_MIN;
         int va = ra, vb = rb;
