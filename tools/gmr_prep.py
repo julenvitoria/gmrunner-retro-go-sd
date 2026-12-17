@@ -331,6 +331,21 @@ def prepare(a, log):
             include = None
 
         import pack                                   # numpy, Pillow: only now
+        if include and os.path.isfile(src) and not src.lower().endswith(ARCHIVE_EXT):
+            # a loose data file: everything beside it goes in as the game's included files
+            # (texts, fonts, settings the game opens by name) -- say what, in case the
+            # folder holds other things too
+            n, size = 0, 0
+            for d, _, files in os.walk(include):
+                for f in files:
+                    if f.lower() not in pack.SKIP and not f.lower().endswith(pack.SKIP_EXT):
+                        n += 1
+                        size += os.path.getsize(os.path.join(d, f))
+            if n:
+                warnings.append(f"every file beside {os.path.basename(data)} went in as the game's "
+                                f"included files: {n} files, {size / 1e6:.1f} MB, from {include} "
+                                f"(subfolders too). If that folder holds other things, keep the game "
+                                f"in a folder of its own, or pass the game's .zip as downloaded")
         rate, music_ogg, music, music_s = choose_music(pack, data, a, log)
 
         stats = pack.build_pack(data, out, a.ogg_max, rate, include, log=log, music_ogg=music_ogg,
