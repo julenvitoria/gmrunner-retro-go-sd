@@ -351,6 +351,21 @@ static void img8_window(Img8 *m, int x0, int w)
     m->w = w;
 }
 
+/* a run's bytes: short runs (most of an image's: a pixel-art sprite's
+   rows are runs of a few pixels) in a loop, long ones by the library.
+   memset and memcpy called for every run were 20 to 44% of Frantic
+   Dimension's, Chip 'n Dale's and Rolling Bird's time on the console. */
+static inline void run_fill(uint8_t *d, int v, int n)
+{
+    if (n > 16) { memset(d, v, (size_t)n); return; }
+    for (int k = 0; k < n; k++) d[k] = (uint8_t)v;
+}
+static inline void run_copy(uint8_t *d, const uint8_t *s, int n)
+{
+    if (n > 16) { memcpy(d, s, (size_t)n); return; }
+    for (int k = 0; k < n; k++) d[k] = s[k];
+}
+
 /* decode row y into idx[0..w) (0 = transparent) */
 static void img8_row_window(const Img8 *m, int y, uint8_t *idx);
 static void img8_row(const Img8 *m, int y, uint8_t *idx)
@@ -365,16 +380,16 @@ static void img8_row(const Img8 *m, int y, uint8_t *idx)
         int n = (c & 0x7F) + 1;
         if (!(c & 0x80)) {                       /* skip */
             if (x + n > m->w) n = m->w - x;
-            memset(idx + x, 0, n);
+            run_fill(idx + x, 0, n);
         } else if (!(c & 0x40)) {                /* literal */
             n = (c & 0x3F) + 1;
             if (x + n > m->w) n = m->w - x;
-            memcpy(idx + x, r, n);
+            run_copy(idx + x, r, n);
             r += (c & 0x3F) + 1;
         } else {                                 /* repeat */
             n = (c & 0x3F) + 1;
             if (x + n > m->w) n = m->w - x;
-            memset(idx + x, *r++, n);
+            run_fill(idx + x, *r++, n);
         }
         x += n;
     }
@@ -397,20 +412,20 @@ static void img8_row_part(const Img8 *m, int y, uint8_t *idx, int c0, int c1)
             n = (c & 0x7F) + 1;
             if (x + n > a) {
                 int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
-                if (hi > lo) memset(idx + lo - m->x0, 0, (size_t)(hi - lo));
+                if (hi > lo) run_fill(idx + lo - m->x0, 0, hi - lo);
             }
         } else if (!(c & 0x40)) {                /* literal */
             n = (c & 0x3F) + 1;
             if (x + n > a) {
                 int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
-                if (hi > lo) memcpy(idx + lo - m->x0, r + (lo - x), (size_t)(hi - lo));
+                if (hi > lo) run_copy(idx + lo - m->x0, r + (lo - x), hi - lo);
             }
             r += n;
         } else {                                 /* repeat */
             n = (c & 0x3F) + 1;
             if (x + n > a) {
                 int lo = x > a ? x : a, hi = x + n < b ? x + n : b;
-                if (hi > lo) memset(idx + lo - m->x0, *r, (size_t)(hi - lo));
+                if (hi > lo) run_fill(idx + lo - m->x0, *r, hi - lo);
             }
             r++;
         }
@@ -1048,6 +1063,7 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
     if (n > AREA_W || xs <= 0 || ys <= 0) return false;
     int iw = s->m.w < t->tw ? s->m.w : t->tw, ih = s->m.h < t->th ? s->m.h : t->th;
     int ox = sx - t->tx, oy = sy - t->ty;        /* source -> image coordinates */
+    int cmin = 1 << 30, cmax = -1;             /* the image columns read: the glyph's, not the atlas row */
     bool any = false;
     for (int k = 0; k < n; k++) {
         double u0 = (dx0 + k - X0) / xs + px, u1 = (dx0 + k + 1 - X0) / xs + px;
@@ -1059,8 +1075,11 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
         if (b + ox > iw - 1) b = iw - 1 - ox;
         clo[k] = (int16_t)a; chi[k] = (int16_t)b;
         any |= a <= b;
+        if (a <= b && a + ox < cmin) cmin = a + ox;   /* image columns */
+        if (a <= b && b + ox > cmax) cmax = b + ox;
     }
     if (!any) return true;
+    int part = -1;                               /* the row this call decoded (a part of) */
     float area = (float)(1.0 / (xs * ys));       /* source pixels per target pixel */
     for (int Y = dy0; Y < dy1; Y++) {
         double v0 = (Y - Y0) / ys + py, v1 = (Y + 1 - Y0) / ys + py;
@@ -1078,7 +1097,11 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
             float wy = (float)(fmin(r + 1, v1) - fmax(r, v0));
             if (wy <= 0) continue;
             int ty = r + oy;
-            if (ty != s->row) { img8_row(&s->m, ty, s->idx); s->row = ty; }
+            if (ty != s->row && ty != part) {       /* the columns read, not the font atlas's row */
+                img8_row_part(&s->m, ty, s->idx, cmin, cmax + 1);
+                part = ty;
+                s->row = cmin <= 0 && cmax + 1 >= s->m.w ? ty : -1;
+            }
             for (int k = 0; k < n; k++)
                 for (int c = clo[k]; c <= chi[k]; c++) {
                     int idx = s->idx[c + ox];
