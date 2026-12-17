@@ -1153,6 +1153,68 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
         draw_img8_scaled(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
                          blend, alpha))
         return;
+    if (!s.img8 && a == 0 && dx1 - dx0 <= 2048) {
+        /* an RGBA page (a surface) unrotated: the loop below with the
+           texel's column worked out once a column and its row once a row,
+           not per pixel -- the same arithmetic, so the same pixels. Pac-Man
+           ROM's two screen-sized CRT surfaces, drawn translucent every frame,
+           were a third of its work on the PC. */
+        static int32_t colmap[2048];
+        const Tpag *t = s.t;
+        /* on the panel, plain blending, no tint, inside the target: plot()'s
+           per-pixel checks and its double alpha left out */
+        bool fast = R->tgt16 && R->blend_mode == 0 && (blend & 0xFFFFFF) == 0xFFFFFF &&
+                    dx0 >= 0 && dy0 >= 0 && dx1 <= R->tgt_w && dy1 <= R->tgt_h;
+        static int alut[256];
+        if (fast) {
+            for (int k = 0; k < 256; k++) {
+                int a = (int)(k * alpha);
+                alut[k] = a > 255 ? 255 : a;
+            }
+        }
+        for (int X = dx0; X < dx1; X++) {
+            double u = (X + 0.5 - X0) / xs + px;
+            int c = -1;
+            if (!(u < 0 || u >= sw)) {
+                int tx = sx + (int)u - t->tx;
+                if (tx >= 0 && tx < t->tw) c = t->sx + tx * t->sw / t->tw;
+            }
+            colmap[X - dx0] = c;
+        }
+        for (int Y = dy0; Y < dy1; Y++) {
+            double v = (Y + 0.5 - Y0) / ys + py;
+            if (v < 0 || v >= sh) continue;
+            int ty = sy + (int)v - t->ty;
+            if (ty < 0 || ty >= t->th) continue;
+            const uint32_t *row = s.pg + (size_t)(t->sy + ty * t->sh / t->th) * s.pw;
+            if (fast) {                          /* plot() and blend16() for this case, inline */
+                uint16_t *d = &R->tgt16[Y * R->fb16_stride];
+                for (int X = dx0; X < dx1; X++) {
+                    int c = colmap[X - dx0];
+                    if (c < 0) continue;
+                    uint32_t p = row[c];
+                    int a = alut[p >> 24];
+                    if (a <= 0) continue;
+                    R->st_pixels++;
+                    int r = p & 0xFF, g = (p >> 8) & 0xFF, b = (p >> 16) & 0xFF;
+                    if (a >= 255) { d[X] = to565(r, g, b); continue; }
+                    int q = d[X];
+                    int dr = (q >> 8 & 0xF8) | q >> 13, dg = (q >> 3 & 0xFC) | (q >> 9 & 3);
+                    int db = (q << 3 & 0xF8) | (q >> 2 & 7);
+                    dr += (r - dr) * a / 255;
+                    dg += (g - dg) * a / 255;
+                    db += (b - db) * a / 255;
+                    d[X] = to565(dr, dg, db);
+                }
+                continue;
+            }
+            for (int X = dx0; X < dx1; X++) {
+                int c = colmap[X - dx0];
+                if (c >= 0) plot(X, Y, row[c], blend, alpha);
+            }
+        }
+        return;
+    }
     for (int Y = dy0; Y < dy1; Y++) {
         double dy = Y + 0.5 - Y0;
         for (int X = dx0; X < dx1; X++) {
@@ -1221,6 +1283,57 @@ void draw_rect(double x1, double y1, double x2, double y2, uint32_t c, double al
     rect_px(xa, ya, xb, yb, c, alpha);
 }
 
+/* rect_px with the factor blend (mode 5): one colour on every pixel, so
+   each channel's result depends on that channel of the pixel alone -- when
+   neither factor reads the destination's alpha -- and is looked up in a
+   table built once for the colour, alpha and factors. plot() worked it out
+   a channel at a time through bm_mix: Tempus Locus's light, three circles
+   a frame subtracted from a 960x720 surface row by row, was over half its
+   work on the PC. The same values: the table is bm_mix's. */
+static bool rect_ext(int xa, int ya, int xb, int yb, uint32_t c, double alpha)
+{
+    int bs = R->bm_src, bd = R->bm_dst;
+    if (bs == 7 || bs == 8 || bs == 11 || bd == 7 || bd == 8 || bd == 11) return false;
+    int a = (int)(255 * alpha);                 /* plot()'s, for an opaque source */
+    if (a <= 0) return true;
+    if (a > 255) a = 255;
+    int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+    static uint8_t lr[256], lg[256], lb[256], la[256];
+    static int key[6] = { -1 };
+    if (key[0] != r || key[1] != g || key[2] != b || key[3] != a || key[4] != bs || key[5] != bd) {
+        for (int d = 0; d < 256; d++) {
+            lr[d] = (uint8_t)bm_mix(r, d, a, 0);
+            lg[d] = (uint8_t)bm_mix(g, d, a, 0);
+            lb[d] = (uint8_t)bm_mix(b, d, a, 0);
+            la[d] = (uint8_t)bm_mix(a, d, a, d);
+        }
+        key[0] = r; key[1] = g; key[2] = b; key[3] = a; key[4] = bs; key[5] = bd;
+    }
+    R->st_pixels += (long)(xb - xa + 1) * (yb - ya + 1);
+    if (R->tgt16) {                             /* blend16's: channels widened to 8 bits */
+        for (int y = ya; y <= yb; y++) {
+            uint16_t *d = &R->tgt16[y * R->fb16_stride];
+            for (int x = xa; x <= xb; x++) {
+                int p = d[x];
+                int dr = (p >> 8 & 0xF8) | p >> 13, dg = (p >> 3 & 0xFC) | (p >> 9 & 3);
+                int db = (p << 3 & 0xF8) | (p >> 2 & 7);
+                d[x] = to565(lr[dr], lg[dg], lb[db]);
+            }
+        }
+        return true;
+    }
+    bool fb = R->tgt == R->fb;
+    for (int y = ya; y <= yb; y++) {
+        uint32_t *d = &R->tgt[y * R->tgt_w];
+        for (int x = xa; x <= xb; x++) {
+            uint32_t p = d[x];
+            d[x] = (uint32_t)lr[p & 0xFF] | (uint32_t)lg[(p >> 8) & 0xFF] << 8 |
+                   (uint32_t)lb[(p >> 16) & 0xFF] << 16 | (uint32_t)(fb ? 255 : la[p >> 24]) << 24;
+        }
+    }
+    return true;
+}
+
 /* the pixels [xa, xb] x [ya, yb] of the target, clipped to it */
 static void rect_px(int xa, int ya, int xb, int yb, uint32_t c, double alpha)
 {
@@ -1230,6 +1343,7 @@ static void rect_px(int xa, int ya, int xb, int yb, uint32_t c, double alpha)
     if (yb >= R->tgt_h) yb = R->tgt_h - 1;
     if (xa > xb || ya > yb) return;
     uint32_t src = (c & 0xFFFFFF) | 0xFF000000u;
+    if (R->blend_mode == 5 && rect_ext(xa, ya, xb, yb, c, alpha)) return;
     if (R->blend_mode != 0) {
         for (int y = ya; y <= yb; y++)
             for (int x = xa; x <= xb; x++) plot(x, y, src, 0xFFFFFF, alpha);
@@ -1550,43 +1664,76 @@ void draw_triangle(double x1, double y1, double x2, double y2, double x3, double
     int Y0 = (int)floor((r0 + draw_oy) * sc), Y1 = (int)ceil((r1 + 1 + draw_oy) * sc) - 1;
     if (Y0 < 0) Y0 = 0;
     if (Y1 > R->tgt_h - 1) Y1 = R->tgt_h - 1;
-    for (int Y = Y0; Y <= Y1; Y++) {
-        /* the room rows r that drew into Y: floor((r+oy)sc) <= Y < ceil((r+1+oy)sc) */
-        int ra = (int)floor(Y / sc - draw_oy - 1) + 1, rb = (int)ceil((Y + 1) / sc - draw_oy) - 1;
-        while (ra > r0 && (int)ceil((ra + draw_oy) * sc) > Y) ra--;  /* rounding: widen, */
-        while ((int)ceil((ra + 1 + draw_oy) * sc) - 1 < Y) ra++;     /* then exact */
-        while ((int)floor((rb + 1 + draw_oy) * sc) <= Y) rb++;
-        while ((int)floor((rb + draw_oy) * sc) > Y) rb--;
-        if (ra < r0) ra = r0;
-        if (rb > r1) rb = r1;
-        if (ra > rb) continue;
-        int xa = 1 << 30, xb = -(1 << 30);
-        for (int r = ra; r <= rb; r++) {         /* 1 row at scale 1, ~3 at Pac-Man's */
-            double y = r + 0.5;
-            if (y < ymin || y >= ymax) continue;
-            double lo = 1e30, hi = -1e30;
-            for (int k = 0; k < 3; k++) {
-                int j = (k + 1) % 3;
-                double ya = py[k], yb = py[j];
-                if ((y < ya) == (y < yb)) continue;
-                double x = px[k] + (y - ya) * (px[j] - px[k]) / (yb - ya);
-                if (x < lo) lo = x;
-                if (x > hi) hi = x;
-            }
-            if (lo > hi) continue;
-            double l = ceil(lo - 0.5), h = ceil(hi - 0.5) - 1;   /* room pixels */
-            if (h < l) continue;
-            int a2, b2;
-            if (sc == 1) { a2 = (int)(l + draw_ox); b2 = (int)(h + draw_ox); }
-            else {
-                a2 = (int)floor((l + draw_ox) * sc); b2 = (int)ceil((h + 1 + draw_ox) * sc) - 1;
-                if (b2 < a2) b2 = a2;
-            }
-            if (a2 < xa) xa = a2;
-            if (b2 > xb) xb = b2;
-        }
-        if (xa <= xb) rect_px(xa, Y, xb, Y, c, alpha);
+    if (Y0 > Y1) return;
+    /* the room rows that can reach a target row in Y0..Y1, one more each side */
+    if (sc != 1) {
+        int ra = (int)floor(Y0 / sc - draw_oy) - 1, rb = (int)ceil((Y1 + 1) / sc - draw_oy) + 1;
+        if (ra > r0) r0 = ra;
+        if (rb < r1) r1 = rb;
+    } else {
+        if (Y0 - (int)draw_oy - 1 > r0) r0 = Y0 - (int)draw_oy - 1;
+        if (Y1 - (int)draw_oy + 1 < r1) r1 = Y1 - (int)draw_oy + 1;
     }
+    /* Each target row once: walked in room rows, each row's span unioned
+       into the target rows it covers (floor((r+oy)sc) .. ceil((r+1+oy)sc)-1),
+       then each target row filled. Pac-Man ROM's line-of-sight shadow (~290
+       triangles a step reaching 2000 units past the room) filled 1,400 rows
+       a triangle, each screen row about three times at its 0.34 scale; the
+       per-target-row search for its room rows that replaced that was still a
+       third of the game's work on the PC. The same pixels. */
+    /* each edge's slope once: a division per edge, not per edge and row */
+    double em[3];
+    for (int k = 0; k < 3; k++) {
+        int j = (k + 1) % 3;
+        em[k] = py[j] != py[k] ? (px[j] - px[k]) / (py[j] - py[k]) : 0;
+    }
+    static int16_t sxa[2048], sxb[2048];
+    int H = Y1 - Y0 + 1;
+    if (H > 2048) H = 2048, Y1 = Y0 + H - 1;
+    for (int k = 0; k < H; k++) { sxa[k] = INT16_MAX; sxb[k] = INT16_MIN; }
+    bool any = false;
+    for (int r = r0; r <= r1; r++) {
+        double y = r + 0.5;
+        if (y < ymin || y >= ymax) continue;
+        int ya, yb;
+        if (sc == 1) ya = yb = r + (int)draw_oy;
+        else {
+            ya = (int)floor((r + draw_oy) * sc);
+            yb = (int)ceil((r + 1 + draw_oy) * sc) - 1;
+            if (yb < ya) yb = ya;
+        }
+        if (yb < Y0 || ya > Y1) continue;
+        double lo = 1e30, hi = -1e30;
+        for (int k = 0; k < 3; k++) {
+            int j = (k + 1) % 3;
+            double e0 = py[k], e1 = py[j];
+            if ((y < e0) == (y < e1)) continue;
+            double x = px[k] + (y - e0) * em[k];
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+        }
+        if (lo > hi) continue;
+        double l = ceil(lo - 0.5), h = ceil(hi - 0.5) - 1;   /* room pixels */
+        if (h < l) continue;
+        int a2, b2;
+        if (sc == 1) { a2 = (int)(l + draw_ox); b2 = (int)(h + draw_ox); }
+        else {
+            a2 = (int)floor((l + draw_ox) * sc); b2 = (int)ceil((h + 1 + draw_ox) * sc) - 1;
+            if (b2 < a2) b2 = a2;
+        }
+        if (a2 < -16384) a2 = -16384;
+        if (b2 > 16383) b2 = 16383;
+        if (ya < Y0) ya = Y0;
+        if (yb > Y1) yb = Y1;
+        for (int Y = ya; Y <= yb; Y++) {
+            if (a2 < sxa[Y - Y0]) sxa[Y - Y0] = (int16_t)a2;
+            if (b2 > sxb[Y - Y0]) sxb[Y - Y0] = (int16_t)b2;
+        }
+        any = true;
+    }
+    if (!any) return;
+    for (int k = 0; k < H; k++)
+        if (sxa[k] <= sxb[k]) rect_px(sxa[k], Y0 + k, sxb[k], Y0 + k, c, alpha);
 }
 
 #ifndef GMR_CONSOLE
