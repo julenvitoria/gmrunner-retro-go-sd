@@ -409,7 +409,27 @@ bool inst_unshare(Inst *i)
     return !i->vshape || vars_own(i, i->cap);
 }
 
+static Value *inst_var_find(Inst *i, int var, bool create);
+
 Value *inst_var(Inst *i, int var, bool create)
+{
+    /* where this instance's var was last found: right while the name at
+       that slot is still var (a slot never changes name once given one),
+       so a check of one key instead of a hash probe or a scan of an
+       instance's own names -- 90 instructions a look-up in Pac-Man ROM's
+       noise loop, 16% of its start-up pause on the PC */
+    static struct { const Inst *i; uint16_t var, k; } memo[256];   /* names are 16 bits (keys) */
+    unsigned mh = ((unsigned)(uintptr_t)i >> 4 ^ (unsigned)var * 2654435761u) >> 24;
+    if (memo[mh].i == i && memo[mh].var == (uint16_t)var) {
+        unsigned k = memo[mh].k;
+        if (k < i->nvs && inst_keys(i)[k] == var) return &i->vs[k];
+    }
+    Value *found = inst_var_find(i, var, create);
+    if (found) { memo[mh].i = i; memo[mh].var = (uint16_t)var; memo[mh].k = (uint16_t)(found - i->vs); }
+    return found;
+}
+
+static Value *inst_var_find(Inst *i, int var, bool create)
 {
     const VarShape *sh = i->vshape ? R->shapes[i->obj]->v[i->vshape - 1] : NULL;
     if (sh && sh->idx) {                         /* its names are the shape's first nvs */
