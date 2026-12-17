@@ -462,8 +462,12 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     int nenv = 0;
     Value ret = vreal(0);
 
+#ifdef GMR_CONSOLE                        /* the peak is the PC's --stats only */
+#define PUSH(v) do { if (sp >= limit) goto overflow; st[sp++] = (v); } while (0)
+#else
 #define PUSH(v) do { if (sp >= limit) goto overflow; st[sp++] = (v); \
                      if (sp > hw) hw = sp; } while (0)
+#endif
 #define POP() (sp > 0 ? st[--sp] : vreal(0))
 
     /* Threaded dispatch: every handler ends by decoding the next
@@ -473,8 +477,8 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
        handler takes only the fields it uses: T1 the type, LOW the low 16
        bits, BOFF a branch's signed word offset in 23 bits (bytecode 15
        leaves bit 23 clear on popenv's backward jump; 14 never needs it).
-       op is 0x10 + kind for bytecode 15's cmp (op14 gives it 0), up to
-       0x10F. */
+       op is 0x10 + kind for bytecode 15's cmp (op14 gives it 0xFD, whose
+       handler remaps it: the test was on every dispatch), up to 0x10F. */
 #define T1 ((int)((w >> 16) & 0xF))
 #define LOW ((int16_t)(w & 0xFFFF))
 #define BOFF ((int32_t)(w << 9) >> 9)
@@ -487,8 +491,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         if (pc >= n) goto done;                                      \
         w = ld32(&ins[pc]);                                          \
         COUNT_OP();                                                  \
-        op = op14[w >> 24];                                       \
-        if (op == 0) op = 0x10 + (int)((w >> 8) & 0xFF);             \
+        op = op14[w >> 24];                                          \
         goto *jt[op];                                                \
     } while (0)
 #pragma GCC diagnostic push
@@ -528,11 +531,15 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         [0xC0] = &&op_c0,
         [0xDA] = &&op_da,
         [0xFF] = &&op_ff,
+        [0xFD] = &&op_cmp15,
     };
 #pragma GCC diagnostic pop
     int pc = 0, op;
     uint32_t w;
     NEXT;
+    op_cmp15:                             /* bytecode 15's cmp: its kind as 14's op */
+        op = 0x10 + (int)((w >> 8) & 0xFF);
+        goto *jt[op];
     op_03: {                              /* conv t1 -> t2 */
         int t2 = (int)((w >> 20) & 0xF);
         if (sp > 0 && (t2 == 2 || t2 == 3) && vt(st[sp - 1]) == V_REAL)

@@ -260,9 +260,10 @@ typedef struct Game {
     int nimg; const uint8_t *img8; int img8_nt;  /* the IMG8 chunk: game_tpag_img() */
     uint8_t *audio_codec; uint32_t *audio_rate, *audio_frames;
     /* bytecode 15 renumbered the opcodes; the VM switches on bytecode-14
-       numbers, so every word's top byte goes through op14[]. 0 marks
+       numbers, so every word's top byte goes through op14[]. 0xFD marks
        bytecode 15's single cmp, whose kind (1..6 = lt..gt) is in bits 8-15
-       and becomes 0x10 + kind, which is exactly bytecode 14's clt..cgt. */
+       and becomes 0x10 + kind, which is exactly bytecode 14's clt..cgt
+       (vm.c's op_cmp15: the remap only on a cmp, not on every dispatch). */
     int bytecode; uint8_t op14[256];
     /* VARI/FUNC entries stay in the file: game_var_name()/game_func_name() */
     int nvars; const uint8_t *vari_tab; int vari_stride;
