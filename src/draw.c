@@ -1052,6 +1052,7 @@ static union {
    size (Dark Spasm's, Frantic Dimension's); lighting a pixel any glyph
    pixel touched kept them but fattened every stroke, until letters ran
    together (Choky Suppression's menus at 2/3: "BCATTER BHOT"). */
+__attribute__((optimize("no-tree-loop-distribute-patterns")))   /* keep the zeroing loop a loop */
 static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, double py,
                            double X0, double Y0, double xs, double ys, int dx0, int dx1,
                            int dy0, int dy1, uint32_t blend, double alpha)
@@ -1094,10 +1095,9 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
         if (r0 + oy < 0) r0 = -oy;
         if (r1 + oy > ih - 1) r1 = ih - 1 - oy;
         if (r0 > r1) continue;
-        memset(aa, 0, (size_t)n * sizeof aa[0]);
-        memset(ar, 0, (size_t)n * sizeof ar[0]);
-        memset(ag, 0, (size_t)n * sizeof ag[0]);
-        memset(ab, 0, (size_t)n * sizeof ab[0]);
+        /* a glyph's few columns: a loop, not four memset calls a row (memset
+           was 10% of Neo-Gensokyo's dialogue on the console) */
+        for (int k = 0; k < n; k++) aa[k] = ar[k] = ag[k] = ab[k] = 0;
         for (int r = r0; r <= r1; r++) {
             float wy = (float)(fmin(r + 1, v1) - fmax(r, v0));
             if (wy <= 0) continue;
