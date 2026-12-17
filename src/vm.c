@@ -326,7 +326,7 @@ static Value get_var(Frame *f, int var, int it, bool arr, int index)
         v_inc(*v);
         return *v;
     }
-    Inst *i = resolve_inst(f, it);
+    Inst *i = it == -1 ? f->self : resolve_inst(f, it);   /* self, the usual: no call */
     if (var_builtin[var] >= 0) {
         bool h;
         Value v = builtin_get(i, var_builtin[var], arr ? index : 0, &h);
@@ -361,7 +361,7 @@ static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
         slot = global_slot(var, true);
         if (!slot) { v_dec(val); return; }
     } else {
-        Inst *i = it == -5 ? f->self : resolve_inst(f, it);
+        Inst *i = it == -5 || it == -1 ? f->self : resolve_inst(f, it);
         if (var_builtin[var] >= 0 &&
             builtin_set(i, var_builtin[var], arr ? index : 0, val)) {
             v_dec(val);
@@ -427,6 +427,18 @@ static int64_t to_int(Value v) { return (int64_t)v_num(v); }
    no reference count, reads as itself, is true above 0.5. vm_run called
    v_dec, v_num, v_truthy and v_real out of line for every operand of every
    instruction; the string and array cases still go to them. */
+/* game_ref's common case inline: a pack's references are in the bytecode
+   (refs_inline), two words read; the chained form still goes to data.c.
+   Out of line it was ~4% of the interpreter's time on the console. */
+static inline int vm_ref(const Game *g, const uint32_t *ins)
+{
+    if (g->refs_inline) {
+        uint32_t w = ld32(ins), o = ld32(ins + 1);
+        int idx = (int)(o & 0x00FFFFFF);
+        return g->op14[w >> 24] == 0xDA ? (int)(idx | 0x40000000) : idx;
+    }
+    return game_ref(g, ins);
+}
 static inline void vdec(Value v) { int t = vt(v); if (t == V_STR || t == V_ARR) v_dec(v); }
 static inline double vnum(Value v) { return vt(v) == V_REAL ? v.r : v_num(v); }
 static inline bool vtruthy(Value v) { return vt(v) == V_REAL ? v.r > 0.5 : v_truthy(v); }
@@ -595,7 +607,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         NEXT;
     }
     op_41: {                              /* pop.v */
-        int ref = game_ref(g, &ins[pc]);
+        int ref = vm_ref(g, &ins[pc]);
         uint32_t opw = ld32(&ins[pc + 1]);
         int kind = (int)(opw >> 24);
         int it = LOW, index = 0;
@@ -696,7 +708,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         }
         case 0xF: PUSH(vreal(LOW)); pc++; break;
         case 5: {
-            int ref = game_ref(g, &ins[pc]);
+            int ref = vm_ref(g, &ins[pc]);
             uint32_t opw = ld32(&ins[pc + 1]);
             int kind = (int)(opw >> 24);
             int it = LOW, index = 0;
@@ -719,7 +731,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         NEXT;
     }
     op_da: {                              /* call */
-        int ref = game_ref(g, &ins[pc]);
+        int ref = vm_ref(g, &ins[pc]);
         if ((++R->st_calls & 255) == 0) gmr_poll();
         int argn = (uint16_t)LOW;
         Value args[16];
