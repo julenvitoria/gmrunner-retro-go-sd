@@ -222,10 +222,22 @@ static bool has_event(int obj, int type, int sub)
 
 /* -------------------------------------------------------------- instances */
 
+/* An instance by its id: what the last look-up of an id found, while the
+   list has lost no entry since (inst_epoch: an instance is freed only when
+   compact() drops it or a kept room is let go, and both raise it) and it is
+   not dead; else the scan. Frantic Dimension looks its instances up by id
+   thousands of times a frame: the scan alone was 15% of its work. */
 Inst *inst_by_id(int id)
 {
+    static struct { int id; uint32_t epoch; Inst *i; } memo[256];
+    unsigned h = (unsigned)id & 255u;
+    if (memo[h].i && memo[h].id == id && memo[h].epoch == inst_epoch && !memo[h].i->dead)
+        return memo[h].i;
     for (int k = 0; k < R->ninst; k++)
-        if (R->inst[k]->id == id && !R->inst[k]->dead) return R->inst[k];
+        if (R->inst[k]->id == id && !R->inst[k]->dead) {
+            memo[h].id = id; memo[h].epoch = inst_epoch; memo[h].i = R->inst[k];
+            return R->inst[k];
+        }
     return NULL;
 }
 
@@ -585,6 +597,9 @@ int target_list(int target, Inst *self, Inst *other, Inst ***out)
         if (i && i->active) l[n++] = i;
     } else if (target == -3 || (target >= 0 && target < R->g->nobjects)) {
         const uint8_t *set = target >= 0 ? object_set(target) : NULL;
+        /* none of the object's (or its children's) alive: no scan --
+           Pentasma's with() blocks name objects that are mostly not there */
+        if (target >= 0 && !target_any(target, self, other)) { *out = l; return 0; }
         for (int k = 0; k < R->ninst; k++) {
             Inst *i = R->inst[k];
             if (i->dead || !i->active) continue;
