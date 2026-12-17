@@ -442,7 +442,11 @@ def suggest(keys, title=""):
             lines.append((slots.pop(0), [k1, k2], "both at once"))
     # the attack (fire, shoot...) goes on B, always: with a jump it is there
     # already; with none, A and B trade (or it moves to B, alone)
-    # -- or, after two jumps, from its chord (Rolling Bird: jump, super jump, shoot)
+    # -- or, after two jumps, from its chord (Rolling Bird: jump, super jump, shoot).
+    # With no attack named, "button 1" is the fire button: Locomalito's games
+    # (Maldita Castilla, Gaurodan) keep fire in key_button1, jump in key_button2
+    if lines and not any(l[2] == "attack" for l in lines):
+        lines = [(b, ks, "attack" if what == "button 1" else what) for b, ks, what in lines]
     if lines and lines[0][2] == "attack":
         if len(lines) > 1:
             lines[0], lines[1] = ("A",) + lines[1][1:], ("B",) + lines[0][1:]
