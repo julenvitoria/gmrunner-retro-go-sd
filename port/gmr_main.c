@@ -280,6 +280,21 @@ static uint16_t snd_tail;
 
 static int ring_fill(void) { return (ring_head - ring_tail) & (RING - 1); }
 
+/* The game's clock and the sound's queue, apart. game_q is the sound the
+   GAME has made ahead of the DMA, a frame's worth a frame: it says whether
+   the game is behind (draw or not) and paces it. The ring can hold more:
+   a game slower than its speed -- Pac-Man ROM at ~19 frames of its 30 on
+   the console -- made 33 ms of sound a frame for 50 ms of the DMA's, and
+   the speaker played it in bursts with gaps between. Now each frame tops
+   the ring up to more than the DMA has taken in the longest recent frame,
+   the voices advancing in real time to fill it: continuous sound, at its
+   pitch, a little ahead of a slow game -- GameMaker's own sound runs in
+   real time, not in frames. Only a frame that finds the game behind (the
+   DMA took all it had made) tops up: a game at speed is as before. */
+static int game_q;                          /* samples */
+static int snd_peak;                        /* the most the DMA took between two frames, decaying */
+static int game_fill(void) { return game_q - (int)(dma_counter - snd_edges) * frame_n; }
+
 static void audio_restart(void)
 {
     frame_n = SAMPLE_RATE / speed;
@@ -292,12 +307,35 @@ static void audio_restart(void)
     pcm_audio_enable(1);
     snd_edges = dma_counter;
     snd_tail = ring_tail;
+    game_q = 0;
+    snd_peak = 0;
 }
 
 static void audio_release(void)
 {
     pcm_audio_enable(0);
     audio_stop_playing();
+}
+
+/* n samples of mix[] (stereo) into the ring, mono, if they fit; the peaks */
+static void ring_put(int n, int vol)
+{
+    if (ring_fill() + n >= RING) return;         /* cannot happen while paced */
+    uint16_t h = ring_head;
+    int mp = 0, op = 0;
+    for (int k = 0; k < n; k++) {
+        int s = (mix[2 * k] + mix[2 * k + 1]) >> 1;
+        ring[h] = (int16_t)s;
+        h = (uint16_t)((h + 1) & (RING - 1));
+        int m = mix[2 * k] < 0 ? -mix[2 * k] : mix[2 * k];
+        if (m > mp) mp = m;
+        int o = (s < 0 ? -s : s) * vol >> 8;
+        if (o > op) op = o;
+    }
+    __asm__ volatile("" ::: "memory");      /* the samples before the head that shows them */
+    ring_head = h;
+    if (mp) gmr_snd_mixpeak = (uint32_t)mp;
+    if (op) gmr_snd_outpeak = (uint32_t)op;
 }
 
 static void audio_submit(void)
@@ -320,34 +358,40 @@ static void audio_submit(void)
        console, and the sound "restarted" ~4 times a second */
     pcm_audio_set(gmr_snd_muted ? 0 : vol, 1);
     pcm_audio_enable(1);                     /* in case the menu restarted the DMA */
+    int due, held;
     {   /* each DMA half takes frame_n samples; what it did not find was silence */
         uint32_t e = dma_counter;
         uint16_t tl = ring_tail;
-        int due = (int)(e - snd_edges) * n, took = (tl - snd_tail) & (RING - 1);
-        if (due > took && !gmr_snd_muted && gmr_frames > 8
-            && e - snd_edges <= QUEUE + 4)  /* not the game held (menu, load) */
+        held = (int)(e - snd_edges) > QUEUE + 4;    /* the game held (menu, load) */
+        due = (int)(e - snd_edges) * n;
+        int took = (tl - snd_tail) & (RING - 1);
+        if (due > took && !gmr_snd_muted && gmr_frames > 8 && !held)
             gmr_snd_under += (uint32_t)(due - took);
         snd_edges = e;
         snd_tail = tl;
     }
-    int fill = ring_fill();
-    gmr_snd_fill = (uint32_t)fill;
-    if (fill + n >= RING) return;            /* cannot happen while paced */
-    uint16_t h = ring_head;
-    int mp = 0, op = 0;
-    for (int k = 0; k < n; k++) {
-        int s = (mix[2 * k] + mix[2 * k + 1]) >> 1;
-        ring[h] = (int16_t)s;
-        h = (uint16_t)((h + 1) & (RING - 1));
-        int m = mix[2 * k] < 0 ? -mix[2 * k] : mix[2 * k];
-        if (m > mp) mp = m;
-        int o = (s < 0 ? -s : s) * vol >> 8;
-        if (o > op) op = o;
+    game_q -= due;                               /* the game's clock: a frame made, what was taken */
+    bool behind = game_q <= 0;                   /* the DMA took all the game had made */
+    if (game_q < 0) game_q = 0;
+    game_q += n;
+    ring_put(n, vol);
+    /* only a game behind its speed: one at speed adds no latency (Maldita
+       Castilla's sound as it was) */
+    if (!held && behind) {                       /* a slow game: the ring topped up */
+        if (due > snd_peak) snd_peak = due;
+        else snd_peak -= (snd_peak - due) / 16;
+        int floor = snd_peak + n / 2;
+        if (floor < 2 * n) floor = 2 * n;
+        if (floor > RING - 2 * AUDIO_BUFFER_LENGTH) floor = RING - 2 * AUDIO_BUFFER_LENGTH;
+        int fill = ring_fill();
+        while (fill < floor) {
+            int c = floor - fill < AUDIO_BUFFER_LENGTH ? floor - fill : AUDIO_BUFFER_LENGTH;
+            audio_mix(mix, c, SAMPLE_RATE);      /* the voices on, in real time */
+            ring_put(c, vol);
+            fill += c;
+        }
     }
-    __asm__ volatile("" ::: "memory");      /* the samples before the head that shows them */
-    ring_head = h;
-    if (mp) gmr_snd_mixpeak = (uint32_t)mp;
-    if (op) gmr_snd_outpeak = (uint32_t)op;
+    gmr_snd_fill = (uint32_t)ring_fill();
 }
 
 /* whether the frame about to run may draw: a drawn frame can take more
@@ -358,7 +402,7 @@ static void audio_submit(void)
    skipped a drawing -- the whole queue. */
 static bool audio_can_draw(void)
 {
-    return ring_fill() > frame_n;
+    return game_fill() > frame_n;                /* the game's clock, not the topped-up ring */
 }
 
 /* the frame's pacing: no more than QUEUE frames of sound queued. The wait
@@ -374,7 +418,7 @@ volatile uint32_t gmr_snd_test_stall;       /* a probe's: 1 stops the sound DMA,
 static void audio_pace(void)
 {
     uint32_t t0 = HAL_GetTick();
-    while (ring_fill() > (QUEUE - 1) * frame_n) {
+    while (game_fill() > (QUEUE - 1) * frame_n) {
         uint32_t d = dma_counter;
         while (dma_counter == d) {
             wdog_refresh();
