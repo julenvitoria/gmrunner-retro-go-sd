@@ -37,3 +37,19 @@ las líneas de GAME y TIME en START y SELECT para la consola de Zelda. Las
 que no reparte las anota como comentario al final del archivo. Cuando el
 juego no dice para qué es una tecla, es una suposición: edita el archivo a
 tu gusto.
+
+Algunas reglas para juegos concretos:
+
+- **«Botón 1» y «botón 2»:** si el juego llama así a sus teclas y no tiene
+  ninguna de ataque, el botón 1 es el disparo y va en B (los de Locomalito,
+  *Maldita Castilla* y *Gaurodan*: el disparo en `key_button1`, el salto en
+  `key_button2`).
+- **Esc que también cierra el juego:** si Esc lo cierra en algún momento
+  (un segundo Esc con el juego en pausa) y el juego tiene pausa en P, TIME
+  da P, para que pulsar TIME dos veces no lo cierre (*Smoothie Galaxy*).
+- **W/A/S/D:** la cruceta da W/A/S/D en vez de las flechas cuando el juego
+  se mueve con ellas (consulta menos de tres flechas, o sus nombres dicen
+  que W/A/S/D son las del jugador 1: *Chip 'n Dale*).
+- **Izquierda y derecha a la vez:** dos movimientos opuestos que el juego
+  consulta pulsados a la vez, y que la cruceta no puede dar, reciben un
+  botón que da los dos (*Not Very Pro Wrestling* empieza así).

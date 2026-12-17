@@ -4,7 +4,8 @@
 
 Measured on the console (the Zelda Game & Watch, over ST-Link) with cores
 0.4.20 to 0.4.35; later versions have only made them faster. The speed is
-the game's steps a second against what it asks for.
+the game's steps a second against what it asks for. All 26 start and
+respond to the buttons.
 
 **Fine, at their speed:**
 
@@ -46,6 +47,22 @@ the game's steps a second against what it asks for.
 |---|---|
 | *Choky Suppression* | Its world is 3D and is not drawn; menus and HUD are |
 | *Dark Spasm* | Its world is 3D and is not drawn; the menus are |
+
+**How much faster** (from the first measurement, with 0.4.20, to 0.4.35):
+
+| Game | 0.4.20 | 0.4.35 |
+|---|---|---|
+| *Chip 'n Dale* | 45/60 | 60/60 |
+| *Biomass: Growth* | 45/60 | 60/60 |
+| *Tempus Locus* | 9-10/30 | 21-30/30 |
+| *Pac-Man ROM* | 15.6/30 | 26/30 |
+| *Frantic Dimension* (text) | 16-36/60 | 54-60/60 |
+| *Neo-Gensokyo* | 19-27/60 | 32-49/60 |
+| *Rolling Bird* | 33/60 | 47/60 |
+| *Pentasma* | 16-19/60 | 22-26/60 |
+
+The optimisations draw exactly the same frames in the 26 games: they do
+the same with less work.
 
 What the second table lacks can be fixed, but each needs its own work
 (the GML interpreter, 3D...): it will be done if someone asks. What was

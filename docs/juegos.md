@@ -4,7 +4,8 @@
 
 Medidos en la consola (Game & Watch de Zelda, por ST-Link) con el núcleo
 0.4.20 a 0.4.35; las versiones posteriores solo los han acelerado. La
-velocidad son los pasos por segundo del juego frente a los que pide.
+velocidad son los pasos por segundo del juego frente a los que pide. Los 26
+arrancan y responden a los botones.
 
 **Van bien, a su velocidad:**
 
@@ -46,6 +47,22 @@ velocidad son los pasos por segundo del juego frente a los que pide.
 |---|---|
 | *Choky Suppression* | El mundo es 3D y no se dibuja; menús y marcador, sí |
 | *Dark Spasm* | El mundo es 3D y no se dibuja; los menús, sí |
+
+**Cuánto más rápido** (de la primera medida, con la 0.4.20, a la 0.4.35):
+
+| Juego | 0.4.20 | 0.4.35 |
+|---|---|---|
+| *Chip 'n Dale* | 45/60 | 60/60 |
+| *Biomass: Growth* | 45/60 | 60/60 |
+| *Tempus Locus* | 9-10/30 | 21-30/30 |
+| *Pac-Man ROM* | 15,6/30 | 26/30 |
+| *Frantic Dimension* (textos) | 16-36/60 | 54-60/60 |
+| *Neo-Gensokyo* | 19-27/60 | 32-49/60 |
+| *Rolling Bird* | 33/60 | 47/60 |
+| *Pentasma* | 16-19/60 | 22-26/60 |
+
+Las optimizaciones dan exactamente los mismos fotogramas en los 26 juegos:
+hacen lo mismo con menos trabajo.
 
 Lo que falta en los de la segunda tabla tiene arreglo, pero cada uno pide
 su propio trabajo (el intérprete de GML, el 3D...): se hará si alguien lo

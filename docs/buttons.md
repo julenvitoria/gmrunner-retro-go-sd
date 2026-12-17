@@ -37,3 +37,18 @@ keys and a chat's keys get no button, and the GAME and TIME lines are
 repeated on START and SELECT for the Zelda console. The keys it gives no
 button are listed as comments at the end. Where the game does not say
 what a key is for it is a guess: edit the file to taste.
+
+A few rules for particular games:
+
+- **"Button 1" and "button 2":** when a game names its keys so and names
+  no attack, button 1 is the fire and goes on B (Locomalito's *Maldita
+  Castilla* and *Gaurodan*: fire in `key_button1`, jump in `key_button2`).
+- **Esc that also ends the game:** if Esc closes the game in some state (a
+  second Esc while paused) and the game pauses on P, TIME gives P instead,
+  so a second tap of TIME does not close it (*Smoothie Galaxy*).
+- **W/A/S/D:** the D-pad gives W/A/S/D instead of the arrows when the game
+  moves with those (it reads fewer than three arrows, or its names say
+  W/A/S/D are player 1's: *Chip 'n Dale*).
+- **Left and right at once:** two opposite moves the game checks held
+  together, which a D-pad cannot press, get one button that gives both
+  (*Not Very Pro Wrestling* starts so).
