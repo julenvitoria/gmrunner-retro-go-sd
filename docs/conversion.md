@@ -1,6 +1,6 @@
 # Qué hace la conversión, explicado fácil (con *Maldita Castilla*)
 
-*[Read in English](converting.md) · [Volver al README](../README.md)*
+*[Read in English](converting.md) · [Volver al README](../README.es.md)*
 
 El juego viene en un `.zip`, y dentro hay un archivo, `data.win`, que es como
 una **caja con todo el juego**: los dibujos, los sonidos, la música y las

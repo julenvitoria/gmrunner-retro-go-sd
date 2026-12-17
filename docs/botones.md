@@ -1,6 +1,6 @@
 # Configurar los botones (`.keys`)
 
-*[Read in English](buttons.md) · [Volver al README](../README.md)*
+*[Read in English](buttons.md) · [Volver al README](../README.es.md)*
 
 Un archivo de texto al lado del pack, con el mismo nombre. Un ejemplo:
 

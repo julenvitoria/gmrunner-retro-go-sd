@@ -1,6 +1,6 @@
 # What the conversion does, made simple (with *Maldita Castilla*)
 
-*[Leer en español](conversion.md) · [Back to the README](../README.en.md)*
+*[Leer en español](conversion.md) · [Back to the README](../README.md)*
 
 The game comes as a `.zip`, and inside it there is a file, `data.win`, which
 is like a **box with the whole game in it**: the pictures, the sounds, the

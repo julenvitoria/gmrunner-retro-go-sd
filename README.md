@@ -1,101 +1,99 @@
-# gmrunner: juegos de GameMaker para la Game & Watch (retro-go SD)
+# gmrunner: GameMaker games for the Game & Watch (retro-go SD)
 
-*[Read in English](README.en.md)*
+*[Leer en español](README.es.md)*
 
-Un intérprete de juegos de **GameMaker Studio 1.x** como núcleo externo del
-firmware **retro-go SD**. Juega cada juego a partir de su propio `data.win`
-(bytecode 14 a 16; el `game.droid` de una APK de Android es lo mismo).
+A **GameMaker Studio 1.x** game runner as an external core for the
+**retro-go SD** firmware. It plays each game from its own `data.win`
+(bytecode 14 to 16; an Android APK's `game.droid` is the same file).
 
-- **No trae ningún juego.** Cada uno se hace el pack (`.gmr`) con su propia
-  copia del juego; en este repositorio no hay datos de ningún juego.
-- Gráficos con transparencias, rotación y superficies; música Ogg Vorbis y
-  efectos; partidas del propio juego y guardados de retro-go.
-- En el menú de retro-go aparece como la pestaña **GameMaker**.
+- **No game is included.** Everyone makes the pack (`.gmr`) from their own
+  copy of the game; there is no game data in this repository.
+- Graphics with transparency, rotation and surfaces; Ogg Vorbis music and
+  sound effects; the game's own saves and retro-go's save states.
+- It shows up in the retro-go launcher as the **GameMaker** tab.
 
-## En la tarjeta SD
+## On the SD card
+
+You need retro-go SD firmware v2.0.0-rc1 or later.
 
 ```
-/cores/gmr.bin                     <- el núcleo
-/roms/gmr/maldita-castilla.gmr     <- cada juego, como pack .gmr
-/roms/gmr/maldita-castilla.keys    <- sus botones (opcional), con el mismo nombre
+/cores/gmr.bin                     <- the core
+/roms/gmr/maldita-castilla.gmr     <- each game, as a .gmr pack
+/roms/gmr/maldita-castilla.keys    <- its buttons (optional), same name
 ```
 
-La primera vez que se abre un juego, retro-go copia el pack a la memoria
-flash de la consola (unos segundos, más cuanto más grande); las siguientes
-arranca directamente. Esa memoria la comparten todos los juegos: unos 50 MB
-en una consola de 64 MB con el firmware original. Por eso un pack se queda
-en 36 MB como mucho.
+The first time a game is opened, retro-go copies the pack into the console's
+flash (a few seconds, more for a bigger pack); after that it starts straight
+away. All games share that flash: about 50 MB on a 64 MB console with the
+stock firmware kept. That is why a pack is kept to 36 MB at most.
 
-## Crear el `.gmr` de un juego
+## Making a game's `.gmr`
 
-Con [`gmr_prep.py`](tools/gmr_prep.py) (también en el
-`gmrunner-tools-*.zip` de cada
-[release](https://github.com/julenvitoria/gmrunner-retro-go-sd/releases)),
-Python 3 y sus dependencias:
+With [`gmr_prep.py`](tools/gmr_prep.py) (also in each
+[release](https://github.com/julenvitoria/gmrunner-retro-go-sd/releases)'s
+`gmrunner-tools-*.zip`), Python 3 and its dependencies:
 
 ```
 pip install -r tools/requirements.txt
 python3 tools/gmr_prep.py maldita_castilla.zip --out-dir sd/roms/gmr
 ```
 
-- Vale el juego tal como se descarga: `.zip`, `.apk`, `.7z`, un `.exe`
-  autoextraíble, una carpeta o el `data.win` suelto. No ejecuta nada de él.
-- Convierte gráficos y sonido al formato de la consola y, si la música no
-  cabe, la vuelve a comprimir (mono, 22 kHz) para que el pack no pase de
-  36 MB.
-- Escribe también el `.keys` con los botones que propone a partir de las
-  teclas que lee el juego (el disparo o ataque, siempre en B). Si ya hay uno
-  no lo toca (puede ser el tuyo), salvo con `--replace-keys`.
-- **No valen:** juegos de GameMaker 8 o anteriores, ni de GameMaker Studio 2.
-- Un juego con la pantalla mayor de 320×240 se ve reducido para que quepa
-  (640×480 a la mitad, 960×540 a un tercio): se juega, pero los textos
-  pequeños pueden costar de leer.
-- Qué hace por dentro, explicado fácil: [docs/conversion.md](docs/conversion.md).
+- It takes the game as downloaded: `.zip`, `.apk`, `.7z`, a self-extracting
+  `.exe`, a folder or the bare `data.win`. It never runs anything from it.
+- It converts graphics and sound to the console's formats and, if the music
+  does not fit, re-encodes it (mono, 22 kHz) so the pack stays under 36 MB.
+- It also writes the `.keys`, buttons suggested from the keys the game reads
+  (fire or attack always on B). An existing one is left alone (it may be
+  yours) unless `--replace-keys`.
+- **Not supported:** GameMaker 8 and older, GameMaker Studio 2.
+- A game with a screen larger than 320×240 is drawn smaller to fit (640×480
+  at half, 960×540 at a third): it plays, but small text may be hard to
+  read.
+- What it does inside, made simple: [docs/converting.md](docs/converting.md).
 
-## Configurar los botones (`.keys`)
+## Setting the buttons (`.keys`)
 
-Un archivo de texto al lado del pack, con el mismo nombre, que dice qué
-tecla del juego da cada botón (`A = Z`, `SELECT+A = A`...). `gmr_prep.py` lo
-propone él solo; el formato y cómo cambiarlo, en
-[docs/botones.md](docs/botones.md). Sin `.keys`: cruceta = flechas, A = Z,
-B = X, GAME = Intro, TIME = Esc.
+A text file beside the pack, with the same name, that says which of the
+game's keys each button gives (`A = Z`, `SELECT+A = A`...). `gmr_prep.py`
+suggests one; the format and how to change it are in
+[docs/buttons.md](docs/buttons.md). Without a `.keys`: D-pad = arrows,
+A = Z, B = X, GAME = Enter, TIME = Esc.
 
-## Controles
+## Controls
 
-| Botón | Qué hace |
+| Button | What it does |
 |---|---|
-| Los del `.keys` | Las teclas del juego |
-| **PAUSE/SET** | Menú de retro-go: guardar y cargar, salir, e **Info** con la versión del núcleo |
-| **PAUSE/SET + cruceta** | Volumen (izquierda/derecha) y brillo (arriba/abajo) |
+| Those in the `.keys` | The game's keys |
+| **PAUSE/SET** | retro-go's menu: save and load, quit, and **Info** with the core's version |
+| **PAUSE/SET + D-pad** | Volume (left/right) and brightness (up/down) |
 
-## Partidas guardadas
+## Saves
 
-- **Las del propio juego** (récords, partidas, opciones) van a
-  `/data/gmr/<nombre del pack>/`.
-- **Las de retro-go:** desde el menú (**PAUSE/SET**) se guarda en cualquiera
-  de sus huecos y se vuelve a ellos cuando se quiera; al apagar, la consola
-  sigue al encenderla donde lo dejaste.
-- **Solo valen con el mismo `gmr.bin`.** Si actualizas el núcleo, los
-  guardados de antes se rechazan: no se carga nada y el juego sigue como
-  estaba.
-- Si entretanto has abierto otros juegos y el pack ha tenido que volver a
-  copiarse a la flash, el guardado sigue valiendo.
+- **The game's own** (high scores, saved games, options) go to
+  `/data/gmr/<pack name>/`.
+- **retro-go's:** from the menu (**PAUSE/SET**) save to any of its slots and
+  come back to it whenever you like; power off and the console carries on
+  where you left it when switched on.
+- **They only work with the same `gmr.bin`.** After a core update older
+  saves are refused: nothing is loaded and the game carries on as it was.
+- If other games were opened meanwhile and the pack had to be copied into
+  the flash again, the save still works.
 
-## Juegos probados
+## Tested games
 
-26 juegos probados en la consola: 18 van bien a su velocidad (entre ellos
-*Maldita Castilla*, *Spelunky* y *Super Crate Box*), 6 se juegan pero no van
-del todo bien y 2 no se pueden jugar porque son 3D. La lista, con la
-velocidad de cada uno y qué les pasa, en [docs/juegos.md](docs/juegos.md).
+26 games tested on the console: 18 run fine at their speed (among them
+*Maldita Castilla*, *Spelunky* and *Super Crate Box*), 6 are playable but
+not quite right, and 2 cannot be played because they are 3D. The list,
+with each one's speed and what it does, is in [docs/games.md](docs/games.md).
 
-## Más
+## More
 
-- [docs/juegos.md](docs/juegos.md): los juegos probados, uno a uno.
-- [docs/botones.md](docs/botones.md): el formato de los `.keys`.
-- [docs/conversion.md](docs/conversion.md): qué hace la conversión,
-  explicado fácil.
-- [docs/desarrollo.md](docs/desarrollo.md): compilar el núcleo, CI y
-  releases, y la documentación técnica.
-- Licencia GPL v2, como retro-go ([COPYING](COPYING)). Los juegos son de sus
-  autores y esta licencia no los cubre. La fuente por defecto sale de DejaVu
-  Sans (licencia Bitstream Vera, aviso en `src/deffont.h`).
+- [docs/games.md](docs/games.md): the tested games, one by one.
+- [docs/buttons.md](docs/buttons.md): the `.keys` format.
+- [docs/converting.md](docs/converting.md): what the conversion does, made
+  simple.
+- [docs/development.md](docs/development.md): building the core, CI and
+  releases, and the technical documentation.
+- GPL v2, like retro-go ([COPYING](COPYING)). The games are their authors'
+  and this licence does not cover them. The default font comes from DejaVu
+  Sans (Bitstream Vera licence, notice in `src/deffont.h`).

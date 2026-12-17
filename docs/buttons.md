@@ -1,6 +1,6 @@
 # Setting the buttons (`.keys`)
 
-*[Leer en español](botones.md) · [Back to the README](../README.en.md)*
+*[Leer en español](botones.md) · [Back to the README](../README.md)*
 
 A text file beside the pack, with the same name. An example:
 

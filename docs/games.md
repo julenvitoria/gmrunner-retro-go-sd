@@ -1,6 +1,6 @@
 # Tested games
 
-*[Leer en español](juegos.md) · [Back to the README](../README.en.md)*
+*[Leer en español](juegos.md) · [Back to the README](../README.md)*
 
 Measured on the console (the Zelda Game & Watch, over ST-Link) with cores
 0.4.20 to 0.4.35; later versions have only made them faster. The speed is

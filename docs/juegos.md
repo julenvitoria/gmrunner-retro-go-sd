@@ -1,6 +1,6 @@
 # Juegos probados
 
-*[Read in English](games.md) · [Volver al README](../README.md)*
+*[Read in English](games.md) · [Volver al README](../README.es.md)*
 
 Medidos en la consola (Game & Watch de Zelda, por ST-Link) con el núcleo
 0.4.20 a 0.4.35; las versiones posteriores solo los han acelerado. La
