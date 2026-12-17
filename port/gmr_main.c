@@ -270,7 +270,10 @@ static int room_speed(void)
    one after. Now the loop waits only while QUEUE frames of sound are
    queued: the game keeps the DMA's pace as before, and a frame up to that
    late is absorbed by the queue instead of heard. */
-#define RING 4096                           /* samples, a power of two: 186 ms */
+#define RING 8192                           /* samples, a power of two: 372 ms -- room for the top-up
+                                               of a slow game's longest frame (Pac-Man ROM's drawn
+                                               frames take 127 ms on the console: with 4096 the
+                                               floor stopped at 88 ms and left a gap of 8 ms each) */
 static int16_t ring[RING];
 static volatile uint16_t ring_head, ring_tail;
 static int frame_n;                         /* samples a game frame */
