@@ -71,7 +71,9 @@ typedef struct GmArr {
     struct { int n; Value *v; } *rows;
 } GmArr;
 
-Value v_real(double r);
+/* inline: the builtins return a real through it hundreds of thousands of
+   times a frame (builtin_get alone was 5% of Pentasma on the console) */
+static inline Value v_real(double r) { Value v; v.r = r == r ? r : (double)__builtin_nan(""); return v; }
 Value v_undef(void);
 Value v_str(const char *s);
 Value v_strn(const char *s, int n);

@@ -23,7 +23,6 @@
 
 /* ---------------------------------------------------------------- values */
 
-Value v_real(double r) { Value v; v_setr(&v, r); return v; }
 Value v_undef(void) { Value v; v.u = V_TAGBITS(V_UNDEF); return v; }
 
 /* a run-time string of n bytes, its text after the header, unfilled */
