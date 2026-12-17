@@ -958,6 +958,24 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
    a game the console draws scaled down: one drawn at its size keeps
    GameMaker's sampling. */
 static bool glyph_cover;
+/* The per-call tables of the drawing loops below, in one place: no two of
+   them are ever in use at once (none calls another), and each its own
+   static took 18 KB more of the console's BSS -- 20 KB of heap -- in 0.4.22.
+   AREA_W: draw_img8_area draws only into the framebuffer (it needs a scale
+   under 1, which a surface target never has), at most the panel's width. */
+#define AREA_W 640
+#define SCR_N 1024
+#ifndef TRI_N
+#define TRI_N SCR_N                 /* draw_triangle's rows a piece (a test sets it smaller) */
+#endif
+static union {
+    struct { float u0s[AREA_W], u1s[AREA_W], ar[AREA_W], ag[AREA_W], ab[AREA_W], aa[AREA_W];
+             int16_t clo[AREA_W], chi[AREA_W]; } area;         /* draw_img8_area */
+    int16_t colmap16[SCR_N];                                     /* draw_img8_scaled */
+    struct { int32_t colmap[SCR_N]; uint8_t alut[256]; } rgba;   /* draw_part_rot, RGBA */
+    struct { int16_t sxa[TRI_N], sxb[TRI_N]; } tri;             /* draw_triangle */
+} scr;
+
 /* A glyph drawn smaller: each target pixel gets the glyph pixels it covers,
    weighted by the area of each it covers -- their colour, and their alpha
    times that area as its alpha -- as a good downscale does. Sampling the
@@ -970,10 +988,11 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
                            int dy0, int dy1, uint32_t blend, double alpha)
 {
     const Tpag *t = s->t;
-    static float u0s[1024], u1s[1024], ar[1024], ag[1024], ab[1024], aa[1024];
-    static int16_t clo[1024], chi[1024];
+    float *u0s = scr.area.u0s, *u1s = scr.area.u1s, *ar = scr.area.ar, *ag = scr.area.ag,
+          *ab = scr.area.ab, *aa = scr.area.aa;
+    int16_t *clo = scr.area.clo, *chi = scr.area.chi;
     int n = dx1 - dx0;
-    if (n > 1024 || xs <= 0 || ys <= 0) return false;
+    if (n > AREA_W || xs <= 0 || ys <= 0) return false;
     int iw = s->m.w < t->tw ? s->m.w : t->tw, ih = s->m.h < t->th ? s->m.h : t->th;
     int ox = sx - t->tx, oy = sy - t->ty;        /* source -> image coordinates */
     bool any = false;
@@ -1039,8 +1058,8 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
                              int dy0, int dy1, uint32_t blend, double alpha)
 {
     const Tpag *t = s->t;
-    static int16_t colmap[1024];                 /* image column per X, -1 none */
-    if (dx1 - dx0 > (int)(sizeof colmap / sizeof colmap[0])) return false;  /* general path */
+    int16_t *colmap = scr.colmap16;             /* image column per X, -1 none */
+    if (dx1 - dx0 > SCR_N) return false;        /* general path */
     int iw = s->m.w < t->tw ? s->m.w : t->tw, ih = s->m.h < t->th ? s->m.h : t->th;
     bool any = false;
     for (int X = dx0; X < dx1; X++) {
@@ -1153,23 +1172,23 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
         draw_img8_scaled(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
                          blend, alpha))
         return;
-    if (!s.img8 && a == 0 && dx1 - dx0 <= 2048) {
+    if (!s.img8 && a == 0 && dx1 - dx0 <= SCR_N) {
         /* an RGBA page (a surface) unrotated: the loop below with the
            texel's column worked out once a column and its row once a row,
            not per pixel -- the same arithmetic, so the same pixels. Pac-Man
            ROM's two screen-sized CRT surfaces, drawn translucent every frame,
            were a third of its work on the PC. */
-        static int32_t colmap[2048];
+        int32_t *colmap = scr.rgba.colmap;
         const Tpag *t = s.t;
         /* on the panel, plain blending, no tint, inside the target: plot()'s
            per-pixel checks and its double alpha left out */
         bool fast = R->tgt16 && R->blend_mode == 0 && (blend & 0xFFFFFF) == 0xFFFFFF &&
                     dx0 >= 0 && dy0 >= 0 && dx1 <= R->tgt_w && dy1 <= R->tgt_h;
-        static int alut[256];
+        uint8_t *alut = scr.rgba.alut;
         if (fast) {
             for (int k = 0; k < 256; k++) {
                 int a = (int)(k * alpha);
-                alut[k] = a > 255 ? 255 : a;
+                alut[k] = (uint8_t)(a < 0 ? 0 : a > 255 ? 255 : a);
             }
         }
         for (int X = dx0; X < dx1; X++) {
@@ -1665,15 +1684,6 @@ void draw_triangle(double x1, double y1, double x2, double y2, double x3, double
     if (Y0 < 0) Y0 = 0;
     if (Y1 > R->tgt_h - 1) Y1 = R->tgt_h - 1;
     if (Y0 > Y1) return;
-    /* the room rows that can reach a target row in Y0..Y1, one more each side */
-    if (sc != 1) {
-        int ra = (int)floor(Y0 / sc - draw_oy) - 1, rb = (int)ceil((Y1 + 1) / sc - draw_oy) + 1;
-        if (ra > r0) r0 = ra;
-        if (rb < r1) r1 = rb;
-    } else {
-        if (Y0 - (int)draw_oy - 1 > r0) r0 = Y0 - (int)draw_oy - 1;
-        if (Y1 - (int)draw_oy + 1 < r1) r1 = Y1 - (int)draw_oy + 1;
-    }
     /* Each target row once: walked in room rows, each row's span unioned
        into the target rows it covers (floor((r+oy)sc) .. ceil((r+1+oy)sc)-1),
        then each target row filled. Pac-Man ROM's line-of-sight shadow (~290
@@ -1687,53 +1697,69 @@ void draw_triangle(double x1, double y1, double x2, double y2, double x3, double
         int j = (k + 1) % 3;
         em[k] = py[j] != py[k] ? (px[j] - px[k]) / (py[j] - py[k]) : 0;
     }
-    static int16_t sxa[2048], sxb[2048];
-    int H = Y1 - Y0 + 1;
-    if (H > 2048) H = 2048, Y1 = Y0 + H - 1;
-    for (int k = 0; k < H; k++) { sxa[k] = INT16_MAX; sxb[k] = INT16_MIN; }
-    bool any = false;
-    for (int r = r0; r <= r1; r++) {
-        double y = r + 0.5;
-        if (y < ymin || y >= ymax) continue;
-        int ya, yb;
-        if (sc == 1) ya = yb = r + (int)draw_oy;
-        else {
-            ya = (int)floor((r + draw_oy) * sc);
-            yb = (int)ceil((r + 1 + draw_oy) * sc) - 1;
-            if (yb < ya) yb = ya;
+    /* in pieces of TRI_N target rows, the tables' height (a surface can be
+       taller than the panel) */
+    int16_t *sxa = scr.tri.sxa, *sxb = scr.tri.sxb;
+    const int R0 = r0, R1 = r1, YA = Y0, YB = Y1;
+    for (int C0 = YA; C0 <= YB; C0 += TRI_N) {
+        Y0 = C0;
+        Y1 = C0 + TRI_N - 1 < YB ? C0 + TRI_N - 1 : YB;
+        r0 = R0; r1 = R1;
+        /* the room rows that can reach a target row in Y0..Y1, one more each side */
+        if (sc != 1) {
+            int ra = (int)floor(Y0 / sc - draw_oy) - 1, rb = (int)ceil((Y1 + 1) / sc - draw_oy) + 1;
+            if (ra > r0) r0 = ra;
+            if (rb < r1) r1 = rb;
+        } else {
+            if (Y0 - (int)draw_oy - 1 > r0) r0 = Y0 - (int)draw_oy - 1;
+            if (Y1 - (int)draw_oy + 1 < r1) r1 = Y1 - (int)draw_oy + 1;
         }
-        if (yb < Y0 || ya > Y1) continue;
-        double lo = 1e30, hi = -1e30;
-        for (int k = 0; k < 3; k++) {
-            int j = (k + 1) % 3;
-            double e0 = py[k], e1 = py[j];
-            if ((y < e0) == (y < e1)) continue;
-            double x = px[k] + (y - e0) * em[k];
-            if (x < lo) lo = x;
-            if (x > hi) hi = x;
+        int H = Y1 - Y0 + 1;
+        for (int k = 0; k < H; k++) { sxa[k] = INT16_MAX; sxb[k] = INT16_MIN; }
+        bool any = false;
+        for (int r = r0; r <= r1; r++) {
+            double y = r + 0.5;
+            if (y < ymin || y >= ymax) continue;
+            int ya, yb;
+            if (sc == 1) ya = yb = r + (int)draw_oy;
+            else {
+                ya = (int)floor((r + draw_oy) * sc);
+                yb = (int)ceil((r + 1 + draw_oy) * sc) - 1;
+                if (yb < ya) yb = ya;
+            }
+            if (yb < Y0 || ya > Y1) continue;
+            double lo = 1e30, hi = -1e30;
+            for (int k = 0; k < 3; k++) {
+                int j = (k + 1) % 3;
+                double e0 = py[k], e1 = py[j];
+                if ((y < e0) == (y < e1)) continue;
+                double x = px[k] + (y - e0) * em[k];
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+            }
+            if (lo > hi) continue;
+            double l = ceil(lo - 0.5), h = ceil(hi - 0.5) - 1;   /* room pixels */
+            if (h < l) continue;
+            int a2, b2;
+            if (sc == 1) { a2 = (int)(l + draw_ox); b2 = (int)(h + draw_ox); }
+            else {
+                a2 = (int)floor((l + draw_ox) * sc); b2 = (int)ceil((h + 1 + draw_ox) * sc) - 1;
+                if (b2 < a2) b2 = a2;
+            }
+            if (a2 < -16384) a2 = -16384;
+            if (b2 > 16383) b2 = 16383;
+            if (ya < Y0) ya = Y0;
+            if (yb > Y1) yb = Y1;
+            for (int Y = ya; Y <= yb; Y++) {
+                if (a2 < sxa[Y - Y0]) sxa[Y - Y0] = (int16_t)a2;
+                if (b2 > sxb[Y - Y0]) sxb[Y - Y0] = (int16_t)b2;
+            }
+            any = true;
         }
-        if (lo > hi) continue;
-        double l = ceil(lo - 0.5), h = ceil(hi - 0.5) - 1;   /* room pixels */
-        if (h < l) continue;
-        int a2, b2;
-        if (sc == 1) { a2 = (int)(l + draw_ox); b2 = (int)(h + draw_ox); }
-        else {
-            a2 = (int)floor((l + draw_ox) * sc); b2 = (int)ceil((h + 1 + draw_ox) * sc) - 1;
-            if (b2 < a2) b2 = a2;
-        }
-        if (a2 < -16384) a2 = -16384;
-        if (b2 > 16383) b2 = 16383;
-        if (ya < Y0) ya = Y0;
-        if (yb > Y1) yb = Y1;
-        for (int Y = ya; Y <= yb; Y++) {
-            if (a2 < sxa[Y - Y0]) sxa[Y - Y0] = (int16_t)a2;
-            if (b2 > sxb[Y - Y0]) sxb[Y - Y0] = (int16_t)b2;
-        }
-        any = true;
+        if (!any) continue;
+        for (int k = 0; k < H; k++)
+            if (sxa[k] <= sxb[k]) rect_px(sxa[k], Y0 + k, sxb[k], Y0 + k, c, alpha);
     }
-    if (!any) return;
-    for (int k = 0; k < H; k++)
-        if (sxa[k] <= sxb[k]) rect_px(sxa[k], Y0 + k, sxb[k], Y0 + k, c, alpha);
 }
 
 #ifndef GMR_CONSOLE
