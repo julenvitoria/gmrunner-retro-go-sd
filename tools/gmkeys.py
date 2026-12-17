@@ -21,8 +21,12 @@ keys are given out last. Enter goes to GAME and Escape to TIME (both, with chord
 them, fire as a tap: on release). The game's other keys go by what their
 names say first -- jump, attack/fire/shoot, run, bomb, rope, item/use --
 then by how often they are read, to A, B, then the chords TIME+A, TIME+B,
-GAME+A, GAME+B, TIME+UP, TIME+DOWN, GAME+UP, GAME+DOWN; a "run" key is
-GAME+LEFT/RIGHT (run while moving) instead. Keys beyond the slots are listed
+GAME+A, GAME+B, TIME+UP, TIME+DOWN, GAME+UP, GAME+DOWN -- among keys of no known
+role, one held in a variable the game names before one read by its code
+alone (Spelunky's pay and flare before its debug 8, M, N, Y); a "run" key
+is GAME+LEFT/RIGHT (run while moving) instead. Every GAME and TIME line is
+given again on START and SELECT, the Zelda console's (the Mario console
+has neither), while the file stays within src/keymap.c's 32 mappings. Keys beyond the slots are listed
 as comments: edit the file to taste, it is plain text.
 
 A key that ends the game gets no button: its Key event calls game_end, or a
@@ -410,7 +414,12 @@ def suggest(keys, title=""):
     # read as often: the usual action keys first (Jester's Helper reads Z,
     # Space and others three times each, and Z is its "take")
     pref = [ord("Z"), ord("X"), ord("C"), ord("V"), 32]
+    # and a key held in a variable the game names (Spelunky's keyPayVal,
+    # keyFlareVal) before one read by its code alone, however often (its 8,
+    # M, N, Y). An object's Key event is no such name: put first, Tempus
+    # Locus's R and Shift took A and B from its X and Space.
     actions.sort(key=lambda ke: (_player(ke[1]["names"]) == 2, _role(ke[1]["names"])[0],
+                                 not ke[1]["names"],
                                  -ke[1]["uses"], pref.index(ke[0]) if ke[0] in pref else 99))
     slots = list(SLOTS)
     run = None
@@ -452,6 +461,19 @@ def suggest(keys, title=""):
             dk = key_name([k for k, n in pad.items() if n == d][0])
             out.append(f"GAME+{d} = {key_name(run)}, {dk}  # run")
             given.append((f"GAME+{d}", run, "run"))
+    # the Zelda console's START and SELECT give what GAME and TIME give, chords
+    # too (the Mario console has neither, and never presses them); within
+    # src/keymap.c's 32 mappings
+    twins = []
+    for l in out:
+        m = re.match(r"^(GAME|TIME)(\+\S+)? = (.*)$", l)
+        if m:
+            twins.append(("START" if m.group(1) == "GAME" else "SELECT") + (m.group(2) or "") + " = " + m.group(3))
+    n_maps = sum(1 for l in out if l and not l.startswith("#"))
+    if twins and n_maps + len(twins) <= 32:
+        out.append("")
+        out.append("# the Zelda console's START and SELECT, as GAME and TIME")
+        out.extend(twins)
     if ends:
         out.append("")
         out.append("# not given a button: they end or restart the game")
