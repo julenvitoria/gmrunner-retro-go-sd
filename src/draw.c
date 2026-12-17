@@ -1081,6 +1081,10 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
     if (!any) return true;
     int part = -1;                               /* the row this call decoded (a part of) */
     float area = (float)(1.0 / (xs * ys));       /* source pixels per target pixel */
+    /* on the panel, plain blending, no tint: plot()'s checks left out (the
+       target rows and columns are inside it) */
+    const bool fast = R->tgt16 && R->blend_mode == 0 && (blend & 0xFFFFFF) == 0xFFFFFF &&
+                      dx0 >= 0 && dy0 >= 0 && dx1 <= R->tgt_w && dy1 <= R->tgt_h;
     for (int Y = dy0; Y < dy1; Y++) {
         double v0 = (Y - Y0) / ys + py, v1 = (Y + 1 - Y0) / ys + py;
         int r0 = (int)floor(v0), r1 = (int)ceil(v1) - 1;
@@ -1123,6 +1127,23 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
             if (cov > 255) cov = 255;
             uint32_t src = (uint32_t)(ar[k] / aa[k] + 0.5f) | (uint32_t)(ag[k] / aa[k] + 0.5f) << 8 |
                            (uint32_t)(ab[k] / aa[k] + 0.5f) << 16 | (uint32_t)(cov + 0.5f) << 24;
+            if (fast) {                          /* plot() and blend16() for this case, inline */
+                int a = (int)((src >> 24) * alpha);
+                if (a <= 0) continue;
+                if (a > 255) a = 255;
+                R->st_pixels++;
+                int r = src & 0xFF, g = (src >> 8) & 0xFF, b = (src >> 16) & 0xFF;
+                uint16_t *d = &R->tgt16[Y * R->fb16_stride + dx0 + k];
+                if (a >= 255) { *d = to565(r, g, b); continue; }
+                int q = *d;
+                int dr = (q >> 8 & 0xF8) | q >> 13, dg = (q >> 3 & 0xFC) | (q >> 9 & 3);
+                int db = (q << 3 & 0xF8) | (q >> 2 & 7);
+                dr += (r - dr) * a / 255;
+                dg += (g - dg) * a / 255;
+                db += (b - db) * a / 255;
+                *d = to565(dr, dg, db);
+                continue;
+            }
             plot(dx0 + k, Y, src, blend, alpha);
         }
     }
