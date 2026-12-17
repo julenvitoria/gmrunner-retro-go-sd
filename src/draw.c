@@ -1231,13 +1231,36 @@ static bool draw_img8_rot(Src *s, int sx, int sy, int sw, int sh, double px, dou
     }
     s->row = -1;
     const int mode = put_mode(&s->m, blend, alpha);
+    /* the inverse map at each row's first pixel, then a step a pixel: two
+       divisions a pixel were most of a rotated draw on the console */
+    const double du = ca / xs, dv = sa / ys;
     for (int Y = dy0; Y < dy1; Y++) {
         double dy = Y + 0.5 - Y0;
         uint16_t *d16 = mode == PUT_565 ? &R->tgt16[Y * R->fb16_stride] : NULL;
-        for (int X = dx0; X < dx1; X++) {
-            double dx = X + 0.5 - X0;
-            double u = (ca * dx - sa * dy) / xs + px;     /* inverse map */
-            double v = (sa * dx + ca * dy) / ys + py;
+        double dx0f = dx0 + 0.5 - X0;
+        double u = (ca * dx0f - sa * dy) / xs + px, v = (sa * dx0f + ca * dy) / ys + py;
+        /* the pixels of the row where u and v can be inside, a pixel wider
+           each side (the test below still decides): a rotated rectangle
+           fills about half its bounding box */
+        int ka = 0, kb = dx1 - dx0 - 1;
+        const double lim[2][3] = { { u, du, sw }, { v, dv, sh } };
+        for (int q = 0; q < 2 && ka <= kb; q++) {
+            double s0 = lim[q][0], st = lim[q][1], hi = lim[q][2];
+            if (st == 0) { if (s0 < 0 || s0 >= hi) kb = -1; continue; }
+            double k0 = (0 - s0) / st, k1 = (hi - s0) / st;
+            if (k0 > k1) { double tk = k0; k0 = k1; k1 = tk; }
+            if (k1 < -2 || k0 > kb + 2) { kb = -1; continue; }   /* never inside on this row */
+            /* a step near 0 (a rotation of almost 180) puts the ends far off:
+               bounded before the int, which would overflow */
+            if (k0 < -2) k0 = -2;
+            if (k1 > kb + 2) k1 = kb + 2;
+            int a = (int)floor(k0) - 1, b = (int)ceil(k1) + 1;
+            if (a > ka) ka = a;
+            if (b < kb) kb = b;
+        }
+        if (ka > kb) continue;
+        u += ka * du; v += ka * dv;
+        for (int X = dx0 + ka; X <= dx0 + kb; X++, u += du, v += dv) {
             if (u < 0 || v < 0 || u >= sw || v >= sh) continue;
             int tx = sx + (int)u - t->tx, ty = sy + (int)v - t->ty;
             if (tx < c0 || ty < r0 || tx > c1 || ty > r1) continue;
