@@ -838,18 +838,48 @@ static inline void put32(uint32_t *d, int idx)
 }
 
 /* How a row of an image is stored: through plot() with the image's own
-   palette (tint, blend mode), or a simple draw on either target */
-enum { PUT_PLOT, PUT_565, PUT_32 };
+   palette (tint, blend mode), a simple draw on either target, or PUT_DPAL:
+   plot()'s blend (normal or additive) from dpal, which holds the tint and
+   the effective alpha plot() works out per pixel -- the same pixels. Tempus
+   Locus's lights are additive and its shadows tinted and translucent: half
+   its work on the PC went through plot(). */
+enum { PUT_PLOT, PUT_565, PUT_32, PUT_DPAL };
+
+/* plot() for a pixel inside the target, not skipping, with blend mode 0 or
+   1, of a dpal entry c whose alpha is not 0 */
+static inline void put_dpal(int X, int Y, uint32_t c)
+{
+    int a = (int)(c >> 24), r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+    if (R->tgt16) { blend16(&R->tgt16[Y * R->fb16_stride + X], r, g, b, a, R->blend_mode); return; }
+    uint32_t *d = &R->tgt[Y * R->tgt_w + X];
+    int dr = *d & 0xFF, dg = (*d >> 8) & 0xFF, db = (*d >> 16) & 0xFF, da = (*d >> 24) & 0xFF;
+    if (R->blend_mode == 1) {
+        dr += r * a / 255; dg += g * a / 255; db += b * a / 255;
+        if (dr > 255) dr = 255;
+        if (dg > 255) dg = 255;
+        if (db > 255) db = 255;
+    } else if (a >= 255) {
+        *d = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u;
+        return;
+    } else {
+        dr += (r - dr) * a / 255;
+        dg += (g - dg) * a / 255;
+        db += (b - db) * a / 255;
+        da += (255 - da) * a / 255;
+    }
+    *d = (uint32_t)dr | dg << 8 | db << 16 | (uint32_t)(R->tgt == R->fb ? 255 : da) << 24;
+}
 
 static int put_mode(const Img8 *m, uint32_t tint, double alpha)
 {
+    if (R->blend_mode == 1) { draw_palette(m, alpha, tint); return PUT_DPAL; }
     if (R->blend_mode != 0) return PUT_PLOT;
     draw_palette(m, alpha, tint);
     /* tinted: through the tinted palette only when every entry is opaque --
        plot()'s tint then its store, the same pixels; a translucent entry
        would take the 565 mix's 1/32 steps where plot() blends exactly.
        Pentasma tints its stars and radar a frame: a third of its work. */
-    if ((tint & 0xFFFFFF) != 0xFFFFFF && !dopaque) return PUT_PLOT;
+    if ((tint & 0xFFFFFF) != 0xFFFFFF && !dopaque) return PUT_DPAL;
     return R->tgt16 ? PUT_565 : PUT_32;
 }
 
@@ -861,6 +891,17 @@ static inline __attribute__((always_inline)) void put_run(
     int mode, const uint8_t *pal, int X, int Y, int step, const uint8_t *lit, int rep,
     int n, uint32_t tint, double alpha, bool tokens)
 {
+    if (mode == PUT_DPAL) {
+        long cnt = 0;
+        for (int k = 0; k < n; k++, X += step) {
+            uint32_t c = dpal[lit ? lit[k] : rep];
+            if (!(c >> 24)) continue;
+            cnt++;
+            put_dpal(X, Y, c);
+        }
+        R->st_pixels += cnt;
+        return;
+    }
     if (mode == PUT_PLOT) {
         for (int k = 0; k < n; k++, X += step) {
             int idx = lit ? lit[k] : rep;
@@ -939,7 +980,7 @@ static inline __attribute__((always_inline)) void fast_rows(
         o = rd32(m->rowofs + 4 * ty);
         const uint8_t *r = m->rows + o;
         int x = 0;
-        if (mode != PUT_PLOT && dopaque && a == 0 && b == m->w && m->w == m->full) {
+        if (mode != PUT_PLOT && mode != PUT_DPAL && dopaque && a == 0 && b == m->w && m->w == m->full) {
             /* the whole row lands: every token is stored as it is, with no
                clipping; pixel x goes to p0 + x (p0 - x mirrored) */
             int X0 = xs > 0 ? jx0 - cx : cx - jx0;
@@ -1009,6 +1050,7 @@ static void draw_img8_fast(Src *s, int sx, int sy, int sw, int sh, double X0, do
     const int mode = put_mode(m, blend, alpha);
     if (mode == PUT_565) fast_rows(PUT_565, s, sw, sh, cx, cy, iw, ih, jx0, jy0, xs, ys, blend, alpha);
     else if (mode == PUT_32) fast_rows(PUT_32, s, sw, sh, cx, cy, iw, ih, jx0, jy0, xs, ys, blend, alpha);
+    else if (mode == PUT_DPAL) fast_rows(PUT_DPAL, s, sw, sh, cx, cy, iw, ih, jx0, jy0, xs, ys, blend, alpha);
     else fast_rows(PUT_PLOT, s, sw, sh, cx, cy, iw, ih, jx0, jy0, xs, ys, blend, alpha);
 }
 
@@ -1040,7 +1082,7 @@ static union {
     struct { float u0s[AREA_W], u1s[AREA_W], ar[AREA_W], ag[AREA_W], ab[AREA_W], aa[AREA_W];
              int16_t clo[AREA_W], chi[AREA_W]; } area;         /* draw_img8_area */
     int16_t colmap16[SCR_N];                                     /* draw_img8_scaled */
-    struct { int32_t colmap[SCR_N]; uint8_t alut[256]; } rgba;   /* draw_part_rot, RGBA */
+    struct { int32_t colmap[SCR_N]; uint8_t alut[256], tlut[3][256]; } rgba; /* draw_part_rot, RGBA */
     struct { int16_t sxa[TRI_N], sxb[TRI_N]; } tri;             /* draw_triangle */
     uint8_t img[ROT_MAX + 4096];                                 /* draw_img8_rot: the image, a row */
 } scr;
@@ -1221,6 +1263,7 @@ static bool draw_img8_scaled(Src *s, int sx, int sy, int sw, int sh, double px, 
         static uint8_t run[1024];
         for (int k = 0; k < n; k++) run[k] = s->idx[colmap[k]];
         if (mode == PUT_32) put_run(PUT_32, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
+        else if (mode == PUT_DPAL) put_run(PUT_DPAL, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
         else put_run(PUT_PLOT, s->m.pal, dx0, Y, 1, run, 0, n, blend, alpha, false);
     }
     return true;
@@ -1291,6 +1334,10 @@ static bool draw_img8_rot(Src *s, int sx, int sy, int sw, int sh, double px, dou
             if (d16 && (dpal[idx] >> 24) == 255) {    /* plot()'s store of an opaque pixel */
                 d16[X] = dpal16[idx];
                 if (draw_count_pixels) R->st_pixels++;
+                continue;
+            }
+            if (mode == PUT_DPAL) {
+                if (dpal[idx] >> 24) { R->st_pixels++; put_dpal(X, Y, dpal[idx]); }
                 continue;
             }
             uint32_t c;
@@ -1370,16 +1417,27 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
            were a third of its work on the PC. */
         int32_t *colmap = scr.rgba.colmap;
         const Tpag *t = s.t;
-        /* on the panel, plain blending, no tint, inside the target: plot()'s
-           per-pixel checks and its double alpha left out */
-        bool fast = R->tgt16 && R->blend_mode == 0 && (blend & 0xFFFFFF) == 0xFFFFFF &&
+        /* on the panel, normal or additive blending, inside the target:
+           plot()'s per-pixel checks, its double alpha and its tint divisions
+           left out (tables, the same arithmetic). Tempus Locus draws its
+           light surfaces tinted, translucent and additive every frame. */
+        int mode = R->blend_mode;
+        bool fast = (mode == 0 || mode == 1) &&
                     dx0 >= 0 && dy0 >= 0 && dx1 <= R->tgt_w && dy1 <= R->tgt_h;
+        bool tinted = (blend & 0xFFFFFF) != 0xFFFFFF;
         uint8_t *alut = scr.rgba.alut;
+        uint8_t (*tlut)[256] = scr.rgba.tlut;
         if (fast) {
             for (int k = 0; k < 256; k++) {
                 int a = (int)(k * alpha);
                 alut[k] = (uint8_t)(a < 0 ? 0 : a > 255 ? 255 : a);
             }
+            if (tinted)
+                for (int k = 0; k < 256; k++) {
+                    tlut[0][k] = (uint8_t)(k * (blend & 0xFF) / 255);
+                    tlut[1][k] = (uint8_t)(k * ((blend >> 8) & 0xFF) / 255);
+                    tlut[2][k] = (uint8_t)(k * ((blend >> 16) & 0xFF) / 255);
+                }
         }
         for (int X = dx0; X < dx1; X++) {
             double u = (X + 0.5 - X0) / xs + px;
@@ -1396,6 +1454,36 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
             int ty = sy + (int)v - t->ty;
             if (ty < 0 || ty >= t->th) continue;
             const uint32_t *row = s.pg + (size_t)(t->sy + ty * t->sh / t->th) * s.pw;
+            if (fast && !R->tgt16) {             /* plot() on an RGBA target, inline */
+                uint32_t *d = &R->tgt[Y * R->tgt_w];
+                bool fb = R->tgt == R->fb;
+                for (int X = dx0; X < dx1; X++) {
+                    int c = colmap[X - dx0];
+                    if (c < 0) continue;
+                    uint32_t p = row[c];
+                    int a = alut[p >> 24];
+                    if (a <= 0) continue;
+                    R->st_pixels++;
+                    int r = p & 0xFF, g = (p >> 8) & 0xFF, b = (p >> 16) & 0xFF;
+                    if (tinted) { r = tlut[0][r]; g = tlut[1][g]; b = tlut[2][b]; }
+                    if (mode == 0 && a >= 255) { d[X] = (uint32_t)r | g << 8 | b << 16 | 0xFF000000u; continue; }
+                    uint32_t q = d[X];
+                    int dr = q & 0xFF, dg = (q >> 8) & 0xFF, db = (q >> 16) & 0xFF, da = q >> 24;
+                    if (mode == 1) {
+                        dr += r * a / 255; dg += g * a / 255; db += b * a / 255;
+                        if (dr > 255) dr = 255;
+                        if (dg > 255) dg = 255;
+                        if (db > 255) db = 255;
+                    } else {
+                        dr += (r - dr) * a / 255;
+                        dg += (g - dg) * a / 255;
+                        db += (b - db) * a / 255;
+                        da += (255 - da) * a / 255;
+                    }
+                    d[X] = (uint32_t)dr | dg << 8 | db << 16 | (uint32_t)(fb ? 255 : da) << 24;
+                }
+                continue;
+            }
             if (fast) {                          /* plot() and blend16() for this case, inline */
                 uint16_t *d = &R->tgt16[Y * R->fb16_stride];
                 for (int X = dx0; X < dx1; X++) {
@@ -1406,10 +1494,16 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
                     if (a <= 0) continue;
                     R->st_pixels++;
                     int r = p & 0xFF, g = (p >> 8) & 0xFF, b = (p >> 16) & 0xFF;
-                    if (a >= 255) { d[X] = to565(r, g, b); continue; }
+                    if (tinted) { r = tlut[0][r]; g = tlut[1][g]; b = tlut[2][b]; }
+                    if (a >= 255 && mode == 0) { d[X] = to565(r, g, b); continue; }
                     int q = d[X];
                     int dr = (q >> 8 & 0xF8) | q >> 13, dg = (q >> 3 & 0xFC) | (q >> 9 & 3);
                     int db = (q << 3 & 0xF8) | (q >> 2 & 7);
+                    if (mode == 1) {             /* blend16's bm_add */
+                        dr += r * a / 255; dg += g * a / 255; db += b * a / 255;
+                        d[X] = to565(dr > 255 ? 255 : dr, dg > 255 ? 255 : dg, db > 255 ? 255 : db);
+                        continue;
+                    }
                     dr += (r - dr) * a / 255;
                     dg += (g - dg) * a / 255;
                     db += (b - db) * a / 255;
@@ -1554,6 +1648,45 @@ static void rect_px(int xa, int ya, int xb, int yb, uint32_t c, double alpha)
     uint32_t src = (c & 0xFFFFFF) | 0xFF000000u;
     if ((int)(255 * alpha) <= 0) return;        /* plot() would store none */
     if (R->blend_mode == 5 && rect_ext(xa, ya, xb, yb, c, alpha)) return;
+    if (R->blend_mode == 1 && R->tgt16) {
+        /* additive on the panel: plot()'s blend16 with what it works out per
+           pixel worked out once. Tempus Locus's lights, additive circles,
+           were half its work on the PC, through plot() a pixel at a time. */
+        int a = (int)(255 * alpha);
+        if (a > 255) a = 255;
+        int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+        int ar = r * a / 255, ag = g * a / 255, ab = b * a / 255;
+        R->st_pixels += (long)(xb - xa + 1) * (yb - ya + 1);
+        for (int y = ya; y <= yb; y++) {
+            uint16_t *d = &R->tgt16[y * R->fb16_stride];
+            for (int x = xa; x <= xb; x++) {
+                int p = d[x];
+                int dr = ((p >> 8 & 0xF8) | p >> 13) + ar;
+                int dg = ((p >> 3 & 0xFC) | (p >> 9 & 3)) + ag;
+                int db = ((p << 3 & 0xF8) | (p >> 2 & 7)) + ab;
+                d[x] = to565(dr > 255 ? 255 : dr, dg > 255 ? 255 : dg, db > 255 ? 255 : db);
+            }
+        }
+        return;
+    }
+    if (R->blend_mode == 1) {                   /* the same on an RGBA target (a light surface) */
+        int a = (int)(255 * alpha);
+        if (a > 255) a = 255;
+        int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+        int ar = r * a / 255, ag = g * a / 255, ab = b * a / 255;
+        uint32_t keep = R->tgt == R->fb ? 0 : 0xFF000000u, set = R->tgt == R->fb ? 0xFF000000u : 0;
+        R->st_pixels += (long)(xb - xa + 1) * (yb - ya + 1);
+        for (int y = ya; y <= yb; y++) {
+            uint32_t *d = &R->tgt[y * R->tgt_w];
+            for (int x = xa; x <= xb; x++) {
+                uint32_t q = d[x];
+                int dr = (int)(q & 0xFF) + ar, dg = (int)(q >> 8 & 0xFF) + ag, db = (int)(q >> 16 & 0xFF) + ab;
+                d[x] = (uint32_t)(dr > 255 ? 255 : dr) | (uint32_t)(dg > 255 ? 255 : dg) << 8 |
+                       (uint32_t)(db > 255 ? 255 : db) << 16 | (q & keep) | set;
+            }
+        }
+        return;
+    }
     if (R->blend_mode != 0) {
         for (int y = ya; y <= yb; y++)
             for (int x = xa; x <= xb; x++) plot(x, y, src, 0xFFFFFF, alpha);
