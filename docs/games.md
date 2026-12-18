@@ -3,7 +3,7 @@
 *[Leer en español](juegos.md) · [Back to the README](../README.md)*
 
 Measured on the console (the Zelda Game & Watch, over ST-Link) with cores
-0.4.20 to 0.4.35; later versions have only made them faster. The speed is
+0.4.20 to 0.4.37; later versions have only made them faster. The speed is
 the game's steps a second against what it asks for. All 26 start and
 respond to the buttons.
 
@@ -39,7 +39,7 @@ respond to the buttons.
 | *Frantic Dimension* | 48-60/60 | About 15 s slow while the stage is made |
 | *Rolling Bird* | 47/60 | The game's logic alone no longer fits a frame |
 | *Neo-Gensokyo* | 32-49/60 | 32 with many bullets on screen; dialogue 47-49 |
-| *Pentasma* | 22-26/60 | The GML interpreter is what holds it back |
+| *Pentasma* | 36/60 | The GML interpreter is what holds it back |
 
 **Not playable:**
 
@@ -48,9 +48,9 @@ respond to the buttons.
 | *Choky Suppression* | Its world is 3D and is not drawn; menus and HUD are |
 | *Dark Spasm* | Its world is 3D and is not drawn; the menus are |
 
-**How much faster** (from the first measurement, with 0.4.20, to 0.4.35):
+**How much faster** (from the first measurement, with 0.4.20, to 0.4.37):
 
-| Game | 0.4.20 | 0.4.35 |
+| Game | 0.4.20 | 0.4.37 |
 |---|---|---|
 | *Chip 'n Dale* | 45/60 | 60/60 |
 | *Biomass: Growth* | 45/60 | 60/60 |
@@ -59,7 +59,7 @@ respond to the buttons.
 | *Frantic Dimension* (text) | 16-36/60 | 54-60/60 |
 | *Neo-Gensokyo* | 19-27/60 | 32-49/60 |
 | *Rolling Bird* | 33/60 | 47/60 |
-| *Pentasma* | 16-19/60 | 22-26/60 |
+| *Pentasma* | 16-19/60 | 36/60 |
 
 The optimisations draw exactly the same frames in the 26 games: they do
 the same with less work.

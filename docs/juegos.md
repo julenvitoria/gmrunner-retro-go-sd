@@ -3,7 +3,7 @@
 *[Read in English](games.md) · [Volver al README](../README.es.md)*
 
 Medidos en la consola (Game & Watch de Zelda, por ST-Link) con el núcleo
-0.4.20 a 0.4.35; las versiones posteriores solo los han acelerado. La
+0.4.20 a 0.4.37; las versiones posteriores solo los han acelerado. La
 velocidad son los pasos por segundo del juego frente a los que pide. Los 26
 arrancan y responden a los botones.
 
@@ -39,7 +39,7 @@ arrancan y responden a los botones.
 | *Frantic Dimension* | 48-60/60 | Unos 15 s lentos al crear la fase |
 | *Rolling Bird* | 47/60 | La lógica del juego ya no cabe en un fotograma |
 | *Neo-Gensokyo* | 32-49/60 | 32 con muchas balas en pantalla; los diálogos, 47-49 |
-| *Pentasma* | 22-26/60 | El intérprete de GML es lo que lo frena |
+| *Pentasma* | 36/60 | El intérprete de GML es lo que lo frena |
 
 **No se pueden jugar:**
 
@@ -48,9 +48,9 @@ arrancan y responden a los botones.
 | *Choky Suppression* | El mundo es 3D y no se dibuja; menús y marcador, sí |
 | *Dark Spasm* | El mundo es 3D y no se dibuja; los menús, sí |
 
-**Cuánto más rápido** (de la primera medida, con la 0.4.20, a la 0.4.35):
+**Cuánto más rápido** (de la primera medida, con la 0.4.20, a la 0.4.37):
 
-| Juego | 0.4.20 | 0.4.35 |
+| Juego | 0.4.20 | 0.4.37 |
 |---|---|---|
 | *Chip 'n Dale* | 45/60 | 60/60 |
 | *Biomass: Growth* | 45/60 | 60/60 |
@@ -59,7 +59,7 @@ arrancan y responden a los botones.
 | *Frantic Dimension* (textos) | 16-36/60 | 54-60/60 |
 | *Neo-Gensokyo* | 19-27/60 | 32-49/60 |
 | *Rolling Bird* | 33/60 | 47/60 |
-| *Pentasma* | 16-19/60 | 22-26/60 |
+| *Pentasma* | 16-19/60 | 36/60 |
 
 Las optimizaciones dan exactamente los mismos fotogramas en los 26 juegos:
 hacen lo mismo con menos trabajo.
