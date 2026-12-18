@@ -196,6 +196,13 @@ void unimplemented(const char *what)
    names: decided once from the name, not by comparing it on every read */
 enum { VB_NONE = -1, VB_ARGC = -2, VB_ARGV = -3, VB_ARG0 = -100 };   /* VB_ARG0 - k: argumentk */
 static int16_t *var_builtin;
+/* VARI index -> one of the built-ins read most (VF_*), read inline by push
+   for self: x, y, room_width, image_index and the look -- 57% of
+   Pentasma's variable reads went through get_var and builtin_get's
+   switches. builtin_get's own values. */
+enum { VF_NONE, VF_X, VF_Y, VF_IMAGE_INDEX, VF_SPRITE, VF_ROOM_W, VF_ROOM_H,
+       VF_XSCALE, VF_YSCALE, VF_ANGLE, VF_ALPHA, VF_BLEND };
+static uint8_t *var_fast;
 static BuiltinFn *func_fn;          /* FUNC index -> engine function or NULL,
                                        looked up by name once, not per call */
 
@@ -216,6 +223,13 @@ static void vars_init(void)
         }
         var_builtin[i] = (int16_t)b;
     }
+    static const char *const fast[] = { NULL, "x", "y", "image_index", "sprite_index",
+        "room_width", "room_height", "image_xscale", "image_yscale", "image_angle",
+        "image_alpha", "image_blend" };
+    var_fast = calloc(g->nvars ? (size_t)g->nvars : 1, 1);
+    for (int i = 0; i < g->nvars; i++)
+        for (int k = 1; k < (int)(sizeof fast / sizeof *fast); k++)
+            if (var_builtin[i] >= 0 && var_builtin[i] == builtin_var_id(fast[k])) var_fast[i] = (uint8_t)k;
     func_fn = calloc((size_t)(g->nfuncs ? g->nfuncs : 1), sizeof(BuiltinFn));
     for (int i = 0; i < g->nfuncs; i++)
         if (g->func_script[i] < 0) func_fn[i] = builtin_fn(game_func_name(g, i));
@@ -771,8 +785,40 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
                     ip += 2;
                     break;
                 }
-                if (it == -1 && var_builtin[ref] == VB_NONE) {
-                    Value *v = f.self ? inst_var(f.self, ref, false) : NULL;
+                if (it == -5 && var_builtin[ref] == VB_NONE) {   /* a global: get_var's answer */
+                    Value *v = global_slot(ref, false);
+                    if (v) { r = *v; vinc(r); } else r = v_real(0);
+                    PUSH(r);
+                    ip += 2;
+                    break;
+                }
+                /* self, or obj.var (the object's first instance, resolve_inst's memo) */
+                if ((it == -1 || (it >= 0 && it < 100000)) && var_fast[ref]) {
+                    const Inst *i = it == -1 ? f.self : resolve_inst(&f, it);
+                    switch (var_fast[ref]) {
+                    case VF_ROOM_W: r = v_real(R->room_w); break;
+                    case VF_ROOM_H: r = v_real(R->room_h); break;
+                    default:
+                        if (!i) { r = v_real(0); break; }
+                        switch (var_fast[ref]) {
+                        case VF_X: r = v_real(i->x); break;
+                        case VF_Y: r = v_real(i->y); break;
+                        case VF_IMAGE_INDEX: r = v_real(i->image_index); break;
+                        case VF_SPRITE: r = v_real(i->sprite); break;
+                        case VF_XSCALE: r = v_real(inst_lk(i)->xscale); break;
+                        case VF_YSCALE: r = v_real(inst_lk(i)->yscale); break;
+                        case VF_ANGLE: r = v_real(inst_lk(i)->angle); break;
+                        case VF_ALPHA: r = v_real(inst_lk(i)->alpha); break;
+                        default: r = v_real(inst_lk(i)->blend); break;
+                        }
+                    }
+                    PUSH(r);
+                    ip += 2;
+                    break;
+                }
+                if ((it == -1 || (it >= 0 && it < 100000)) && var_builtin[ref] == VB_NONE) {
+                    Inst *i = it == -1 ? f.self : resolve_inst(&f, it);
+                    Value *v = i ? inst_var(i, ref, false) : NULL;
                     if (v) { r = *v; vinc(r); }
                     PUSH(r);
                     ip += 2;
