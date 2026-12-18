@@ -250,7 +250,8 @@ int game_load_mem(Game *g, const uint8_t *data, size_t size)
             {0x9E, 0x9F}, {0xB6, 0xB7}, {0xB7, 0xB8}, {0xB8, 0xB9},  /* popz b bt bf */
             {0xBA, 0xBB}, {0xBB, 0xBC},                              /* pushenv popenv */
             {0xC0, 0xC0}, {0xC1, 0xC0}, {0xC2, 0xC0}, {0xC3, 0xC0},  /* push loc glb bltn */
-            {0x84, 0xC0}, {0xD9, 0xDA}, {0xFF, 0xFF},                /* pushi call break */
+            {0x84, 0xC4}, {0xD9, 0xDA}, {0xFF, 0xFF},                /* pushi call break */
+            /* pushi is 0xC4, its own handler in vm_run (no type switch) */
         };
         for (size_t i = 0; i < sizeof map15 / sizeof map15[0]; i++)
             g->op14[map15[i][0]] = map15[i][1];

@@ -62,6 +62,10 @@ static int image_number(const Inst *i)
 Value builtin_get(Inst *i, int b, int ix, bool *handled)
 {
     *handled = true;
+    /* an instance's own (x, image_alpha...), most of the reads: straight to
+       the second switch, past the room's cases and their view and
+       background look-ups (5% of Pentasma's frame on the console) */
+    if (b <= B_PATH_ORIENT) goto instance;
     int vi = ix >= 0 && ix < VIEWS ? ix : 0;
     RoomView *v = &R->view[vi];
     RoomBg *bg = &R->bg[ix >= 0 && ix < BGS ? ix : 0];
@@ -99,6 +103,7 @@ Value builtin_get(Inst *i, int b, int ix, bool *handled)
     case B_APP_SURFACE: return v_real(-1);
     case B_ROOM_PERSISTENT: return v_real(R->room_persistent);
     }
+instance:
     if (!i) return v_real(0);
     double l, t, r, bo;
     switch (b) {

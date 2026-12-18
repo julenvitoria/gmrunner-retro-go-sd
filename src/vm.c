@@ -401,6 +401,18 @@ typedef struct Env {
     int n, idx;
 } Env;
 
+/* The value helpers' common case inline in the interpreter: a real needs
+   no reference count, reads as itself, is true above 0.5. vm_run called
+   v_dec, v_num, v_truthy and v_real out of line for every operand of every
+   instruction; the string and array cases still go to them. */
+static inline void vdec(Value v) { int t = vt(v); if (t == V_STR || t == V_ARR) v_dec(v); }
+static inline double vnum(Value v) { return vt(v) == V_REAL ? v.r : v_num(v); }
+static inline bool vtruthy(Value v) { return vt(v) == V_REAL ? v.r > 0.5 : v_truthy(v); }
+static inline Value vreal(double r) { Value v; v_setr(&v, r); return v; }
+static inline void vinc(Value v) { int t = vt(v); if (t == V_STR || t == V_ARR) v_inc(v); }
+/* an int as a real: never a NaN, so no canonicalising test */
+static inline Value vint(int32_t i) { Value v; v.r = (double)i; return v; }
+
 static int cmp_vals(Value a, Value b, int *eq)
 {
     if (vt(a) == V_STR && vt(b) == V_STR) {
@@ -415,34 +427,27 @@ static int cmp_vals(Value a, Value b, int *eq)
         *eq = c == 0;
         return c;
     }
-    double x = v_num(a), y = v_num(b);
+    double x = vnum(a), y = vnum(b);       /* reals read in line: v_num was a call per operand */
     if (fabs(x - y) < 1e-5) { *eq = 1; return 0; }
     *eq = 0;
     return x < y ? -1 : 1;
 }
 
-static int64_t to_int(Value v) { return (int64_t)v_num(v); }
+static int64_t to_int(Value v) { return (int64_t)vnum(v); }
 
-/* The value helpers' common case inline in the interpreter: a real needs
-   no reference count, reads as itself, is true above 0.5. vm_run called
-   v_dec, v_num, v_truthy and v_real out of line for every operand of every
-   instruction; the string and array cases still go to them. */
 /* game_ref's common case inline: a pack's references are in the bytecode
    (refs_inline), two words read; the chained form still goes to data.c.
-   Out of line it was ~4% of the interpreter's time on the console. */
-static inline int vm_ref(const Game *g, const uint32_t *ins)
+   Out of line it was ~4% of the interpreter's time on the console. The
+   caller knows whether it is a call (game_ref looks at the opcode for it)
+   and keeps refs_inline in a local: 3% of Pentasma's frame was this. */
+static inline int vm_ref(const Game *g, bool inl, const uint32_t *ins, bool call)
 {
-    if (g->refs_inline) {
-        uint32_t w = ld32(ins), o = ld32(ins + 1);
-        int idx = (int)(o & 0x00FFFFFF);
-        return g->op14[w >> 24] == 0xDA ? (int)(idx | 0x40000000) : idx;
+    if (inl) {
+        int idx = (int)(ld32(ins + 1) & 0x00FFFFFF);
+        return call ? (int)(idx | 0x40000000) : idx;
     }
     return game_ref(g, ins);
 }
-static inline void vdec(Value v) { int t = vt(v); if (t == V_STR || t == V_ARR) v_dec(v); }
-static inline double vnum(Value v) { return vt(v) == V_REAL ? v.r : v_num(v); }
-static inline bool vtruthy(Value v) { return vt(v) == V_REAL ? v.r > 0.5 : v_truthy(v); }
-static inline Value vreal(double r) { Value v; v_setr(&v, r); return v; }
 
 Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 {
@@ -452,6 +457,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     const Code cc = game_code(g, code), *c = &cc;
     const uint32_t *ins = c->ins;
     const uint8_t *const op14 = g->op14;        /* in a register, not reloaded each op */
+    const bool refs_inline = g->refs_inline;
     int n = c->nwords;
 
     Frame f = { self, other, argc, argv, NULL, 0, 0 };
@@ -488,8 +494,8 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 #define COUNT_OP() (R->st_ops++)
 #endif
 #define NEXT do {                                                    \
-        if (pc >= n) goto done;                                      \
-        w = ld32(&ins[pc]);                                          \
+        if (ip >= end) goto done;                                      \
+        w = ld32(ip);                                                \
         COUNT_OP();                                                  \
         op = op14[w >> 24];                                          \
         goto *jt[op];                                                \
@@ -529,12 +535,16 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         [0xBB] = &&op_bb,
         [0xBC] = &&op_bc,
         [0xC0] = &&op_c0,
+        [0xC4] = &&op_c4,
         [0xDA] = &&op_da,
         [0xFF] = &&op_ff,
         [0xFD] = &&op_cmp15,
     };
 #pragma GCC diagnostic pop
-    int pc = 0, op;
+    /* the next instruction by pointer, not ins[pc]: one register, no
+       index scaled and added on every dispatch */
+    const uint32_t *ip = ins, *const end = ins + n;
+    int op;
     uint32_t w;
     NEXT;
     op_cmp15:                             /* bytecode 15's cmp: its kind as 14's op */
@@ -549,7 +559,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             st[sp - 1] = vreal(vtruthy(v));
             vdec(v);
         }
-        pc++;
+        ip++;
         NEXT;
     }
     op_arith: {                           /* mul div rem mod add sub and or xor shl shr */
@@ -578,14 +588,14 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         }
         vdec(a); vdec(b);
         PUSH(r);
-        pc++;
+        ip++;
         NEXT;
     }
     op_0d: {                              /* neg */
         Value a = POP();
         PUSH(vreal(-vnum(a)));
         vdec(a);
-        pc++;
+        ip++;
         NEXT;
     }
     op_0e: {                              /* not: logical on bool */
@@ -593,7 +603,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         if (T1 == 4) PUSH(vreal(!vtruthy(a)));
         else PUSH(vreal((double)(~to_int(a))));
         vdec(a);
-        pc++;
+        ip++;
         NEXT;
     }
     op_11: {
@@ -609,13 +619,42 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         default:   r = !eq && c2 > 0; break;
         }
         vdec(a); vdec(b);
-        PUSH(vreal(r));
-        pc++;
+        if (ip + 1 < end) {
+            /* a compare is nearly always followed by bt/bf: take the branch
+               here, without pushing the bool for it to pop and test (a
+               quarter of Pentasma's compares and branches were this pair) */
+            uint32_t w2 = ld32((ip + 1));
+            int op2 = op14[w2 >> 24];
+            if (op2 == 0xB8 || op2 == 0xB9) {
+                COUNT_OP();                   /* the branch, as if dispatched */
+                if ((op2 == 0xB8) == r) ip += 1 + ((int32_t)(w2 << 9) >> 9);
+                else ip += 2;
+                NEXT;
+            }
+        }
+        PUSH(vint(r));
+        ip++;
+        NEXT;
+    }
+    op_c4: {                              /* bytecode 15's pushi: push.e */
+        if (T1 != 0xF) goto op_c0;
+        PUSH(vint(LOW));
+        /* the conv to a variable that follows nearly every pushi changes
+           nothing in a real: stepped over, not dispatched */
+        if (ip + 1 < end) {
+            uint32_t w2 = ld32((ip + 1));
+            if (op14[w2 >> 24] == 0x03 && ((w2 >> 20) & 0xF) != 4) {
+                COUNT_OP();
+                ip += 2;
+                NEXT;
+            }
+        }
+        ip++;
         NEXT;
     }
     op_41: {                              /* pop.v */
-        int ref = vm_ref(g, &ins[pc]);
-        uint32_t opw = ld32(&ins[pc + 1]);
+        int ref = vm_ref(g, refs_inline, ip, false);
+        uint32_t opw = ld32((ip + 1));
         int kind = (int)(opw >> 24);
         int it = LOW, index = 0;
         bool arr = false;
@@ -636,7 +675,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         if (!value_on_top) val = POP();
         if (ref >= 0) set_var(&f, ref, it, arr, index, val);
         else vdec(val);
-        pc += 2;
+        ip += 2;
         NEXT;
     }
     op_82: {                              /* dup */
@@ -646,18 +685,18 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             v_inc(v);
             PUSH(v);
         }
-        pc++;
+        ip++;
         NEXT;
     }
     op_9d: ret = POP(); goto done;        /* ret */
     op_9e: goto done;                     /* exit */
-    op_9f: vdec(POP()); pc++; NEXT;      /* popz */
-    op_b7: pc += BOFF; NEXT;
+    op_9f: vdec(POP()); ip++; NEXT;      /* popz */
+    op_b7: ip += BOFF; NEXT;
     op_b8: {
         Value v = POP();
         bool t = vtruthy(v);
         vdec(v);
-        if ((op == 0xB8) == t) pc += BOFF; else pc++;
+        if ((op == 0xB8) == t) ip += BOFF; else ip++;
         NEXT;
     }
     op_bb: {                              /* pushenv */
@@ -671,55 +710,75 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         e->n = target_list(target, f.self, f.other, &lst);
         e->list = lst;
         e->idx = 0;
-        if (e->n == 0) { pc += BOFF; NEXT; }
+        if (e->n == 0) { ip += BOFF; NEXT; }
         f.other = e->self;
         f.self = lst[0];
-        pc++;
+        ip++;
         NEXT;
     }
     op_bc: {                              /* popenv */
-        if (nenv == 0) { pc++; NEXT; }
+        if (nenv == 0) { ip++; NEXT; }
         Env *e = &env[nenv - 1];
         if ((w & 0x00FFFFFF) == 0xF00000) {    /* break/exit inside the with: */
             e->idx = e->n;                     /* drop the environment, no loop */
             f.self = e->self; f.other = e->other;
             free(e->list);
             nenv--;
-            pc++;
+            ip++;
             NEXT;
         }
         e->idx++;
         while (e->idx < e->n && e->list[e->idx]->dead) e->idx++;
         if (e->idx < e->n) {
             f.self = e->list[e->idx];
-            pc += BOFF;
+            ip += BOFF;
         } else {
             f.self = e->self; f.other = e->other;
             free(e->list);
             nenv--;
-            pc++;
+            ip++;
         }
         NEXT;
     }
     op_c0: {                              /* push */
         switch (T1) {
-        case 0: { double d; uint64_t u = ld64w(&ins[pc + 1]); memcpy(&d, &u, 8); PUSH(vreal(d)); pc += 3; break; }
-        case 1: { float fl; uint32_t u = ld32(&ins[pc + 1]); memcpy(&fl, &u, 4); PUSH(vreal(fl)); pc += 2; break; }
-        case 2: case 4: { int32_t v = (int32_t)ld32(&ins[pc + 1]); PUSH(vreal(v)); pc += 2; break; }
-        case 3: { int64_t v = (int64_t)ld64w(&ins[pc + 1]); PUSH(vreal((double)v)); pc += 3; break; }
+        case 0: { double d; uint64_t u = ld64w((ip + 1)); memcpy(&d, &u, 8); PUSH(vreal(d)); ip += 3; break; }
+        case 1: { float fl; uint32_t u = ld32((ip + 1)); memcpy(&fl, &u, 4); PUSH(vreal(fl)); ip += 2; break; }
+        case 2: case 4: { int32_t v = (int32_t)ld32((ip + 1)); PUSH(vint(v)); ip += 2; break; }
+        case 3: { int64_t v = (int64_t)ld64w((ip + 1)); PUSH(vreal((double)v)); ip += 3; break; }
         case 6: {
-            uint32_t si = ld32(&ins[pc + 1]);
+            uint32_t si = ld32((ip + 1));
             PUSH(v_strconst(si));
-            pc += 2;
+            ip += 2;
             break;
         }
-        case 0xF: PUSH(vreal(LOW)); pc++; break;
+        case 0xF: PUSH(vint(LOW)); ip++; break;
         case 5: {
-            int ref = vm_ref(g, &ins[pc]);
-            uint32_t opw = ld32(&ins[pc + 1]);
+            int ref = vm_ref(g, refs_inline, ip, false);
+            uint32_t opw = ld32((ip + 1));
             int kind = (int)(opw >> 24);
             int it = LOW, index = 0;
             bool arr = false;
+            if (kind != 0x00 && kind != 0x80 && ref >= 0) {
+                /* a plain read of a local or of self's own variable -- most
+                   of a game's reads -- without get_var's call and tests;
+                   the same answers as get_var gives */
+                Value r = vint(0);
+                if (it == -7) {
+                    for (int k = 0; k < f.nloc; k++)
+                        if (f.loc[k].var == ref) { r = f.loc[k].v; vinc(r); break; }
+                    PUSH(r);
+                    ip += 2;
+                    break;
+                }
+                if (it == -1 && var_builtin[ref] == VB_NONE) {
+                    Value *v = f.self ? inst_var(f.self, ref, false) : NULL;
+                    if (v) { r = *v; vinc(r); }
+                    PUSH(r);
+                    ip += 2;
+                    break;
+                }
+            }
             if (kind == 0x00) {
                 Value ix = POP(); index = (int)to_int(ix); vdec(ix);
                 Value iv = POP(); it = (int)to_int(iv); vdec(iv);
@@ -728,7 +787,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
                 Value iv = POP(); it = (int)to_int(iv); vdec(iv);
             }
             PUSH(ref >= 0 ? get_var(&f, ref, it, arr, index) : vreal(0));
-            pc += 2;
+            ip += 2;
             break;
         }
         default:
@@ -738,7 +797,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         NEXT;
     }
     op_da: {                              /* call */
-        int ref = vm_ref(g, &ins[pc]);
+        int ref = vm_ref(g, refs_inline, ip, true);
         if ((++R->st_calls & 255) == 0) gmr_poll();
         int argn = (uint16_t)LOW;
         Value args[16];
@@ -760,12 +819,12 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         }
         for (int k = 0; k < argn; k++) vdec(args[k]);
         PUSH(r);
-        pc += 2;
+        ip += 2;
         NEXT;
     }
-    op_ff: pc++; NEXT;                    /* break: debugger trap */
+    op_ff: ip++; NEXT;                    /* break: debugger trap */
     op_bad:
-        fprintf(stderr, "opcode %02x in %s at %d\n", op, c->name, pc);
+        fprintf(stderr, "opcode %02x in %s at %d\n", op, c->name, (int)(ip - ins));
         goto done;
 #undef NEXT
 #undef T1
