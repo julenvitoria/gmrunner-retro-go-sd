@@ -600,6 +600,7 @@ bool  target_any(int target, Inst *self, Inst *other);
 
 /* VM */
 Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv);
+bool vm_code_draw_only(int code);           /* writes only locals, calls only draws and pure reads */
 Value builtin_get(Inst *self, int var, int index, bool *handled);
 bool  builtin_set(Inst *self, int var, int index, Value v);
 int   builtin_var_id(const char *name);      /* -1 if not a builtin var */
@@ -719,6 +720,7 @@ void  draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, do
 int   dyn_new(int w, int h, bool surface);   /* index, -1 if out of memory */
 void  draw_target_fb(void);                  /* draw into the framebuffer again */
 extern bool draw_skip;                       /* this frame not shown: no pixels to the framebuffer */
+bool draw_skipping(void);                     /* draw_skip, and the target is the screen */
 extern bool draw_count_pixels;               /* R->st_pixels counts translucent pixels too */
 extern int draw_rgb565;                      /* set before runtime_init */
 /* the largest framebuffer (the panel), 0 none: a game larger than it is

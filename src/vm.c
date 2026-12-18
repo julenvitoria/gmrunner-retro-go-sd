@@ -463,6 +463,86 @@ static inline int vm_ref(const Game *g, bool inl, const uint32_t *ins, bool call
     return game_ref(g, ins);
 }
 
+/* --------------------------------------------------- draw-only code */
+
+/* Whether a code entry only draws: run on a frame the console does not
+   show, it changes nothing a later frame sees. Read once from its
+   bytecode: every variable it writes is a local (var), and every function
+   it calls draws, reads or computes -- no script, no random number, no
+   surface target, no instance made or destroyed, no event_inherited -- or
+   is one the runner does not implement (which does nothing). Its draws
+   are dropped anyway on such a frame (draw_skip). Pentasma's mountains,
+   stars and interface are such entries: 70% of its bytecode, run every
+   frame for one drawn in four. The draw state (draw_set_*) is the one
+   thing such code may set: a frame repeats the last one's settings. */
+static bool draw_only_fn(int fi)
+{
+    if (!func_fn[fi]) return true;               /* not implemented: does nothing */
+    const char *n = game_func_name(R->g, fi);
+    static const char *const pre[] = {
+        "draw_", "string", "real", "floor", "ceil", "round", "abs", "sign", "min", "max",
+        "clamp", "sqr", "power", "sin", "cos", "tan", "arcsin", "arccos", "arctan",
+        "degtorad", "radtodeg", "lengthdir_", "point_direction", "point_distance",
+        "make_color", "make_colour", "color_get", "colour_get", "merge_color", "merge_colour",
+        "sprite_get_", "font_get", "lerp", "frac", "mean", "median", "dsin", "dcos", "dtan",
+        "ord", "chr", "is_", "ds_list_size", "ds_list_find_value", "ds_map_find_value",
+        "ds_map_exists", "ds_grid_get", "ds_grid_width", "ds_grid_height", "instance_exists",
+        "instance_number", "keyboard_check", "surface_exists", NULL };
+    for (int k = 0; pre[k]; k++)
+        if (!strncmp(n, pre[k], strlen(pre[k]))) return true;
+    return false;
+}
+
+bool vm_code_draw_only(int code)
+{
+    static uint8_t *memo;                        /* per code: 0 not known, 1 yes, 2 no */
+    Game *g = R->g;
+    if (code < 0 || code >= g->ncodes) return false;
+    if (!memo && !(memo = calloc((size_t)g->ncodes, 1))) return false;
+    if (memo[code]) return memo[code] == 1;
+    vars_init();
+    const Code cc = game_code(g, code);
+    const uint32_t *ip = cc.ins, *end = cc.ins + cc.nwords;
+    const uint8_t *op14 = g->op14;
+    bool ok = true;
+    while (ok && ip < end) {
+        uint32_t w = ld32(ip);
+        int op = op14[w >> 24], t = (int)((w >> 16) & 0xF);
+        if (op == 0xC4 && t == 0xF) { ip++; continue; }
+        switch (op) {
+        case 0xC4: case 0xC0:                    /* push: its operand's words */
+            if (t == 0 || t == 3) ip += 3;
+            else if (t == 1 || t == 2 || t == 4 || t == 5 || t == 6) ip += 2;
+            else if (t == 0xF) ip++;
+            else ok = false;
+            break;
+        case 0x41: {                             /* pop: to a local named in the instruction */
+            int kind = ip + 1 < end ? (int)(ld32(ip + 1) >> 24) : 0;
+            if (kind == 0x00 || kind == 0x80 || (int16_t)(w & 0xFFFF) != -7) ok = false;
+            ip += 2;
+            break;
+        }
+        case 0xDA: {                             /* call */
+            int ref = vm_ref(g, g->refs_inline, ip, true);
+            int fi = ref & 0x3FFFFFFF;
+            if (ref < 0 || fi >= g->nfuncs || g->func_script[fi] >= 0 || !draw_only_fn(fi)) ok = false;
+            ip += 2;
+            break;
+        }
+        case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: case 0x0A:
+        case 0x0B: case 0x0C: case 0x0D: case 0x0E: case 0x0F: case 0x10: case 0x11: case 0x12:
+        case 0x13: case 0x14: case 0x15: case 0x16: case 0xFD: case 0x82: case 0x9D: case 0x9E:
+        case 0x9F: case 0xB7: case 0xB8: case 0xB9: case 0xBB: case 0xBC: case 0xFF:
+            ip++;
+            break;
+        default:
+            ok = false;
+        }
+    }
+    memo[code] = ok ? 1 : 2;
+    return ok;
+}
+
 Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 {
     Game *g = R->g;

@@ -212,6 +212,19 @@ void event_inherited(Inst *self, Inst *other)
     run_event_code(self, other, owner, type, sub, code);
 }
 
+/* whether obj's Draw event (its own or inherited) only draws: vm_code_draw_only, per object */
+static bool draw_only(int obj)
+{
+    static uint8_t *memo;                        /* 0 not known, 1 yes, 2 no */
+    if (obj < 0 || obj >= R->g->nobjects) return false;
+    if (!memo && !(memo = calloc((size_t)R->g->nobjects, 1))) return false;
+    if (!memo[obj]) {
+        int owner = -1, code = find_event(obj, EV_DRAW, 0, &owner);
+        memo[obj] = code >= 0 && vm_code_draw_only(code) ? 1 : 2;
+    }
+    return memo[obj] == 1;
+}
+
 static bool has_event(int obj, int type, int sub)
 {
     int k = ev_slot(type, sub);
@@ -1461,8 +1474,13 @@ static void draw_instances(void)
         if (k == m) break;
         Inst *i = l[k];
         if (i->dead) continue;
-        if (has_event(i->obj, EV_DRAW, 0))
+        if (has_event(i->obj, EV_DRAW, 0)) {
+            /* a frame not shown: a Draw event that only draws (writes only
+               locals, calls only draws and pure reads) would change
+               nothing, and its draws are dropped -- not run */
+            if (draw_skipping() && draw_only(i->obj)) continue;
             event_perform(i, i, EV_DRAW, 0);
+        }
         else if (i->sprite >= 0) {
             const InstLook *lk = inst_lk(i);
             draw_sprite(i->sprite, (int)floor(i->image_index), i->x, i->y,

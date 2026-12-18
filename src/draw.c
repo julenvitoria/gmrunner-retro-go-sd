@@ -36,6 +36,7 @@ static int ext_stride;
    may be read later. */
 bool draw_skip;
 static inline bool skipping(void) { return draw_skip && R->tgt_surface < 0; }
+bool draw_skipping(void) { return skipping(); }
 
 /* Draw into px from now on (the console: the LCD's back buffer, a different
    one every frame); before runtime_init, draw_init takes it instead of
