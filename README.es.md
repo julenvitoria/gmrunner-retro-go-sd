@@ -8,6 +8,9 @@ firmware **retro-go SD**. Juega cada juego a partir de su propio `data.win`
 
 - **No trae ningún juego.** Cada uno se hace el pack (`.gmr`) con su propia
   copia del juego; en este repositorio no hay datos de ningún juego.
+- **No hacen falta las fuentes ni el proyecto del juego.** Basta con el juego
+  compilado, tal como se descarga o se compra (lo que acepta `gmr_prep.py`
+  está más abajo); si un juego no es de GameMaker Studio 1.x, lo dice.
 - Gráficos con transparencias, rotación y superficies; música Ogg Vorbis y
   efectos; partidas del propio juego y guardados de retro-go.
 - En el menú de retro-go aparece como la pestaña **GameMaker**.

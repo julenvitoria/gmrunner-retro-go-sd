@@ -8,6 +8,9 @@ A **GameMaker Studio 1.x** game runner as an external core for the
 
 - **No game is included.** Everyone makes the pack (`.gmr`) from their own
   copy of the game; there is no game data in this repository.
+- **You do not need the game's source or project files.** The compiled game,
+  as it is downloaded or bought, is all it takes (what `gmr_prep.py` accepts
+  is below); it says so if a game is not GameMaker Studio 1.x.
 - Graphics with transparency, rotation and surfaces; Ogg Vorbis music and
   sound effects; the game's own saves and retro-go's save states.
 - It shows up in the retro-go launcher as the **GameMaker** tab.
