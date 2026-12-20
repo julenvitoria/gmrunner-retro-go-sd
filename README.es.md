@@ -101,6 +101,20 @@ velocidad de cada uno y qué les pasa, en [docs/juegos.md](docs/juegos.md).
   explicado fácil.
 - [docs/desarrollo.md](docs/desarrollo.md): compilar el núcleo, CI y
   releases, y la documentación técnica.
-- Licencia GPL v2, como retro-go ([COPYING](COPYING)). Los juegos son de sus
-  autores y esta licencia no los cubre. La fuente por defecto sale de DejaVu
-  Sans (licencia Bitstream Vera, aviso en `src/deffont.h`).
+
+## Licencia
+
+GPL v2, como retro-go ([COPYING](COPYING)). Los juegos son de sus autores y
+esta licencia no los cubre. Las partes que vienen de otros conservan su
+propia licencia:
+
+| Parte | Licencia |
+|---|---|
+| El runner, el port a la consola y `tools/` | GPL v2 |
+| `port/sdk`: el SDK de núcleos del firmware Retro-Go SD de sylverb | GPL v2 ([detalle](port/sdk/LICENSES.md)) |
+| Su HAL de STM32H7 (STMicroelectronics) | BSD-3-Clause |
+| Su CMSIS (Arm, y los archivos del chip de STMicroelectronics) | Apache-2.0 |
+| Sus cabeceras de FatFs (ChaN) | Licencia de FatFs (de tipo BSD, en las cabeceras) |
+| `third_party/tlsf`: el gestor de memoria TLSF (Matt Conte) | BSD-3-Clause ([LICENSE](third_party/tlsf/LICENSE)) |
+| `third_party/stb_*`: stb_vorbis, stb_image, stb_image_write | MIT o dominio público (en cada archivo) |
+| La fuente por defecto (`src/deffont.h`), de DejaVu Sans | Licencia Bitstream Vera (en el archivo) |

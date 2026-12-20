@@ -97,6 +97,20 @@ with each one's speed and what it does, is in [docs/games.md](docs/games.md).
   simple.
 - [docs/development.md](docs/development.md): building the core, CI and
   releases, and the technical documentation.
-- GPL v2, like retro-go ([COPYING](COPYING)). The games are their authors'
-  and this licence does not cover them. The default font comes from DejaVu
-  Sans (Bitstream Vera licence, notice in `src/deffont.h`).
+
+## Licence
+
+GPL v2, like retro-go ([COPYING](COPYING)). The games are their authors'
+and this licence does not cover them. Parts that come from others keep
+their own licences:
+
+| Part | Licence |
+|---|---|
+| The runner, the console port and `tools/` | GPL v2 |
+| `port/sdk`: the core SDK of sylverb's Retro-Go SD firmware | GPL v2 ([details](port/sdk/LICENSES.md)) |
+| Its STM32H7 HAL (STMicroelectronics) | BSD-3-Clause |
+| Its CMSIS (Arm, and STMicroelectronics' device files) | Apache-2.0 |
+| Its FatFs headers (ChaN) | FatFs licence (BSD-style, in the headers) |
+| `third_party/tlsf`: TLSF memory allocator (Matt Conte) | BSD-3-Clause ([LICENSE](third_party/tlsf/LICENSE)) |
+| `third_party/stb_*`: stb_vorbis, stb_image, stb_image_write | MIT or public domain (in each file) |
+| The default font (`src/deffont.h`), from DejaVu Sans | Bitstream Vera licence (in the file) |
