@@ -7,14 +7,18 @@ Medidos en la consola (Game & Watch de Zelda, por ST-Link) con el núcleo
 velocidad son los pasos por segundo del juego frente a los que pide. Los 26
 arrancan y responden a los botones.
 
+Aquí no se incluye ni se comparte ningún juego ni ningún pack: cada uno
+descarga el juego de la página de su autor y hace el pack con esa copia
+(donde hay enlace, es la descarga oficial).
+
 **Van bien, a su velocidad:**
 
 | Juego | En la consola | Notas |
 |---|---|---|
-| *Maldita Castilla* (Locomalito) | 60/60 | También con el filtro del juego; jugado hasta el 2.º nivel |
+| [*Maldita Castilla*](https://locomalito.com/games/maldita-castilla) (Locomalito) | 60/60 | También con el filtro del juego; jugado hasta el 2.º nivel |
 | *Chip 'n Dale* | 60/60 | |
 | *Biomass: Growth* | 60/60 | Una superficie de 3 MB no cabe; no se nota |
-| *Gaurodan* (Locomalito) | 60/60 | El disparo en B |
+| [*Gaurodan*](https://locomalito.com/games/gaurodan) (Locomalito) | 60/60 | El disparo en B |
 | *Reverse Bros* | 60/60 | |
 | *Pull Chain* | 60/60 | |
 | *Jester's Helper* | 60/60 | |

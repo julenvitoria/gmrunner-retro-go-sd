@@ -41,6 +41,10 @@ pip install -r tools/requirements.txt
 python3 tools/gmr_prep.py maldita_castilla.zip --out-dir sd/roms/gmr
 ```
 
+(`maldita_castilla.zip` is the game as downloaded from
+[Locomalito's page](https://locomalito.com/games/maldita-castilla). Each game
+comes from its author; no pack is shared here.)
+
 - It takes the game as downloaded: `.zip`, `.apk`, `.7z`, a self-extracting
   `.exe`, a folder or the bare `data.win`. It never runs anything from it.
 - It converts graphics and sound to the console's formats and, if the music

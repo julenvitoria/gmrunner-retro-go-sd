@@ -7,14 +7,18 @@ Measured on the console (the Zelda Game & Watch, over ST-Link) with cores
 the game's steps a second against what it asks for. All 26 start and
 respond to the buttons.
 
+No game and no pack is included or shared here: everyone downloads each game
+from its author's page and makes the pack from that copy (where a link is
+given, that is the official download).
+
 **Fine, at their speed:**
 
 | Game | On the console | Notes |
 |---|---|---|
-| *Maldita Castilla* (Locomalito) | 60/60 | With the game's filter too; played to level 2 |
+| [*Maldita Castilla*](https://locomalito.com/games/maldita-castilla) (Locomalito) | 60/60 | With the game's filter too; played to level 2 |
 | *Chip 'n Dale* | 60/60 | |
 | *Biomass: Growth* | 60/60 | A 3 MB surface does not fit; it does not show |
-| *Gaurodan* (Locomalito) | 60/60 | Fire on B |
+| [*Gaurodan*](https://locomalito.com/games/gaurodan) (Locomalito) | 60/60 | Fire on B |
 | *Reverse Bros* | 60/60 | |
 | *Pull Chain* | 60/60 | |
 | *Jester's Helper* | 60/60 | |
