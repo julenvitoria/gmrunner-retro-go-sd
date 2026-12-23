@@ -640,8 +640,12 @@ static bool load_state(const char *path)
     bool moved = h.pack_base != want.pack_base;
     uint32_t keep[8] = { gmr_ss_saves, gmr_ss_loads + 1, gmr_ss_refused, gmr_ss_errors,
                          gmr_ss_bytes, gmr_ss_hash_save, gmr_stage, gmr_ss_rebased + moved };
+    /* the firmware's reent, which the SDK copies into the BSS once at start-up:
+       a state saved under another firmware would bring that one's back */
+    struct _reent *impure = _impure_ptr;
     pcm_audio_enable(0);                     /* the ring is in the BSS */
     bool ok = ss_runs(&h, map, f, true);
+    _impure_ptr = impure;
     fclose(f);
     if (!ok) fail("the save state could not be read", path);  /* half of it is loaded */
     gmr_ss_saves = keep[0]; gmr_ss_loads = keep[1]; gmr_ss_refused = keep[2];
