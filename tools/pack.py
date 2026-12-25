@@ -315,7 +315,13 @@ def ogg_pcm(a):
         import soundfile
     except ImportError:
         return None
-    s, rate = soundfile.read(io.BytesIO(a), dtype="int16", always_2d=True)
+    # Vorbis may decode past full scale. libsndfile 1.2.2 does not clip that
+    # when asked for int16, it wraps it round to the other sign: a click. So
+    # read as float and clip here; what is in range comes out as before
+    # (libsndfile scales by 32767 and rounds to even too).
+    f, rate = soundfile.read(io.BytesIO(a), dtype="float32", always_2d=True)
+    s = np.clip(np.rint(f * np.float32(32767)), -32768, 32767).astype(np.int16)
+    del f
     if s.shape[1] > 1:
         s = s.mean(axis=1).astype(np.int16)        # as the WAV effects
     else:
