@@ -13,5 +13,6 @@ added here:
   Apache-2.0 ([LICENSE.md](include/Drivers/CMSIS/Device/ST/STM32H7xx/LICENSE.md)).
 - `include/Core/Src/porting/lib/FatFs`: ChaN's FatFs headers, under FatFs's own BSD-style
   licence, written at the top of each file.
-- `include/Core/Inc`: the firmware's own headers, some made from STMicroelectronics'
+- `include/Core/Inc/bilinear.h`: OpenMV's, MIT, written at the top of the file.
+- `include/Core/Inc`, the rest: the firmware's own headers, some made from STMicroelectronics'
   templates, as the firmware has them.

@@ -108,9 +108,11 @@ velocidad de cada uno y qué les pasa, en [docs/juegos.md](docs/juegos.md).
 
 ## Licencia
 
-GPL v2, como retro-go ([COPYING](COPYING)). Los juegos son de sus autores y
-esta licencia no los cubre. Las partes que vienen de otros conservan su
-propia licencia:
+Copyright (C) 2026 julenvitoria. GPL v2, como retro-go
+([COPYING](COPYING)). Los juegos son de sus autores y esta licencia no los
+cubre. Las partes que vienen de otros conservan su propia licencia; sus
+avisos están juntos en [LICENSES.txt](LICENSES.txt) (en inglés), que también
+va con cada versión:
 
 | Parte | Licencia |
 |---|---|
@@ -119,6 +121,12 @@ propia licencia:
 | Su HAL de STM32H7 (STMicroelectronics) | BSD-3-Clause |
 | Su CMSIS (Arm, y los archivos del chip de STMicroelectronics) | Apache-2.0 |
 | Sus cabeceras de FatFs (ChaN) | Licencia de FatFs (de tipo BSD, en las cabeceras) |
+| Su `bilinear.h` (OpenMV) | MIT (en el archivo) |
 | `third_party/tlsf`: el gestor de memoria TLSF (Matt Conte) | BSD-3-Clause ([LICENSE](third_party/tlsf/LICENSE)) |
 | `third_party/stb_*`: stb_vorbis, stb_image, stb_image_write | MIT o dominio público (en cada archivo) |
 | La fuente por defecto (`src/deffont.h`), de DejaVu Sans | Licencia Bitstream Vera (en el archivo) |
+| En `gmr.bin`, del GCC de Arm: la librería matemática de newlib | Varias, de tipo BSD (en [LICENSES.txt](LICENSES.txt)) |
+| En `gmr.bin`, del GCC de Arm: libgcc | GPL v3 con la excepción de la librería de GCC |
+
+Este proyecto no tiene relación con los dueños de GameMaker ni su aval;
+«GameMaker» es una marca suya.

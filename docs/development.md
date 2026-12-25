@@ -21,7 +21,8 @@ runner built and tested (`make`, `make test`), and the console core
 (`make -C port`, Arm's GCC 15.2) built; `port/gmr.bin`, its ELF and map, and
 `gmrunner-tools-<ref>.zip` (`gmr_prep.py` and the modules it uses, with
 `tools/requirements.txt`) kept as the run's artifacts. A tag `vX.Y.Z`
-also makes a release of `gmr.bin` and the tools zip -- as a **draft**,
+also makes a release of `gmr.bin`, the tools zip and the licences
+(`LICENSES.txt` and `COPYING`, also inside the zip) -- as a **draft**,
 which only the repository's owner sees until it is published by hand; the
 core shows the tag's version in the pause menu's Info (`port/VERSION`
 otherwise). No game data goes in either.

@@ -47,7 +47,7 @@ jobs:
           name="gmrunner-tools-${GITHUB_REF_NAME//\//-}"
           mkdir -p "dist/$name"
           cp tools/gmr_prep.py tools/pack.py tools/gmkeys.py tools/gmwin.py tools/disasm.py \
-             tools/requirements.txt "dist/$name/"
+             tools/requirements.txt LICENSES.txt COPYING "dist/$name/"
           (cd dist && zip -qr "$name.zip" "$name")
           echo "TOOLS_ZIP=dist/$name.zip" >> "$GITHUB_ENV"
 
@@ -59,6 +59,8 @@ jobs:
             port/gmr.bin
             port/build/gmr_core.elf
             port/build/gmr_core.map
+            LICENSES.txt
+            COPYING
             ${{ env.TOOLS_ZIP }}
           if-no-files-found: error
 
@@ -71,3 +73,5 @@ jobs:
           files: |
             port/gmr.bin
             ${{ env.TOOLS_ZIP }}
+            LICENSES.txt
+            COPYING

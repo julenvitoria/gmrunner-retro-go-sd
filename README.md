@@ -104,9 +104,11 @@ with each one's speed and what it does, is in [docs/games.md](docs/games.md).
 
 ## Licence
 
-GPL v2, like retro-go ([COPYING](COPYING)). The games are their authors'
-and this licence does not cover them. Parts that come from others keep
-their own licences:
+Copyright (C) 2026 julenvitoria. GPL v2, like retro-go
+([COPYING](COPYING)). The games are their authors' and this licence does
+not cover them. Parts that come from others keep their own licences; their
+notices are together in [LICENSES.txt](LICENSES.txt), which also goes with
+each release:
 
 | Part | Licence |
 |---|---|
@@ -115,6 +117,12 @@ their own licences:
 | Its STM32H7 HAL (STMicroelectronics) | BSD-3-Clause |
 | Its CMSIS (Arm, and STMicroelectronics' device files) | Apache-2.0 |
 | Its FatFs headers (ChaN) | FatFs licence (BSD-style, in the headers) |
+| Its `bilinear.h` (OpenMV) | MIT (in the file) |
 | `third_party/tlsf`: TLSF memory allocator (Matt Conte) | BSD-3-Clause ([LICENSE](third_party/tlsf/LICENSE)) |
 | `third_party/stb_*`: stb_vorbis, stb_image, stb_image_write | MIT or public domain (in each file) |
 | The default font (`src/deffont.h`), from DejaVu Sans | Bitstream Vera licence (in the file) |
+| In `gmr.bin`, from Arm's GCC: newlib's math library | BSD-style, several (in [LICENSES.txt](LICENSES.txt)) |
+| In `gmr.bin`, from Arm's GCC: libgcc | GPL v3 with the GCC Runtime Library Exception |
+
+Not affiliated with or endorsed by GameMaker's owners; "GameMaker" is their
+trademark.

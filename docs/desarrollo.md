@@ -19,7 +19,8 @@ teclas a guion, sonido a WAV): [engine.md](engine.md#build-and-run).
 Cada push compila y prueba el intérprete de PC y compila el núcleo; deja como
 artefactos `gmr.bin`, su ELF y su mapa, y `gmrunner-tools-<ref>.zip`
 (`gmr_prep.py` y lo que necesita). Una etiqueta `vX.Y.Z` crea además una
-release con `gmr.bin` y ese zip, **como borrador**: nadie la ve hasta que se
+release con `gmr.bin`, ese zip y las licencias (`LICENSES.txt` y `COPYING`,
+también dentro del zip), **como borrador**: nadie la ve hasta que se
 publica a mano. El núcleo muestra la versión de la etiqueta en **Info** del
 menú (si no, la de `port/VERSION`). En ninguno de los dos va nada de ningún
 juego.
