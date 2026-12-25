@@ -805,6 +805,28 @@ static void *heap_block(void *p, size_t n, size_t cap, size_t *out)
     return (void *)a;
 }
 
+/* The Cortex-M7's data cache written back and emptied, line by line (set and
+   way, their number read from CCSIDR: the ARMv7-M Architecture Reference
+   Manual's cache maintenance registers). */
+static void dcache_drop(void)
+{
+    volatile uint32_t *const ccsidr = (volatile uint32_t *)0xE000ED80u;
+    volatile uint32_t *const csselr = (volatile uint32_t *)0xE000ED84u;
+    volatile uint32_t *const dccisw = (volatile uint32_t *)0xE000EF74u;
+
+    *csselr = 0;                                 /* level 1, data */
+    __asm volatile("dsb" ::: "memory");
+    uint32_t id = *ccsidr;
+    uint32_t last_set = (id >> 13) & 0x7FFF, last_way = (id >> 3) & 0x3FF;
+    unsigned set_shift = (id & 7) + 4;           /* log2 of the line's bytes */
+    unsigned way_shift = last_way ? (unsigned)__builtin_clz(last_way) : 0;
+    for (uint32_t set = 0; set <= last_set; set++)
+        for (uint32_t way = 0; way <= last_way; way++)
+            *dccisw = way << way_shift | set << set_shift;
+    __asm volatile("dsb" ::: "memory");
+    __asm volatile("isb" ::: "memory");
+}
+
 void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
 {
     /* The launcher resumes the last game at boot with load and start_paused
@@ -852,6 +874,9 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     if (!ACTIVE_FILE || !ACTIVE_FILE->path[0]) fail("no game selected", NULL);
     uint32_t size = ACTIVE_FILE->size;
     const uint8_t *data = odroid_overlay_cache_file_in_flash(ACTIVE_FILE->path, &size, false);
+    /* a precaution: no line cached from those addresses before the copy may
+       be taken for the pack */
+    dcache_drop();
     if (!data || size < 16) fail("cannot read", ACTIVE_FILE->path);
     gmr_stage = ST_CACHED;
     pack_base = data;
