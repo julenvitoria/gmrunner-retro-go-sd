@@ -66,6 +66,7 @@ volatile uint32_t gmr_cyc_present;          /* DWT cycles presenting a frame (co
    cycles, and the frames drawn */
 volatile uint32_t gmr_work_k, gmr_present_k, gmr_drawn, gmr_work_drawn_k;
 volatile uint32_t gmr_heap_size;            /* the heap with DTCM and AHB added */
+volatile uint32_t gmr_ahb_at, gmr_ahb_room;  /* the AHB block as the firmware gave it, and what was free */
 enum { ST_ENTRY = 1, ST_HEAP, ST_CACHED, ST_LOADED, ST_RUNNING, ST_FAILED = 0xDEAD };
 
 static Game game;
@@ -795,6 +796,18 @@ static void set_paths(const char *rom)
    rounded and capped, the region is the same each time. */
 #define DTCM_HEAP_MAX   (96 * 1024)
 #define AHB_HEAP_MAX    (44 * 1024)
+/* Rounding is not enough for AHB: a game opened from the launcher finds the
+   free space over 2 KB further on than one resumed at power on, and each
+   core on the card takes some 200 bytes more, so with some cards the two
+   starts got the block at another address or of another size, and each
+   refused the other's states -- a game opened from the launcher began again
+   after Power off. On a console with 31 cores and v2.0.0 the space starts at
+   0x3000c4e8 and 0x3000ce78, 392 bytes under a 4 KB boundary. The block goes
+   at an address of its own, some 8 KB above that, always of the same size;
+   20 KB stay free after it. Where that does not fit, as before. */
+#define AHB_HEAP_AT     0x3000F000u
+#define AHB_HEAP_FIXED  (40 * 1024)
+#define AHB_HEAP_END    0x3001E000u          /* the firmware's: 8 KB of sound buffer above it */
 static void *heap_block(void *p, size_t n, size_t cap, size_t *out)
 {
     *out = 0;
@@ -862,8 +875,17 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         if (!gmr_heap_add(p, dtc_n)) dtc_n = 0;
     }
     if (an > AHB_LEAVE + 16 * 1024) {
-        ahb_n = an - AHB_LEAVE;
-        void *p = heap_block(ahb_malloc(ahb_n), ahb_n, AHB_HEAP_MAX, &ahb_n);
+        gmr_ahb_room = (uint32_t)an;
+        /* the free block reaches the end of the firmware's heap */
+        uint32_t at = AHB_HEAP_END - (uint32_t)an - 8, end = AHB_HEAP_AT + AHB_HEAP_FIXED;
+        void *raw = NULL, *p = NULL;
+        if (at < AHB_HEAP_AT) raw = ahb_malloc(ahb_n = end - at);
+        if (!raw) raw = ahb_malloc(ahb_n = an - AHB_LEAVE);
+        gmr_ahb_at = (uint32_t)raw;
+        if (gmr_ahb_at <= AHB_HEAP_AT && gmr_ahb_at + ahb_n >= end) {
+            p = (void *)AHB_HEAP_AT;
+            ahb_n = AHB_HEAP_FIXED;
+        } else p = heap_block(raw, ahb_n, AHB_HEAP_MAX, &ahb_n);
         if (!gmr_heap_add(p, ahb_n)) ahb_n = 0;
     }
     gmr_heap_size = (uint32_t)(heap_n + dtc_n + ahb_n);
