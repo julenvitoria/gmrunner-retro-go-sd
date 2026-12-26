@@ -243,8 +243,13 @@ What they needed:
   division the wrong way round made any half-covered pixel solid, so letters
   still ran together): Choky Suppression, Dark
   Spasm, Frantic Dimension, Livid Meadow, Pac-Man ROM, Pentasma, Pull
-  Chain, Rolling Bird and Biomass's title read better. Labels a few pixels tall after the
-  scale (Choky Suppression's HUD at a third) stay unreadable;
+  Chain, Rolling Bird and Biomass's title read better. Letters that would come out under
+  7 pixels high, and that fit at their own size in the height their lines
+  already have, are drawn at that size (Pentasma's: 9 pixels, not 6): each
+  line wider about its own anchor, as far as the panel's edge or, from one
+  side, up to the middle, and never narrower than scaled. Labels a few
+  pixels tall after the scale (Choky Suppression's HUD at a third) stay
+  unreadable;
 - persistent rooms: one left is kept as it is -- its instances, alive but
   out of the list and of every count, its tiles, backgrounds and views --
   and starts again as it was, with no instance placed or created again and

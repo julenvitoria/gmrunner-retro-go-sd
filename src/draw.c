@@ -1960,21 +1960,58 @@ void draw_text_scaled(double x, double y, const char *str, double xs, double ys)
     txs = tys = 1;
 }
 
+/* In a game scaled down, a font whose letters fit at their own size in the
+   height its lines already have on the panel is drawn at that size:
+   Pentasma's, 9 pixels high in lines of 14, were 6 at 2/3 and are 9 again,
+   crisp, and no line reaches the next. Letters of 7 pixels or more stay as
+   scaled, they can be read: Livid Meadow's, 10 at 5/6, would touch the
+   buttons drawn beside them. 0: as scaled. */
+static double own_size(const GameFont *a, double sc, double *up)
+{
+    if (!a || !a->tpag || sc >= 1 || txs != 1 || tys != 1 || a->sx != 1 || a->sy != 1) return 0;
+    uint16_t h = 0;
+    for (int c = 'A'; c <= 'Z' && !h; c++)
+        if (a->glyph[c]) memcpy(&h, a->glyph[c] + 8, 2);
+    *up = h * (1 / sc - 1) / 2;                     /* centred where it was */
+    return h && h * sc < 7 && h <= line_height() * sc ? 1 / sc : 0;
+}
+
+/* the same for one line w wide at x, if it was whole on the panel: no wider
+   than what the panel leaves beside it, nor, from one side, than up to the
+   middle, where the game may have something else (Pentasma's launch pad,
+   by "CANNOT CONNECT TO SCOREBOARD SERVER", or its challenges' second
+   column); never narrower than scaled */
+static double own_width(double x, double w, double sc, double k)
+{
+    double X = (x + draw_ox) * sc, W = w * sc, T = R->tgt_w, mid = T * 0.46;
+    if (R->halign == 2) X = T - X;                  /* mirrored: from the right */
+    double l = R->halign == 1 ? X - W / 2 : X;
+    if (W <= 0 || l < 0 || l + W > T) return k;
+    double room = R->halign == 1 ? 2 * (X < T - X ? X : T - X) : X >= mid ? T - X : mid - X;
+    return room >= W * k ? k : room > W ? room / W : 1;
+}
+
 void draw_text(double x, double y, const char *str)
 {
     const GameFont *a = cur_asset();
     const Font *f = cur_sprite_font();
+    double up = 0;
+    const double sc = draw_cur_scale(), own = own_size(a, sc, &up);
 
     int tw, th;
     text_size(str, &tw, &th);
     double cy = R->valign == 1 ? y - th * tys / 2.0 : R->valign == 2 ? y - th * tys : y;
+    if (own) cy -= up;
     const char *line = str;
     for (;;) {
         const char *e = line;
         while (*e && *e != '#') e++;
         double w = 0;
         for (const char *p = line; p < e; ) w += glyph_adv((int)utf8_next(&p));
-        double cx = R->halign == 1 ? x - w * txs / 2.0 : R->halign == 2 ? x - w * txs : x;
+        const double gxs = own ? own_width(x, w, sc, own) : txs, gys = own ? own : tys;
+        double cx = R->halign == 1 ? x - w * gxs / 2.0 : R->halign == 2 ? x - w * gxs : x;
+        /* the letters' steps are whole pixels: none rounded unlike the rest */
+        if (own) cx = floor((cx + draw_ox) * sc + 0.5) / sc - draw_ox + 1e-6;
         for (const char *p = line; p < e; ) {
             int c = (int)utf8_next(&p);
             if (a) {
@@ -1986,8 +2023,8 @@ void draw_text(double x, double y, const char *str)
                     memcpy(&gw, gl + 6, 2); memcpy(&gh, gl + 8, 2);
                     memcpy(&off, gl + 12, 2);
                     glyph_cover = true;
-                    draw_part(a->tpag, gx, gy, gw, gh, cx + off * a->sx * txs, cy,
-                              txs * a->sx, tys * a->sy, R->draw_color, R->draw_alpha);
+                    draw_part(a->tpag, gx, gy, gw, gh, cx + off * a->sx * gxs, cy,
+                              gxs * a->sx, gys * a->sy, R->draw_color, R->draw_alpha);
                     glyph_cover = false;
                 }
             } else if (!f) {                     /* the default font: its rows as spans */
@@ -2011,7 +2048,7 @@ void draw_text(double x, double y, const char *str)
                     glyph_cover = false;
                 }
             }
-            cx += glyph_adv(c) * txs;
+            cx += glyph_adv(c) * gxs;
         }
         if (!*e) break;
         line = e + 1;
