@@ -1094,7 +1094,11 @@ static union {
    nearest pixel lost the 1-pixel strokes of a font drawn a third of its
    size (Dark Spasm's, Frantic Dimension's); lighting a pixel any glyph
    pixel touched kept them but fattened every stroke, until letters ran
-   together (Choky Suppression's menus at 2/3: "BCATTER BHOT"). */
+   together (Choky Suppression's menus at 2/3: "BCATTER BHOT"). The alpha is
+   the square root of the area covered: a stroke that fills 2/3 of a pixel
+   lit at 2/3 of its value looks much dimmer than that on the panel. Until
+   0.4.40 the sum was multiplied by the source pixels per target pixel, not
+   divided: any pixel half covered came out solid, bold again. */
 __attribute__((optimize("no-tree-loop-distribute-patterns")))   /* keep the zeroing loop a loop */
 static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, double py,
                            double X0, double Y0, double xs, double ys, int dx0, int dx1,
@@ -1125,7 +1129,7 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
     }
     if (!any) return true;
     int part = -1;                               /* the row this call decoded (a part of) */
-    float area = (float)(1.0 / (xs * ys));       /* source pixels per target pixel */
+    float area = (float)(xs * ys * 255);         /* aa[k] of a pixel wholly covered -> 255 * 255 */
     /* on the panel, plain blending, no tint: plot()'s checks left out (the
        target rows and columns are inside it) */
     const bool fast = R->tgt16 && R->blend_mode == 0 && (blend & 0xFFFFFF) == 0xFFFFFF &&
@@ -1167,7 +1171,7 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
         }
         for (int k = 0; k < n; k++) {
             if (aa[k] <= 0) continue;
-            float cov = aa[k] * area;             /* 0..255 */
+            float cov = sqrtf(aa[k] * area);      /* 0..255 */
             if (cov > 255) cov = 255;
             uint32_t src = (uint32_t)(ar[k] / aa[k] + 0.5f) | (uint32_t)(ag[k] / aa[k] + 0.5f) << 8 |
                            (uint32_t)(ab[k] / aa[k] + 0.5f) << 16 | (uint32_t)(cov + 0.5f) << 24;
@@ -1368,6 +1372,13 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
     double X0 = x + draw_ox, Y0 = y + draw_oy;
     double sc = draw_cur_scale();
     if (sc != 1) { X0 *= sc; Y0 *= sc; xs *= sc; ys *= sc; }
+    /* in a game scaled down a glyph starts on a whole pixel: its strokes fall
+       on the same pixels in every place, not smeared over two rows (or drawn
+       double) in one word and crisp in the next */
+    if (sc < 1 && glyph_cover && a == 0) {
+        X0 = floor(X0 + 0.5);
+        Y0 = floor(Y0 + 0.5);
+    }
     /* destination bounds: the four corners, forward-mapped. Every path
        below draws inside them, so a draw that misses the target (most of
        a large room's instances) stops here, before any setup. */

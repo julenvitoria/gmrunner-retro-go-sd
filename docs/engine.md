@@ -231,13 +231,17 @@ What they needed:
   loses surfaces: a game that makes it again when `surface_exists` says it
   is gone makes it later at the size it needs;
 - text in a game the console draws scaled down is drawn by area: each
-  pixel gets the glyph pixels it covers, weighted by how much of each,
-  their alpha times that area its alpha -- a box downscale. Sampled at its
+  pixel gets the glyph pixels it covers, weighted by how much of each, and
+  the square root of the area covered is its alpha -- a box downscale, a
+  little brighter; each glyph starts on a whole pixel, so its strokes fall
+  on the same rows in every word. Sampled at its
   centre, a stroke thinner than the step vanished (Frantic Dimension's
   2-pixel font at a third of its size could not be read); lit by any glyph
   pixel it touched, every stroke grew bold until letters ran together
   (Choky Suppression's "BCATTER BHOT", Pentasma's menu a green block). By
-  area, thin strokes stay as fainter pixels: Choky Suppression, Dark
+  area, thin strokes stay as fainter pixels (from 0.4.20 to 0.4.40 a
+  division the wrong way round made any half-covered pixel solid, so letters
+  still ran together): Choky Suppression, Dark
   Spasm, Frantic Dimension, Livid Meadow, Pac-Man ROM, Pentasma, Pull
   Chain, Rolling Bird and Biomass's title read better. Labels a few pixels tall after the
   scale (Choky Suppression's HUD at a third) stay unreadable;
