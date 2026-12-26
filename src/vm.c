@@ -468,9 +468,12 @@ static inline int vm_ref(const Game *g, bool inl, const uint32_t *ins, bool call
 /* Whether a code entry only draws: run on a frame the console does not
    show, it changes nothing a later frame sees. Read once from its
    bytecode: every variable it writes is a local (var), and every function
-   it calls draws, reads or computes -- no script, no random number, no
-   surface target, no instance made or destroyed, no event_inherited -- or
-   is one the runner does not implement (which does nothing). Its draws
+   it calls draws, reads or computes -- no random number, no surface
+   target, no instance made or destroyed, no event_inherited -- or is one
+   the runner does not implement (which does nothing), or a script of the
+   game's that is itself such code: Pentasma's interface, 25,000 of the
+   42,000 instructions of a frame not shown, was run for one call to a
+   script that returns a global. Its draws
    are dropped anyway on such a frame (draw_skip). Pentasma's mountains,
    stars and interface are such entries: 70% of its bytecode, run every
    frame for one drawn in four. The draw state (draw_set_*) is the one
@@ -493,13 +496,14 @@ static bool draw_only_fn(int fi)
     return false;
 }
 
-bool vm_code_draw_only(int code)
+static bool draw_only_code(int code, int depth)
 {
     static uint8_t *memo;                        /* per code: 0 not known, 1 yes, 2 no */
     Game *g = R->g;
     if (code < 0 || code >= g->ncodes) return false;
     if (!memo && !(memo = calloc((size_t)g->ncodes, 1))) return false;
     if (memo[code]) return memo[code] == 1;
+    memo[code] = 2;                              /* a script that calls itself: no */
     vars_init();
     const Code cc = game_code(g, code);
     const uint32_t *ip = cc.ins, *end = cc.ins + cc.nwords;
@@ -525,7 +529,9 @@ bool vm_code_draw_only(int code)
         case 0xDA: {                             /* call */
             int ref = vm_ref(g, g->refs_inline, ip, true);
             int fi = ref & 0x3FFFFFFF;
-            if (ref < 0 || fi >= g->nfuncs || g->func_script[fi] >= 0 || !draw_only_fn(fi)) ok = false;
+            if (ref < 0 || fi >= g->nfuncs) ok = false;
+            else if (g->func_script[fi] < 0) ok = draw_only_fn(fi);
+            else ok = depth < 8 && draw_only_code(g->script_code[g->func_script[fi]], depth + 1);
             ip += 2;
             break;
         }
@@ -542,6 +548,8 @@ bool vm_code_draw_only(int code)
     memo[code] = ok ? 1 : 2;
     return ok;
 }
+
+bool vm_code_draw_only(int code) { return draw_only_code(code, 0); }
 
 Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 {
