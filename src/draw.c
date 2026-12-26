@@ -1109,10 +1109,12 @@ typedef struct {
     int8_t state;                       /* 1 cov holds it, -1 cannot be kept */
     uint8_t cov[GC_PX];
 } Glyph;
-static Glyph gcache[GC_N];
+static Glyph *gcache;                   /* GC_N, made at the first letter drawn smaller: a
+                                           game without any keeps those 6 KB */
+static bool gcache_no;                  /* there was no room: every letter averaged each time */
 static uint32_t gused;
 static Glyph *gfill;                    /* draw_img8_area: store there, draw nothing */
-static void gcache_clear(void) { for (int k = 0; k < GC_N; k++) gcache[k].pal = NULL; }
+static void gcache_clear(void) { if (gcache) memset(gcache, 0, GC_N * sizeof *gcache); }
 
 /* A glyph drawn smaller: each target pixel gets the glyph pixels it covers,
    weighted by the area of each it covers -- their colour, and their alpha
@@ -1396,7 +1398,13 @@ static bool draw_glyph_cached(Src *s, int sx, int sy, int sw, int sh, double X0,
 {
     if (xs <= 0 || ys <= 0) return false;
     int w = (int)ceil(sw * xs), h = (int)ceil(sh * ys);
-    if (w < 1 || h < 1 || w * h > GC_PX) return false;
+    if (w < 1 || h < 1 || w * h > GC_PX || gcache_no) return false;
+    if (!gcache) {
+        gmr_heap_soft++;                         /* no room: done without */
+        gcache = calloc(GC_N, sizeof *gcache);
+        gmr_heap_soft--;
+        if (!gcache) { gcache_no = true; return false; }
+    }
     unsigned hk = ((unsigned)sx * 31 ^ (unsigned)sy * 1021 ^ (unsigned)((uintptr_t)s->t >> 2)) * 2654435761u;
     float fx = (float)xs, fy = (float)ys;
     Glyph *g = NULL, *set = &gcache[(hk >> 16) % (GC_N / GC_WAYS) * GC_WAYS], *old = set;
