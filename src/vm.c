@@ -740,18 +740,69 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_c4: {                              /* bytecode 15's pushi: push.e */
         if (T1 != 0xF) goto op_c0;
-        PUSH(vint(LOW));
-        /* the conv to a variable that follows nearly every pushi changes
-           nothing in a real: stepped over, not dispatched */
-        if (ip + 1 < end) {
-            uint32_t w2 = ld32((ip + 1));
-            if (op14[w2 >> 24] == 0x03 && ((w2 >> 20) & 0xF) != 4) {
+        /* What nearly always follows a pushi is taken here: the conv to a
+           variable, which changes nothing in a real, and then the sum,
+           product or compare (with its branch) of a real by it, or the
+           branch on it that ends an && or || -- no constant pushed for the
+           next handler to pop, none dispatched. A third of Pentasma's
+           instructions. */
+        const double k = LOW;
+        ip++;
+        uint32_t w2 = ip < end ? ld32(ip) : 0;
+        int op2 = ip < end ? op14[w2 >> 24] : 0;
+        if (op2 == 0x03 && ((w2 >> 20) & 0xF) != 4) {
+            COUNT_OP();
+            ip++;
+            w2 = ip < end ? ld32(ip) : 0;
+            op2 = ip < end ? op14[w2 >> 24] : 0;
+        }
+        if (sp > 0 && vt(st[sp - 1]) == V_REAL) {
+            double x = st[sp - 1].r;
+            if (op2 == 0xFD) op2 = 0x10 + (int)((w2 >> 8) & 0xFF);
+            if (op2 >= 0x11 && op2 <= 0x16) {
+                bool eq = fabs(x - k) < 1e-5, lt = x < k, r;   /* cmp_vals */
+                switch (op2) {
+                case 0x11: r = !eq && lt; break;
+                case 0x12: r = eq || lt; break;
+                case 0x13: r = eq; break;
+                case 0x14: r = !eq; break;
+                case 0x15: r = eq || !lt; break;
+                default:   r = !eq && !lt; break;
+                }
                 COUNT_OP();
-                ip += 2;
+                ip++;
+                if (ip < end) {
+                    w2 = ld32(ip);
+                    op2 = op14[w2 >> 24];
+                    if (op2 == 0xB8 || op2 == 0xB9) {
+                        COUNT_OP();
+                        sp--;
+                        if ((op2 == 0xB8) == r) ip += (int32_t)(w2 << 9) >> 9;
+                        else ip++;
+                        NEXT;
+                    }
+                }
+                st[sp - 1] = vint(r);
                 NEXT;
             }
+            if (op2 == 0x08) x += k;
+            else if (op2 == 0x09) x -= k;
+            else if (op2 == 0x04) x *= k;
+            else if (op2 == 0x05) x = k != 0 ? x / k : 0;
+            else goto pushk;
+            COUNT_OP();
+            v_setr(&st[sp - 1], x);
+            ip++;
+            NEXT;
         }
-        ip++;
+    pushk:
+        if (op2 == 0xB8 || op2 == 0xB9) {
+            COUNT_OP();
+            if ((op2 == 0xB8) == (k > 0.5)) ip += (int32_t)(w2 << 9) >> 9;
+            else ip++;
+            NEXT;
+        }
+        PUSH(vint((int32_t)k));
         NEXT;
     }
     op_41: {                              /* pop.v */
@@ -760,6 +811,14 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         int kind = (int)(opw >> 24);
         int it = LOW, index = 0;
         bool arr = false;
+        if (kind != 0x00 && kind != 0x80 && sp > 0 && ref >= 0 && var_builtin[ref] == VB_NONE &&
+            (it == -7 || (it == -1 && f.self))) {   /* set_var's answer, no call */
+            Value *v = it == -7 ? local_slot(&f, ref, true) : inst_var(f.self, ref, true);
+            Value val = st[--sp];
+            if (v) { vdec(*v); *v = val; } else vdec(val);
+            ip += 2;
+            NEXT;
+        }
         /* A compound assignment (x.v += 1, a[i] *= 2) is emitted as pop.i.*
            and leaves the VALUE on top, the instance/index under it; a plain
            one (pop.v.*) pushes the value first. Read in the wrong order the
@@ -843,6 +902,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         NEXT;
     }
     op_c0: {                              /* push */
+        if (T1 == 5) goto push_var;
         switch (T1) {
         case 0: { double d; uint64_t u = ld64w((ip + 1)); memcpy(&d, &u, 8); PUSH(vreal(d)); ip += 3; break; }
         case 1: { float fl; uint32_t u = ld32((ip + 1)); memcpy(&fl, &u, 4); PUSH(vreal(fl)); ip += 2; break; }
@@ -855,64 +915,59 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             break;
         }
         case 0xF: PUSH(vint(LOW)); ip++; break;
-        case 5: {
+        case 5: push_var: {
             int ref = vm_ref(g, refs_inline, ip, false);
             uint32_t opw = ld32((ip + 1));
             int kind = (int)(opw >> 24);
             int it = LOW, index = 0;
             bool arr = false;
             if (kind != 0x00 && kind != 0x80 && ref >= 0) {
-                /* a plain read of a local or of self's own variable -- most
-                   of a game's reads -- without get_var's call and tests;
-                   the same answers as get_var gives */
+                /* a plain read of a local, a global, or a variable of self
+                   or of obj.var (the object's first instance, resolve_inst's
+                   memo) -- most of a game's reads -- without get_var's call
+                   and tests; the same answers as get_var gives */
                 Value r = vint(0);
-                if (it == -7) {
+                const Inst *i;
+                if (it == -1) i = f.self;
+                else if (it >= 0 && it < 100000) i = resolve_inst(&f, it);
+                else if (it == -7) {
                     for (int k = 0; k < f.nloc; k++)
                         if (f.loc[k].var == ref) { r = f.loc[k].v; vinc(r); break; }
-                    PUSH(r);
-                    ip += 2;
-                    break;
-                }
-                if (it == -5 && var_builtin[ref] == VB_NONE) {   /* a global: get_var's answer */
-                    Value *v = global_slot(ref, false);
-                    if (v) { r = *v; vinc(r); } else r = v_real(0);
-                    PUSH(r);
-                    ip += 2;
-                    break;
-                }
-                /* self, or obj.var (the object's first instance, resolve_inst's memo) */
-                if ((it == -1 || (it >= 0 && it < 100000)) && var_fast[ref]) {
-                    const Inst *i = it == -1 ? f.self : resolve_inst(&f, it);
-                    switch (var_fast[ref]) {
-                    case VF_ROOM_W: r = v_real(R->room_w); break;
-                    case VF_ROOM_H: r = v_real(R->room_h); break;
-                    default:
-                        if (!i) { r = v_real(0); break; }
-                        switch (var_fast[ref]) {
-                        case VF_X: r = v_real(i->x); break;
-                        case VF_Y: r = v_real(i->y); break;
-                        case VF_IMAGE_INDEX: r = v_real(i->image_index); break;
-                        case VF_SPRITE: r = v_real(i->sprite); break;
-                        case VF_XSCALE: r = v_real(inst_lk(i)->xscale); break;
-                        case VF_YSCALE: r = v_real(inst_lk(i)->yscale); break;
-                        case VF_ANGLE: r = v_real(inst_lk(i)->angle); break;
-                        case VF_ALPHA: r = v_real(inst_lk(i)->alpha); break;
-                        default: r = v_real(inst_lk(i)->blend); break;
-                        }
-                    }
-                    PUSH(r);
-                    ip += 2;
-                    break;
-                }
-                if ((it == -1 || (it >= 0 && it < 100000)) && var_builtin[ref] == VB_NONE) {
-                    Inst *i = it == -1 ? f.self : resolve_inst(&f, it);
-                    Value *v = i ? inst_var(i, ref, false) : NULL;
+                    goto pushed;
+                } else if (it == -5 && var_builtin[ref] == VB_NONE) {
+                    const Value *v = global_slot(ref, false);
                     if (v) { r = *v; vinc(r); }
-                    PUSH(r);
-                    ip += 2;
-                    break;
+                    goto pushed;
+                } else goto slow;
+                switch (var_fast[ref]) {
+                case VF_ROOM_W: r = v_real(R->room_w); goto pushed;
+                case VF_ROOM_H: r = v_real(R->room_h); goto pushed;
+                case VF_NONE: {
+                    if (var_builtin[ref] != VB_NONE) goto slow;
+                    const Value *v = i ? inst_var((Inst *)i, ref, false) : NULL;
+                    if (v) { r = *v; vinc(r); }
+                    goto pushed;
                 }
+                default:
+                    if (!i) goto pushed;
+                }
+                switch (var_fast[ref]) {
+                case VF_X: r = v_real(i->x); break;
+                case VF_Y: r = v_real(i->y); break;
+                case VF_IMAGE_INDEX: r = v_real(i->image_index); break;
+                case VF_SPRITE: r = v_real(i->sprite); break;
+                case VF_XSCALE: r = v_real(inst_lk(i)->xscale); break;
+                case VF_YSCALE: r = v_real(inst_lk(i)->yscale); break;
+                case VF_ANGLE: r = v_real(inst_lk(i)->angle); break;
+                case VF_ALPHA: r = v_real(inst_lk(i)->alpha); break;
+                default: r = v_real(inst_lk(i)->blend); break;
+                }
+            pushed:
+                PUSH(r);
+                ip += 2;
+                NEXT;
             }
+        slow:
             if (kind == 0x00) {
                 Value ix = POP(); index = (int)to_int(ix); vdec(ix);
                 Value iv = POP(); it = (int)to_int(iv); vdec(iv);
