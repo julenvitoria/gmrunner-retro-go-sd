@@ -648,7 +648,6 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     const uint32_t *ip = ins, *const end = ins + n;
     int op;
     uint32_t w;
-    double k;                             /* the real `operand` takes */
     NEXT;
     op_cmp15:                             /* bytecode 15's cmp: its kind as 14's op */
         op = 0x10 + (int)((w >> 8) & 0xFF);
@@ -741,29 +740,21 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_c4: {                              /* bytecode 15's pushi: push.e */
         if (T1 != 0xF) goto op_c0;
-        k = LOW;
+        /* What nearly always follows a pushi is taken here: the conv to a
+           variable, which changes nothing in a real, and then the sum,
+           product or compare (with its branch) of a real by it, or the
+           branch on it that ends an && or || -- no constant pushed for the
+           next handler to pop, none dispatched. A third of Pentasma's
+           instructions. */
+        const double k = LOW;
         ip++;
-        /* the conv to a variable that follows nearly every pushi changes
-           nothing in a real: stepped over, not dispatched */
-        if (ip < end) {
-            uint32_t w2 = ld32(ip);
-            if (op14[w2 >> 24] == 0x03 && ((w2 >> 20) & 0xF) != 4) {
-                COUNT_OP();
-                ip++;
-            }
-        }
-    }
-    /* k, a real, is to be pushed and ip is past its instruction. What nearly
-       always follows is taken here: the sum, product or compare (with its
-       branch) of the real under it by it, or the branch on it that ends an
-       && or || -- k not pushed for the next handler to pop, that handler not
-       dispatched. Half of Pentasma's instructions. */
-    operand: {
-        uint32_t w2 = 0;
-        int op2 = 0;
-        if (ip < end) {
-            w2 = ld32(ip);
-            op2 = op14[w2 >> 24];
+        uint32_t w2 = ip < end ? ld32(ip) : 0;
+        int op2 = ip < end ? op14[w2 >> 24] : 0;
+        if (op2 == 0x03 && ((w2 >> 20) & 0xF) != 4) {
+            COUNT_OP();
+            ip++;
+            w2 = ip < end ? ld32(ip) : 0;
+            op2 = ip < end ? op14[w2 >> 24] : 0;
         }
         if (sp > 0 && vt(st[sp - 1]) == V_REAL) {
             double x = st[sp - 1].r;
@@ -811,7 +802,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             else ip++;
             NEXT;
         }
-        PUSH(vreal(k));
+        PUSH(vint((int32_t)k));
         NEXT;
     }
     op_41: {                              /* pop.v */
@@ -913,7 +904,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     op_c0: {                              /* push */
         if (T1 == 5) goto push_var;
         switch (T1) {
-        case 0: { double d; uint64_t u = ld64w((ip + 1)); memcpy(&d, &u, 8); k = vreal(d).r; ip += 3; goto operand; }
+        case 0: { double d; uint64_t u = ld64w((ip + 1)); memcpy(&d, &u, 8); PUSH(vreal(d)); ip += 3; break; }
         case 1: { float fl; uint32_t u = ld32((ip + 1)); memcpy(&fl, &u, 4); PUSH(vreal(fl)); ip += 2; break; }
         case 2: case 4: { int32_t v = (int32_t)ld32((ip + 1)); PUSH(vint(v)); ip += 2; break; }
         case 3: { int64_t v = (int64_t)ld64w((ip + 1)); PUSH(vreal((double)v)); ip += 3; break; }
@@ -972,9 +963,8 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
                 default: r = v_real(inst_lk(i)->blend); break;
                 }
             pushed:
-                ip += 2;
-                if (vt(r) == V_REAL) { k = r.r; goto operand; }
                 PUSH(r);
+                ip += 2;
                 NEXT;
             }
         slow:
