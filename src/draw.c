@@ -80,7 +80,7 @@ static inline uint16_t to565(int r, int g, int b)
    its own resolution all along. */
 int draw_fit_w, draw_fit_h;
 
-double draw_fit(int w, int h, int *sw, int *sh)
+COLD double draw_fit(int w, int h, int *sw, int *sh)
 {
     double s = 1;
     if (draw_fit_w > 0 && draw_fit_h > 0 && w > 0 && h > 0 && (w > draw_fit_w || h > draw_fit_h)) {
@@ -96,7 +96,7 @@ double draw_fit(int w, int h, int *sw, int *sh)
 
 double draw_cur_scale(void) { return R->tgt_surface < 0 ? R->sc : 1; }
 
-void draw_init(void)
+COLD void draw_init(void)
 {
     Game *g = R->g;
     R->sc = R->sc_base = draw_fit(R->fb_w, R->fb_h, &R->scr_w, &R->scr_h);
@@ -603,7 +603,7 @@ int draw_ximg_strip(const uint8_t *img, int n, int *fw_out, int *h_out)
     return R->nximg++;
 }
 
-int draw_ximg_frames(const uint8_t *img, int n, bool removeback, int *fw_out, int *h_out)
+COLD int draw_ximg_frames(const uint8_t *img, int n, bool removeback, int *fw_out, int *h_out)
 {
     Img8 m;
     img8_open(img, &m);
@@ -1855,7 +1855,7 @@ static void rect_px(int xa, int ya, int xb, int yb, uint32_t c, double alpha)
 
 /* a filled disc as one span per row, or its outline as points every
    pixel along the circumference */
-void draw_circle(double x, double y, double r, bool outline, uint32_t c, double alpha)
+COLD void draw_circle(double x, double y, double r, bool outline, uint32_t c, double alpha)
 {
     if (r <= 0 || skipping()) return;
     if (!outline) {
@@ -2094,7 +2094,7 @@ static char *text_wrapped(const char *str, double w, double xs)
     return b;
 }
 
-void draw_text_wrap(double x, double y, const char *str, double sep, double w,
+COLD void draw_text_wrap(double x, double y, const char *str, double sep, double w,
                     double xs, double ys)
 {
     char *b = text_wrapped(str, w, xs);
@@ -2247,7 +2247,7 @@ static void tri_rows(const double *px, const double *py, const double *em, doubl
     }
 }
 
-void draw_triangle(double x1, double y1, double x2, double y2, double x3, double y3,
+COLD void draw_triangle(double x1, double y1, double x2, double y2, double x3, double y3,
                    bool outline, uint32_t c, double alpha)
 {
     if (outline) {

@@ -17,6 +17,14 @@
 #include <stdbool.h>
 #include <string.h>
 
+/* the console: code no frame runs, or few games, left out of ITCM, where
+   port/gmr_core.ld puts the rest of vm.c, inst.c and draw.c */
+#ifdef GMR_CONSOLE
+#define COLD __attribute__((noinline, section(".text_cold")))
+#else
+#define COLD
+#endif
+
 /* ---------------------------------------------------------------- values */
 
 enum { V_REAL = 0, V_STR, V_ARR, V_UNDEF };

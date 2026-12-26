@@ -182,7 +182,7 @@ static Value *arr_slot(Value *var, int index, bool grow)
 /* what is a name from the game file or a literal: kept as a pointer */
 static const char *seen[128];
 static int nseen;
-void unimplemented(const char *what)
+COLD void unimplemented(const char *what)
 {
     for (int i = 0; i < nseen; i++)
         if (!strcmp(seen[i], what)) return;
@@ -206,9 +206,8 @@ static uint8_t *var_fast;
 static BuiltinFn *func_fn;          /* FUNC index -> engine function or NULL,
                                        looked up by name once, not per call */
 
-static void vars_init(void)
+COLD static void vars_make(void)
 {
-    if (var_builtin) return;
     Game *g = R->g;
     var_builtin = malloc((g->nvars ? (size_t)g->nvars : 1) * sizeof(int16_t));
     for (int i = 0; i < g->nvars; i++) {
@@ -234,6 +233,8 @@ static void vars_init(void)
     for (int i = 0; i < g->nfuncs; i++)
         if (g->func_script[i] < 0) func_fn[i] = builtin_fn(game_func_name(g, i));
 }
+
+static inline void vars_init(void) { if (!var_builtin) vars_make(); }
 
 /* a code entry's local variables (`var`), by VARI index: a small map made
    on the first write -- most entries have none */
@@ -496,7 +497,7 @@ static bool draw_only_fn(int fi)
     return false;
 }
 
-static bool draw_only_code(int code, int depth)
+COLD static bool draw_only_code(int code, int depth)
 {
     static uint8_t *memo;                        /* per code: 0 not known, 1 yes, 2 no */
     Game *g = R->g;
@@ -1033,7 +1034,7 @@ done:
     return ret;
 }
 
-void vm_rebase(const Rebase *r)
+COLD void vm_rebase(const Rebase *r)
 {
     for (uint32_t h = 0; h < icap; h++)
         if (itab[h]) REBASE(r, itab[h]->s);

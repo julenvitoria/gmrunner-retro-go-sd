@@ -53,6 +53,8 @@ OPT := -O2
 CORE_LDLIBS := -lm
 
 GNW_CORE_SDK := sdk
+# with the code of every frame in ITCM
+CORE_LDSCRIPT := gmr_core.ld
 BUILD_DIR := build
 
 include $(GNW_CORE_SDK)/Makefile

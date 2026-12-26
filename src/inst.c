@@ -994,7 +994,7 @@ static void room_unkeep(struct RoomKeep *k)
     memset(k, 0, sizeof *k);
 }
 
-static void load_room(int room, bool first)
+COLD static void load_room(int room, bool first)
 {
     Game *g = R->g;
     grid_drop();
@@ -1867,7 +1867,7 @@ void game_fb_size(const Game *g, int *w, int *h)
     }
 }
 
-int runtime_init(Game *g, const char *work_dir, const char *save_dir)
+COLD int runtime_init(Game *g, const char *work_dir, const char *save_dir)
 {
     R = calloc(1, sizeof(Runtime));
     if (!R) return 1;
