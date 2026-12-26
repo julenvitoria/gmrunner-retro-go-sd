@@ -674,9 +674,11 @@ static bool dopaque;
 static inline uint32_t spread565(uint32_t p) { return (p | p << 16) & SPREAD; }
 
 static const uint8_t *pal_last;           /* draw_palette's: dpal is for it */
+static void gcache_clear(void);
 void draw_rebase(const Rebase *r)
 {
     pal_last = NULL;
+    gcache_clear();
     for (int k = 0; k < R->nximg; k++) REBASE(r, R->ximg[k]);   /* a strip's image, in the pack */
 }
 
@@ -1088,6 +1090,30 @@ static union {
     uint8_t img[ROT_MAX + 4096];                                 /* draw_img8_rot: the image, a row */
 } scr;
 
+/* Glyphs already averaged. In a game scaled down each starts on a whole
+   pixel, so the same letter at the same scale is the same coverage wherever
+   it goes: Pentasma's menu is some 150 letters a frame, 30 different. Only
+   those of one colour (a font's) that fit in GC_PX; the rest are averaged
+   every time, as before. */
+#define GC_N 64
+#define GC_WAYS 4
+#define GC_PX 60
+typedef struct {
+    const uint8_t *pal;                 /* the image; NULL: empty */
+    const Tpag *t;
+    float xs, ys;
+    int16_t sx, sy, sw, sh;
+    uint32_t col;                       /* 0xBBGGRR */
+    uint32_t used;                      /* when last drawn: the oldest of its set goes */
+    uint8_t w, h;
+    int8_t state;                       /* 1 cov holds it, -1 cannot be kept */
+    uint8_t cov[GC_PX];
+} Glyph;
+static Glyph gcache[GC_N];
+static uint32_t gused;
+static Glyph *gfill;                    /* draw_img8_area: store there, draw nothing */
+static void gcache_clear(void) { for (int k = 0; k < GC_N; k++) gcache[k].pal = NULL; }
+
 /* A glyph drawn smaller: each target pixel gets the glyph pixels it covers,
    weighted by the area of each it covers -- their colour, and their alpha
    times that area as its alpha -- as a good downscale does. Sampling the
@@ -1175,6 +1201,12 @@ static bool draw_img8_area(Src *s, int sx, int sy, int sw, int sh, double px, do
             if (cov > 255) cov = 255;
             uint32_t src = (uint32_t)(ar[k] / aa[k] + 0.5f) | (uint32_t)(ag[k] / aa[k] + 0.5f) << 8 |
                            (uint32_t)(ab[k] / aa[k] + 0.5f) << 16 | (uint32_t)(cov + 0.5f) << 24;
+            if (gfill) {
+                if (gfill->col == ~0u) gfill->col = src & 0xFFFFFF;
+                else if (gfill->col != (src & 0xFFFFFF)) { gfill->state = -1; return true; }
+                gfill->cov[(Y - dy0) * n + k] = (uint8_t)(src >> 24);
+                continue;
+            }
             if (fast) {                          /* plot() and blend16() for this case, inline */
                 int a = (int)((src >> 24) * alpha);
                 if (a <= 0) continue;
@@ -1357,6 +1389,68 @@ static bool draw_img8_rot(Src *s, int sx, int sy, int sw, int sh, double px, dou
    bh, of which only tw x th at tx,ty is stored). The rectangle's point
    (px,py), relative to its corner, lands at room position (x,y); it is
    scaled by xs,ys and rotated by angle degrees counter-clockwise about it. */
+/* draw_img8_area through gcache; X0, Y0 whole numbers. false: not kept, to
+   be drawn by the caller. The same pixels as without it. */
+static bool draw_glyph_cached(Src *s, int sx, int sy, int sw, int sh, double X0, double Y0,
+                              double xs, double ys, uint32_t blend, double alpha)
+{
+    if (xs <= 0 || ys <= 0) return false;
+    int w = (int)ceil(sw * xs), h = (int)ceil(sh * ys);
+    if (w < 1 || h < 1 || w * h > GC_PX) return false;
+    unsigned hk = ((unsigned)sx * 31 ^ (unsigned)sy * 1021 ^ (unsigned)((uintptr_t)s->t >> 2)) * 2654435761u;
+    float fx = (float)xs, fy = (float)ys;
+    Glyph *g = NULL, *set = &gcache[(hk >> 16) % (GC_N / GC_WAYS) * GC_WAYS], *old = set;
+    for (int k = 0; k < GC_WAYS; k++) {
+        Glyph *e = set + k;
+        if (e->t == s->t && e->sx == sx && e->sy == sy && e->pal == s->m.pal && e->sw == sw &&
+            e->sh == sh && e->xs == fx && e->ys == fy) { g = e; break; }
+        if (!e->pal || (old->pal && (int)(e->used - old->used) < 0)) old = e;
+    }
+    if (!g) {
+        g = old;
+        g->pal = s->m.pal; g->t = s->t; g->xs = fx; g->ys = fy;
+        g->sx = (int16_t)sx; g->sy = (int16_t)sy; g->sw = (int16_t)sw; g->sh = (int16_t)sh;
+        g->col = ~0u; g->w = (uint8_t)w; g->h = (uint8_t)h; g->state = 1;
+        memset(g->cov, 0, sizeof g->cov);
+        gfill = g;
+        if (!draw_img8_area(s, sx, sy, sw, sh, 0, 0, 0, 0, xs, ys, 0, w, 0, h, blend, alpha))
+            g->state = -1;
+        gfill = NULL;
+    }
+    g->used = ++gused;
+    if (g->state < 0) return false;
+    if (g->col == ~0u) return true;              /* nothing in it */
+    int x0 = (int)X0, y0 = (int)Y0;
+    int ka = x0 < 0 ? -x0 : 0, kb = x0 + w > R->tgt_w ? R->tgt_w - x0 : w;
+    int ra = y0 < 0 ? -y0 : 0, rb = y0 + h > R->tgt_h ? R->tgt_h - y0 : h;
+    if (!R->tgt16 || R->blend_mode != 0) {
+        for (int q = ra; q < rb; q++)
+            for (int k = ka; k < kb; k++)
+                if (g->cov[q * w + k]) plot(x0 + k, y0 + q, g->col | (uint32_t)g->cov[q * w + k] << 24, blend, alpha);
+        return true;
+    }
+    int r = g->col & 0xFF, gr = (g->col >> 8) & 0xFF, b = (g->col >> 16) & 0xFF;
+    if ((blend & 0xFFFFFF) != 0xFFFFFF) {
+        r = r * (int)(blend & 0xFF) / 255;
+        gr = gr * (int)((blend >> 8) & 0xFF) / 255;
+        b = b * (int)((blend >> 16) & 0xFF) / 255;
+    }
+    const bool whole = alpha == 1;
+    for (int q = ra; q < rb; q++) {
+        const uint8_t *c = g->cov + q * w;
+        uint16_t *d = &R->tgt16[(y0 + q) * R->fb16_stride + x0];
+        for (int k = ka; k < kb; k++) {
+            int a = c[k];
+            if (!a) continue;
+            if (!whole && (a = (int)(a * alpha)) <= 0) continue;
+            if (a > 255) a = 255;
+            R->st_pixels++;
+            blend16(&d[k], r, gr, b, a, 0);
+        }
+    }
+    return true;
+}
+
 void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, double py,
                    double x, double y, double xs, double ys, double angle,
                    uint32_t blend, double alpha)
@@ -1409,6 +1503,9 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
                        (int)xs, (int)ys, blend, alpha);
         return;
     }
+    if (s.img8 && a == 0 && glyph_cover && sc < 1 && (xs < 1 || ys < 1) && px == 0 && py == 0 &&
+        draw_glyph_cached(&s, sx, sy, sw, sh, X0, Y0, xs, ys, blend, alpha))
+        return;
     if (s.img8 && a == 0 && glyph_cover && sc < 1 && (xs < 1 || ys < 1) &&
         draw_img8_area(&s, sx, sy, sw, sh, px, py, X0, Y0, xs, ys, dx0, dx1, dy0, dy1,
                        blend, alpha))
