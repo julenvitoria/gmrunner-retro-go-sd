@@ -384,7 +384,11 @@ static void audio_submit(void)
     if (!held && behind) {                       /* a slow game: the ring topped up */
         if (due > snd_peak) snd_peak = due;
         else snd_peak -= (snd_peak - due) / 16;
-        int floor = snd_peak + n / 2;
+        /* a whole half over the longest stretch between two frames: Pentasma's
+           drawn frame lasts three, give or take, and with half a one more
+           every fourth it needed was half silence -- 100 ms of cuts in 25 s
+           on the console */
+        int floor = snd_peak + n;
         if (floor < 2 * n) floor = 2 * n;
         if (floor > RING - 2 * AUDIO_BUFFER_LENGTH) floor = RING - 2 * AUDIO_BUFFER_LENGTH;
         int fill = ring_fill();
