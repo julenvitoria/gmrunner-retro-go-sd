@@ -279,6 +279,7 @@ static int16_t ring[RING];
 static volatile uint16_t ring_head, ring_tail;
 static int frame_n;                         /* samples a game frame */
 #define QUEUE 3                             /* frames of sound queued at most */
+#define DEBT 2                              /* frames a slow game may owe at most */
 static uint32_t snd_edges;                  /* dma_counter, and the ring's tail, at the last frame */
 static uint16_t snd_tail;
 
@@ -376,7 +377,13 @@ static void audio_submit(void)
     }
     game_q -= due;                               /* the game's clock: a frame made, what was taken */
     bool behind = game_q <= 0;                   /* the DMA took all the game had made */
-    if (game_q < 0) game_q = 0;
+    /* what it is behind is remembered, up to two frames, and made up for by
+       frames that are not drawn: forgotten, a game whose drawn frame lasts
+       more than the queue lost a little at every one and never got it back
+       (Pentasma at 55 of 60 with time to spare in the other frames). After
+       a menu or a load there is nothing to make up for */
+    if (held) game_q = 0;
+    else if (game_q < -DEBT * n) game_q = -DEBT * n;
     game_q += n;
     ring_put(n, vol);
     /* only a game behind its speed: one at speed adds no latency (Maldita
