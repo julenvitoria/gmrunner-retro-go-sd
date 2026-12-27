@@ -1485,6 +1485,12 @@ void draw_part_rot(const Tpag *t, int sx, int sy, int sw, int sh, double px, dou
        below draws inside them, so a draw that misses the target (most of
        a large room's instances) stops here, before any setup. */
     double mnx = 1e30, mny = 1e30, mxx = -1e30, mxy = -1e30;
+    if (a == 0) {                                /* not turned: two corners say it, the same sums */
+        const double qx0 = X0 + (0 - px) * xs, qx1 = X0 + (sw - px) * xs;
+        const double qy0 = Y0 + (0 - py) * ys, qy1 = Y0 + (sh - py) * ys;
+        if (qx0 < qx1) { mnx = qx0; mxx = qx1; } else if (qx0 >= qx1) { mnx = qx1; mxx = qx0; }
+        if (qy0 < qy1) { mny = qy0; mxy = qy1; } else if (qy0 >= qy1) { mny = qy1; mxy = qy0; }
+    } else
     for (int k = 0; k < 4; k++) {
         double lx = ((k & 1) ? sw : 0) - px, ly = ((k & 2) ? sh : 0) - py;
         double qx = X0 + ca * lx * xs + sa * ly * ys;
