@@ -27,7 +27,7 @@ descarga el juego de la página de su autor y hace el pack con esa copia
 | *Squeek the Meek* | 59/59 | |
 | *Plague* | 59/59 | |
 | *Kikai* | 57-59/60 | |
-| *Pentasma* | 60/60 | Con la 0.4.42; se dibuja un fotograma de cada 3 o 4 |
+| *Pentasma* | 58-60/60 | Con la 0.4.42; 53 con muchos enemigos; se dibuja un fotograma de cada 3 o 4 |
 | *Livid Meadow* | 58/60 | Las ayudas del juego dicen B para saltar; aquí es A |
 | *Super Crate Box* (Vlambeer) | 50/50 | La intro del logo va a unos 33 |
 | *Hyper Princess Pitch* | 40/40 | |
@@ -43,7 +43,7 @@ descarga el juego de la página de su autor y hace el pack con esa copia
 | *Tempus Locus* | 21-30/30 | La primera sala va a 21; la segunda, a su velocidad |
 | *Frantic Dimension* | 48-60/60 | Unos 15 s lentos al crear la fase |
 | *Rolling Bird* | 47/60 | La lógica del juego ya no cabe en un fotograma |
-| *Neo-Gensokyo* | 32-49/60 | 32 con muchas balas en pantalla; los diálogos, 47-49 |
+| *Neo-Gensokyo* | 32-49/60 | 32 con muchas balas en pantalla; los diálogos, 47-49; sin música: sus .ogg, que van junto al data.win, aún no se empaquetan |
 
 **No se pueden jugar:**
 
@@ -63,7 +63,7 @@ descarga el juego de la página de su autor y hace el pack con esa copia
 | *Frantic Dimension* (textos) | 16-36/60 | 54-60/60 |
 | *Neo-Gensokyo* | 19-27/60 | 32-49/60 |
 | *Rolling Bird* | 33/60 | 47/60 |
-| *Pentasma* | 16-19/60 | 36/60 (0.4.42: 60/60) |
+| *Pentasma* | 16-19/60 | 36/60 (0.4.42: 58-60/60) |
 
 Las optimizaciones dan exactamente los mismos fotogramas en los 26 juegos:
 hacen lo mismo con menos trabajo.
