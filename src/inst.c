@@ -194,9 +194,17 @@ void event_perform(Inst *self, Inst *other, int type, int sub)
 {
     if (!self || self->dead) return;
     if (!may_have(self->obj, type, sub)) return;
-    int owner = -1;
-    int code = find_event(self->obj, type, sub, &owner);
-    run_event_code(self, other, owner, type, sub, code);
+    /* where it was found the last time: an object's events never change */
+    static struct { int obj, type, sub, owner, code; } memo[64];
+    unsigned h = ((unsigned)self->obj * 5u + (unsigned)type * 3u + (unsigned)sub) & 63;
+    if (memo[h].obj != self->obj + 1 || memo[h].type != type || memo[h].sub != sub) {
+        memo[h].owner = -1;
+        memo[h].code = find_event(self->obj, type, sub, &memo[h].owner);
+        memo[h].obj = self->obj + 1;             /* 0: none yet */
+        memo[h].type = type;
+        memo[h].sub = sub;
+    }
+    run_event_code(self, other, memo[h].owner, type, sub, memo[h].code);
 }
 
 /* event_inherited(): the same event, starting from the running owner's parent */
@@ -1439,14 +1447,24 @@ static void draw_pass(Inst **l, int m, int sub)
         if (!l[k]->dead && has_event(l[k]->obj, EV_DRAW, sub)) event_perform(l[k], l[k], EV_DRAW, sub);
 }
 
+/* a Draw event was seen to end with its surface still the target: what comes
+   after it draws there, so a frame not shown must draw it all */
+static bool leaves_target;
+
 static void draw_instances(void)
 {
     int n = R->ninst;
     Inst **l = malloc((n ? n : 1) * sizeof(Inst *));
     int m = 0;
-    for (int k = 0; k < n; k++)
-        if (!R->inst[k]->dead && R->inst[k]->active && R->inst[k]->visible)
-            l[m++] = R->inst[k];
+    /* a frame not shown: those whose drawing would be dropped are not even
+       listed (and sorted: Pentasma's 396) */
+    const bool drop = draw_skipping() && !leaves_target && !draw_kinds_get();
+    for (int k = 0; k < n; k++) {
+        Inst *i = R->inst[k];
+        if (i->dead || !i->active || !i->visible) continue;
+        if (drop && (!has_event(i->obj, EV_DRAW, 0) || draw_only(i->obj))) continue;
+        l[m++] = i;
+    }
     qsort(l, m, sizeof(Inst *), depth_cmp);
     /* tiles interleave by depth: draw each tile before the first instance
        that is nearer than it */
@@ -1481,6 +1499,7 @@ static void draw_instances(void)
                nothing, and its draws are dropped -- not run */
             if (draw_skipping() && draw_only(i->obj)) continue;
             event_perform(i, i, EV_DRAW, 0);
+            if (R->tgt_surface >= 0) leaves_target = true;
         }
         else if (i->sprite >= 0) {
             const InstLook *lk = inst_lk(i);
@@ -1626,9 +1645,19 @@ static void each(PerInst fn)
     }
 }
 
-static void ev_begin(Inst *i) { event_perform(i, i, EV_STEP, 1); }
-static void ev_step(Inst *i) { event_perform(i, i, EV_STEP, 0); }
-static void ev_end(Inst *i) { event_perform(i, i, EV_STEP, 2); }
+/* a step event, of those that have it: asked here, a bit a look, not
+   through event_perform for each of the instances */
+static void each_step(int sub)
+{
+    int n = R->ninst;
+    for (int k = 0; k < n; k++) {
+        Inst *i = R->inst[k];
+        if (i->dead || !i->active) continue;
+        uint16_t b = obj_evbits(i->obj);
+        if ((b >> ES_KNOWN & 1) && !(b >> (ES_STEP0 + sub) & 1)) continue;
+        event_perform(i, i, EV_STEP, sub);
+    }
+}
 static void ev_alarms(Inst *i)
 {
     if (!i->ext) return;
@@ -1809,7 +1838,7 @@ void runtime_frame(void)
     TRACE("begin step");
     input_step();
     type_keys();
-    each(ev_begin);
+    each_step(1);
     TRACE("timelines");
     if (R->g->ntimelines) each(ev_timeline);
     TRACE("alarms");
@@ -1817,14 +1846,14 @@ void runtime_frame(void)
     TRACE("keyboard");
     keyboard_events();
     TRACE("step");
-    each(ev_step);
+    each_step(0);
     TRACE("motion");
     each(motion);
     each(bounds_events);
     TRACE("collisions");
     each(collisions);
     TRACE("end step");
-    each(ev_end);
+    each_step(2);
     part_update_all();
     for (int k = 0; k < BGS; k++) {
         R->bg[k].x += R->bg[k].hspeed;
