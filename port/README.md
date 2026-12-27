@@ -39,6 +39,14 @@ and, for the details, [docs/engine.md](../docs/engine.md).
   whose callers cope -- a surface's pixels, a decoder for an Ogg sound, an
   included image for `sprite_add` -- are marked `gmr_heap_soft` and still
   just fail.
+- **ITCM** (`gmr_core.ld`, a segment of its own in the core's file). The
+  code of every frame -- the interpreter, the instances, the drawing, the
+  allocator -- runs from the 64 KB of ITCM: ~62 KB of it used, and as much
+  more heap in RAM_EMU. What those files hold and a frame does not need is
+  marked `COLD` and stays in RAM_EMU; an ITCM that overflows stops the link.
+  Its first 512 bytes are left as zeros, for reads through NULL. DTCM is a
+  heap of its own, small blocks first, once the game is loaded, and the
+  bytecode run most is copied there (`hot_run`, src/vm.c).
 - **Screen.** The LCD's buffers are strongly-ordered memory (the firmware's
   MPU: no cache, no write buffer, every access waits for the bus), so the
   runner draws its frame into an off-screen buffer in cached RAM, copied
@@ -203,7 +211,10 @@ with the overlay on or off. The core now waits through `cpumon_sleep()`
 A game slower than real time never gets its sound queue ahead of the
 frame, and `audio_can_draw()` refused every frame: Pac-Man ROM, Pentasma
 and Neo-Gensokyo ran with the screen still on "Caching game file". At most
-3 frames in a row now go undrawn. The heap gives up the off-screen frame
+3 frames in a row now go undrawn. What a game is behind by is remembered,
+two frames at most (`DEBT`), and made up for by frames not drawn: a game
+whose drawn frame lasts more than the queue lost a little at each one
+(Pentasma: 55 frames a second, 60 with it). The heap gives up the off-screen frame
 only for an allocation the game cannot go on without, and only when that
 with all that is free could hold it -- never for one its caller copes
 without (a surface, an Ogg decoder): TLSF rounds a large request up past
