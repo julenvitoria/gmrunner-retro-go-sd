@@ -627,20 +627,21 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     const bool refs_inline = g->refs_inline;
 
     Frame f = { self, other, argc, argv, NULL, 0, 0 };
-    const int base = vtop, limit = VSTACK - vtop;
-    Value *st = &vstack[base];
-    int sp = 0, hw = 0;
+    const int base = vtop;
+    /* tp: past the top value. In a register, and the values found from it */
+    Value *const st = &vstack[base], *const lim = vstack + VSTACK, *tp = st;
+    int hw = 0;
     Env env[32];
     int nenv = 0;
     Value ret = vreal(0);
 
 #ifdef GMR_CONSOLE                        /* the peak is the PC's --stats only */
-#define PUSH(v) do { if (sp >= limit) goto overflow; st[sp++] = (v); } while (0)
+#define PUSH(v) do { if (tp >= lim) goto overflow; *tp++ = (v); } while (0)
 #else
-#define PUSH(v) do { if (sp >= limit) goto overflow; st[sp++] = (v); \
-                     if (sp > hw) hw = sp; } while (0)
+#define PUSH(v) do { if (tp >= lim) goto overflow; *tp++ = (v); \
+                     if (tp - st > hw) hw = (int)(tp - st); } while (0)
 #endif
-#define POP() (sp > 0 ? st[--sp] : vreal(0))
+#define POP() (tp > st ? *--tp : vreal(0))
 
     /* Threaded dispatch: every handler ends by decoding the next
        instruction and jumping straight to its handler (GCC's labels as
@@ -720,10 +721,10 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     NEXT;
     /* two reals, by far the usual, without op_arith's switch */
 #define ARITH(label, expr) label:                                    \
-        if (sp >= 2 && vt(st[sp - 1]) == V_REAL && vt(st[sp - 2]) == V_REAL) { \
-            const double y = st[sp - 1].r, x = st[sp - 2].r;         \
-            sp--;                                                    \
-            v_setr(&st[sp - 1], expr);                               \
+        if (tp > st + 1 && vt(tp[-1]) == V_REAL && vt(tp[-2]) == V_REAL) { \
+            const double y = tp[-1].r, x = tp[-2].r;         \
+            tp--;                                                    \
+            v_setr(&tp[-1], expr);                               \
             ip++;                                                    \
             NEXT;                                                    \
         }                                                            \
@@ -739,11 +740,11 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         goto compare;
     op_03: {                              /* conv t1 -> t2 */
         int t2 = (int)((w >> 20) & 0xF);
-        if (sp > 0 && (t2 == 2 || t2 == 3) && vt(st[sp - 1]) == V_REAL)
-            st[sp - 1].r = (double)(int64_t)st[sp - 1].r;
-        else if (sp > 0 && t2 == 4) {
-            Value v = st[sp - 1];
-            st[sp - 1] = vreal(vtruthy(v));
+        if (tp > st && (t2 == 2 || t2 == 3) && vt(tp[-1]) == V_REAL)
+            tp[-1].r = (double)(int64_t)tp[-1].r;
+        else if (tp > st && t2 == 4) {
+            Value v = tp[-1];
+            tp[-1] = vreal(vtruthy(v));
             vdec(v);
         }
         ip++;
@@ -840,8 +841,8 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             w2 = ip < end ? ld32(ip) : 0;
             op2 = ip < end ? op14[w2 >> 24] : 0;
         }
-        if (sp > 0 && vt(st[sp - 1]) == V_REAL) {
-            double x = st[sp - 1].r;
+        if (tp > st && vt(tp[-1]) == V_REAL) {
+            double x = tp[-1].r;
             if (op2 == 0xFD) op2 = 0x10 + (int)((w2 >> 8) & 0xFF);
             if (op2 >= 0x11 && op2 <= 0x16) {
                 const bool r = cmp_real(op2, x, k);
@@ -852,13 +853,13 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
                     op2 = op14[w2 >> 24];
                     if (op2 == 0xB8 || op2 == 0xB9) {
                         COUNT_OP();
-                        sp--;
+                        tp--;
                         if ((op2 == 0xB8) == r) ip += (int32_t)(w2 << 9) >> 9;
                         else ip++;
                         NEXT;
                     }
                 }
-                st[sp - 1] = vint(r);
+                tp[-1] = vint(r);
                 NEXT;
             }
             if (op2 == 0x08) x += k;
@@ -867,7 +868,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             else if (op2 == 0x05) x = k != 0 ? x / k : 0;
             else goto pushk;
             COUNT_OP();
-            v_setr(&st[sp - 1], x);
+            v_setr(&tp[-1], x);
             ip++;
             NEXT;
         }
@@ -887,10 +888,10 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         int kind = (int)(opw >> 24);
         int it = LOW, index = 0;
         bool arr = false;
-        if (kind != 0x00 && kind != 0x80 && sp > 0 && ref >= 0 && var_builtin[ref] == VB_NONE &&
+        if (kind != 0x00 && kind != 0x80 && tp > st && ref >= 0 && var_builtin[ref] == VB_NONE &&
             (it == -7 || (it == -1 && f.self))) {   /* set_var's answer, no call */
             Value *v = it == -7 ? local_slot(&f, ref, true) : inst_var(f.self, ref, true);
-            Value val = st[--sp];
+            Value val = *--tp;
             if (v) { vdec(*v); *v = val; } else vdec(val);
             ip += 2;
             NEXT;
@@ -903,7 +904,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         bool value_on_top = T1 == 2 && (kind == 0x00 || kind == 0x80);
         Value val = value_on_top ? POP() : vreal(0);
         if (kind == 0x00) {
-            index = (int)to_int(st[sp - 1]); vdec(POP());
+            index = (int)to_int(tp[-1]); vdec(POP());
             Value iv = POP(); it = (int)to_int(iv); vdec(iv);
             arr = true;
         } else if (kind == 0x80) {
@@ -918,7 +919,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     op_82: {                              /* dup */
         int k = (w & 0xFF) + 1;
         for (int j = 0; j < k; j++) {
-            Value v = st[sp - k];                /* sp goes up with each */
+            Value v = tp[-k];                    /* tp goes up with each */
             v_inc(v);
             PUSH(v);
         }
@@ -1072,7 +1073,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         }
         if (argn > 16) argn = 16;
         Value r = vreal(0);
-        vtop = base + sp;                     /* a nested vm_run starts above */
+        vtop = (int)(tp - vstack);                     /* a nested vm_run starts above */
         if (ref >= 0) {
             int fi = ref & 0x3FFFFFFF;
             BuiltinFn b;
@@ -1100,7 +1101,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 overflow:
     fprintf(stderr, "stack overflow in %s\n", game_code(g, code).name);
 done:
-    while (sp > 0) vdec(st[--sp]);
+    while (tp > st) vdec(*--tp);
     while (nenv > 0) free(env[--nenv].list);
     for (int k = 0; k < f.nloc; k++) vdec(f.loc[k].v);
     free(f.loc);
