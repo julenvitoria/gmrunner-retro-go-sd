@@ -918,7 +918,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     op_82: {                              /* dup */
         int k = (w & 0xFF) + 1;
         for (int j = 0; j < k; j++) {
-            Value v = st[sp - k + j];
+            Value v = st[sp - k];                /* sp goes up with each */
             v_inc(v);
             PUSH(v);
         }
