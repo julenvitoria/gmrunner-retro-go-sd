@@ -876,7 +876,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
     if (dn > 16 * 1024) {
         dtc_n = dn - 2 * 1024;
         void *p = heap_block(dtc_malloc(dtc_n), dtc_n, DTCM_HEAP_MAX, &dtc_n);
-        if (!gmr_heap_add(p, dtc_n)) dtc_n = 0;
+        if (!gmr_heap_add_fast(p, dtc_n)) dtc_n = 0;
     }
     if (an > AHB_LEAVE + 16 * 1024) {
         gmr_ahb_room = (uint32_t)an;
@@ -939,6 +939,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         target_back_buffer();
     }
     set_paths(ACTIVE_FILE->path);
+    gmr_heap_fast_first();
     if (runtime_init(&game, work_dir, save_dir)) fail("the game did not start", NULL);
     keys_load(ACTIVE_FILE->path);
     speed = room_speed();

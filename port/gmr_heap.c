@@ -28,6 +28,29 @@ static size_t heap_size, heap_used, heap_peak;
 #define MAX_REGIONS 4
 static struct { void *mem; size_t size; pool_t pool; } regions[MAX_REGIONS];
 static int nregions;
+/* DTCM apart, a TLSF of its own: no wait states, and what is there takes no
+   place in the 16 KB data cache, which a walk over a game's instances
+   empties several times a frame. Once the game's tables are loaded
+   (gmr_heap_fast_first) what is small -- instances, their variables, lists,
+   strings -- goes there first; either takes what the other has no room for. */
+static tlsf_t fast;
+static uintptr_t fast_at, fast_end;
+static bool fast_first;
+#define FAST_MAX 4096
+static inline tlsf_t home(const void *p)
+{
+    return (uintptr_t)p >= fast_at && (uintptr_t)p < fast_end ? fast : heap;
+}
+static void *take(size_t n)
+{
+    if (!n) n = 1;
+    void *p = NULL;
+    bool f = fast && fast_first && n <= FAST_MAX;
+    if (f) p = tlsf_malloc(fast, n);
+    if (!p) p = tlsf_malloc(heap, n);
+    if (!p && fast && !f) p = tlsf_malloc(fast, n);
+    return p;
+}
 /* for a probe: allocations refused, and the size of the last one */
 volatile uint32_t gmr_heap_fails, gmr_heap_fail_size;
 
@@ -77,6 +100,30 @@ bool gmr_heap_add(void *mem, size_t size)
     return true;
 }
 
+bool gmr_heap_add_fast(void *mem, size_t size)
+{
+    if (!heap || fast || !mem || size < 16384 || nregions == MAX_REGIONS) return false;
+    fast = tlsf_create_with_pool(mem, size);
+    if (!fast) return false;
+    fast_at = (uintptr_t)mem;
+    fast_end = fast_at + size;
+    regions[nregions].mem = mem;
+    regions[nregions].size = size;
+    regions[nregions].pool = tlsf_get_pool(fast);
+    nregions++;
+    heap_size += size;
+    return true;
+}
+
+void gmr_heap_fast_first(void) { fast_first = true; }
+
+void *gmr_fast_malloc(size_t n)
+{
+    void *p = fast ? tlsf_malloc(fast, n) : NULL;
+    count(p, 1);
+    return p;
+}
+
 /* out of memory: the platform may give something back (gmr_main.c drops its
    off-screen frame), and then it is tried once more */
 static void *retry(size_t n)
@@ -95,7 +142,7 @@ static void *retry(size_t n)
     static size_t fail_n, fail_used;
     if (retrying || n >= heap_size || heap_size - heap_used + gmr_heap_low_size() < n + 4096 ||
         (fail_n && n >= fail_n && heap_used + 16384 > fail_used) || !gmr_heap_low()) return NULL;
-    void *p = tlsf_malloc(heap, n ? n : 1);
+    void *p = take(n);
     if (!p) {
         retrying = true;
         gmr_heap_unlow();
@@ -109,7 +156,7 @@ static void *retry(size_t n)
 void *malloc(size_t n)
 {
     if (!heap) return NULL;
-    void *p = tlsf_malloc(heap, n ? n : 1);
+    void *p = take(n);
     if (!p && !(p = retry(n))) return refused(n);
     count(p, 1);
     return p;
@@ -119,7 +166,7 @@ void free(void *p)
 {
     if (!p || !heap) return;
     count(p, -1);
-    tlsf_free(heap, p);
+    tlsf_free(home(p), p);
 }
 
 /* tlsf_malloc, not malloc: GCC turns malloc + memset(0) into a call to
@@ -128,11 +175,24 @@ void *calloc(size_t a, size_t b)
 {
     if (!heap || (b && a > SIZE_MAX / b)) return NULL;
     size_t n = a * b;
-    void *p = tlsf_malloc(heap, n ? n : 1);
+    void *p = take(n);
     if (!p && !(p = retry(n))) return refused(n);
     count(p, 1);
     memset(p, 0, n);
     return p;
+}
+
+/* in the block's own heap, else moved to the other */
+static void *resize(void *p, size_t old, size_t n)
+{
+    tlsf_t h = home(p);
+    void *q = tlsf_realloc(h, p, n);
+    if (q || !fast) return q;
+    q = tlsf_malloc(h == heap ? fast : heap, n);
+    if (!q) return NULL;
+    memcpy(q, p, old < n ? old : n);
+    tlsf_free(h, p);
+    return q;
 }
 
 void *realloc(void *p, size_t n)
@@ -141,9 +201,9 @@ void *realloc(void *p, size_t n)
     if (!p) return malloc(n);
     if (!n) { free(p); return NULL; }
     size_t old = tlsf_block_size(p);
-    void *q = tlsf_realloc(heap, p, n);
+    void *q = resize(p, old, n);
     if (!q && !gmr_heap_soft && n < heap_size && heap_size - heap_used + gmr_heap_low_size() >= n + 4096 &&
-        gmr_heap_low() && !(q = tlsf_realloc(heap, p, n))) gmr_heap_unlow();
+        gmr_heap_low() && !(q = resize(p, old, n))) gmr_heap_unlow();
     if (!q) return refused(n);
     heap_used -= old;                        /* moved or resized: count the new block */
     count(q, 1);

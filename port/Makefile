@@ -87,3 +87,6 @@ clean::
 # Data structures and particles are called a few times a frame at most:
 # size over speed (they would take ~25 KB more of the heap's RAM at -O2).
 $(BUILD_DIR)/ds.o $(BUILD_DIR)/part.o: OPT := -Os
+# the interpreter's dispatch at the end of every handler, as it is written:
+# GCC joins them all into one (its jump never guessed right) unless told
+$(BUILD_DIR)/vm.o: OPT := -O2 -fno-gcse -fno-crossjumping --param max-goto-duplication-insns=40

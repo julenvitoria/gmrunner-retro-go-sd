@@ -998,6 +998,7 @@ COLD static void load_room(int room, bool first)
 {
     Game *g = R->g;
     grid_drop();
+    vm_new_room();
     Room *rm = &g->rooms[room];
     R->room = room;
     R->cur = rm;

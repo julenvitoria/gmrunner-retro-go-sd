@@ -25,6 +25,14 @@
 #define COLD
 #endif
 
+/* memory without wait states, or NULL when there is none left (the console: port/gmr_heap.c) */
+#ifdef GMR_CONSOLE
+void *gmr_fast_malloc(size_t n);
+#else
+#include <stdlib.h>
+#define gmr_fast_malloc(n) malloc(n)
+#endif
+
 /* ---------------------------------------------------------------- values */
 
 enum { V_REAL = 0, V_STR, V_ARR, V_UNDEF };
@@ -608,6 +616,7 @@ bool  target_any(int target, Inst *self, Inst *other);
 
 /* VM */
 Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv);
+void vm_new_room(void);                      /* another room: its busiest code is found again */
 bool vm_code_draw_only(int code);           /* writes only locals, calls only draws and pure reads */
 Value builtin_get(Inst *self, int var, int index, bool *handled);
 bool  builtin_set(Inst *self, int var, int index, Value v);

@@ -6,6 +6,11 @@
 bool gmr_heap_init(void *mem, size_t size);
 /* more memory for it (DTCM, AHB): false if refused */
 bool gmr_heap_add(void *mem, size_t size);
+/* the fast memory (DTCM), a heap apart; from gmr_heap_fast_first() on, what
+   is small goes there first. gmr_fast_malloc: there or NULL, never refused */
+bool gmr_heap_add_fast(void *mem, size_t size);
+void gmr_heap_fast_first(void);
+void *gmr_fast_malloc(size_t n);
 /* the platform's: called when an allocation fails; true if it gave memory
    back, and the allocation is tried again */
 bool gmr_heap_low(void);

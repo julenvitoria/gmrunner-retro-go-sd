@@ -192,6 +192,14 @@ COLD void unimplemented(const char *what)
 
 /* ------------------------------------------------------------ variables */
 
+/* One value stack for all nested calls (a script calling a script, a
+   builtin running an event): each vm_run takes the part above its caller's
+   live values. Not on the C stack, which on the console is a few KB. */
+#define VSTACK 256                   /* measured peak: 10 (both games) */
+static Value *vstack;                /* made by vars_make: the console's fast memory */
+static int vtop;
+static const void **vjump;           /* vm_run's: opcode byte -> its handler */
+
 /* VARI index -> builtin id (>= 0), or VB_NONE, or one of the argument
    names: decided once from the name, not by comparing it on every read */
 enum { VB_NONE = -1, VB_ARGC = -2, VB_ARGV = -3, VB_ARG0 = -100 };   /* VB_ARG0 - k: argumentk */
@@ -208,6 +216,7 @@ static BuiltinFn *func_fn;          /* FUNC index -> engine function or NULL,
 
 COLD static void vars_make(void)
 {
+    vstack = malloc(VSTACK * sizeof(Value));
     Game *g = R->g;
     var_builtin = malloc((g->nvars ? (size_t)g->nvars : 1) * sizeof(int16_t));
     for (int i = 0; i < g->nvars; i++) {
@@ -402,12 +411,6 @@ static void set_var(Frame *f, int var, int it, bool arr, int index, Value val)
 
 /* ----------------------------------------------------------- interpreter */
 
-/* One value stack for all nested calls (a script calling a script, a
-   builtin running an event): each vm_run takes the part above its caller's
-   live values. Not on the C stack, which on the console is a few KB. */
-#define VSTACK 256                   /* measured peak: 10 (both games) */
-static Value vstack[VSTACK];
-static int vtop;
 int vm_stack_peak;                   /* high-water mark, in values */
 
 typedef struct Env {
@@ -446,6 +449,18 @@ static int cmp_vals(Value a, Value b, int *eq)
     if (fabs(x - y) < 1e-5) { *eq = 1; return 0; }
     *eq = 0;
     return x < y ? -1 : 1;
+}
+
+/* is o (0 less, 1 equal, 2 greater) what compare op asks for? 0x11 to 0x16
+   are lt, le, eq, ne, ge, gt: three bits each. cmp_real is cmp_vals for two
+   reals (a NaN is greater, as there). */
+static inline bool cmp_is(int op, int o)
+{
+    return (1u | 3u << 3 | 2u << 6 | 5u << 9 | 6u << 12 | 4u << 15) >> ((op - 0x11) * 3 + o) & 1;
+}
+static inline bool cmp_real(int op, double x, double y)
+{
+    return cmp_is(op, fabs(x - y) < 1e-5 ? 1 : x < y ? 0 : 2);
 }
 
 static int64_t to_int(Value v) { return (int64_t)vnum(v); }
@@ -552,16 +567,64 @@ COLD static bool draw_only_code(int code, int depth)
 
 bool vm_code_draw_only(int code) { return draw_only_code(code, 0); }
 
+/* The code entries that run most, copied from the file into RAM. On the
+   console the file is external flash: a line of the data cache missed there
+   costs ten times one missed in RAM, and the cache loses them all to a walk
+   over the instances. An entry is copied at its HOT_RUNS'th run in a room,
+   while there is room for it; a new room starts again. Only for a pack
+   whose references are in the instructions: the other form is looked up by
+   an instruction's address. */
+#define HOT_MAX 120
+#define HOT_RUNS 64
+#define HOT_POOL (12 * 1024)
+static struct { const uint32_t *ins; int nwords; } hot[HOT_MAX];
+static uint8_t *hot_of;              /* per code: its runs so far, or 128 + its place in hot[] */
+static uint32_t *hot_pool;
+static int nhot, hot_words;
+static bool hot_off;
+
+void vm_new_room(void)
+{
+    if (!hot_of) return;                         /* no event is running: load_room */
+    memset(hot_of, 0, (size_t)R->g->ncodes);
+    nhot = hot_words = 0;
+}
+
+static void hot_run(int code, const uint32_t *ins, int nwords)
+{
+    if (hot_off) return;
+    if (!hot_of) {
+        if (!R->g->refs_inline || !(hot_pool = gmr_fast_malloc(HOT_POOL)) ||
+            !(hot_of = calloc((size_t)R->g->ncodes, 1))) { hot_off = true; return; }
+    }
+    if (hot_of[code] < HOT_RUNS) { hot_of[code]++; return; }
+    if (nhot == HOT_MAX || nwords <= 0 || hot_words + nwords > HOT_POOL / 4) return;
+    uint32_t *to = hot_pool + hot_words;
+    for (int k = 0; k < nwords; k++) to[k] = ld32(ins + k);
+    hot[nhot].ins = to;
+    hot[nhot].nwords = nwords;
+    hot_words += nwords;
+    hot_of[code] = (uint8_t)(128 + nhot++);
+}
+
 Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 {
     Game *g = R->g;
     vars_init();
     if (code < 0 || code >= g->ncodes) return vreal(0);
-    const Code cc = game_code(g, code), *c = &cc;
-    const uint32_t *ins = c->ins;
+    const uint32_t *ins;
+    int n;
+    if (hot_of && hot_of[code] >= 128) {
+        ins = hot[hot_of[code] - 128].ins;
+        n = hot[hot_of[code] - 128].nwords;
+    } else {
+        const Code c = game_code(g, code);
+        ins = c.ins;
+        n = c.nwords;
+        hot_run(code, ins, n);
+    }
     const uint8_t *const op14 = g->op14;        /* in a register, not reloaded each op */
     const bool refs_inline = g->refs_inline;
-    int n = c->nwords;
 
     Frame f = { self, other, argc, argv, NULL, 0, 0 };
     const int base = vtop, limit = VSTACK - vtop;
@@ -586,8 +649,9 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
        handler takes only the fields it uses: T1 the type, LOW the low 16
        bits, BOFF a branch's signed word offset in 23 bits (bytecode 15
        leaves bit 23 clear on popenv's backward jump; 14 never needs it).
-       op is 0x10 + kind for bytecode 15's cmp (op14 gives it 0xFD, whose
-       handler remaps it: the test was on every dispatch), up to 0x10F. */
+       jump is jt by the file's own opcode byte, op14 already applied: one
+       table read a dispatch. A handler of several kinds works out its op;
+       a compare's is 0x10 + kind (bytecode 15's cmp has it in its bits). */
 #define T1 ((int)((w >> 16) & 0xF))
 #define LOW ((int16_t)(w & 0xFFFF))
 #define BOFF ((int32_t)(w << 9) >> 9)
@@ -600,20 +664,19 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         if (ip >= end) goto done;                                      \
         w = ld32(ip);                                                \
         COUNT_OP();                                                  \
-        op = op14[w >> 24];                                          \
-        goto *jt[op];                                                \
+        goto *jump[w >> 24];                                         \
     } while (0)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverride-init"
-    static const void *const jt[0x110] = {
-        [0 ... 0x10F] = &&op_bad,
+    static const void *const jt[0x100] = {
+        [0 ... 0xFF] = &&op_bad,
         [0x03] = &&op_03,
-        [0x04] = &&op_arith,
-        [0x05] = &&op_arith,
+        [0x04] = &&op_mul,
+        [0x05] = &&op_div,
         [0x06] = &&op_arith,
         [0x07] = &&op_arith,
-        [0x08] = &&op_arith,
-        [0x09] = &&op_arith,
+        [0x08] = &&op_add,
+        [0x09] = &&op_sub,
         [0x0A] = &&op_arith,
         [0x0B] = &&op_arith,
         [0x0C] = &&op_arith,
@@ -649,10 +712,31 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     const uint32_t *ip = ins, *const end = ins + n;
     int op;
     uint32_t w;
+    if (!vjump) {
+        vjump = malloc(256 * sizeof *vjump);
+        for (int k = 0; k < 256; k++) vjump[k] = jt[op14[k]];
+    }
+    const void *const *const jump = vjump;
     NEXT;
+    /* two reals, by far the usual, without op_arith's switch */
+#define ARITH(label, expr) label:                                    \
+        if (sp >= 2 && vt(st[sp - 1]) == V_REAL && vt(st[sp - 2]) == V_REAL) { \
+            const double y = st[sp - 1].r, x = st[sp - 2].r;         \
+            sp--;                                                    \
+            v_setr(&st[sp - 1], expr);                               \
+            ip++;                                                    \
+            NEXT;                                                    \
+        }                                                            \
+        goto op_arith;
+    ARITH(op_add, x + y)
+    ARITH(op_sub, x - y)
+    ARITH(op_mul, x * y)
+    ARITH(op_div, y != 0 ? x / y : 0)
+#undef ARITH
     op_cmp15:                             /* bytecode 15's cmp: its kind as 14's op */
         op = 0x10 + (int)((w >> 8) & 0xFF);
-        goto *jt[op];
+        if (op < 0x11 || op > 0x16) goto op_bad;
+        goto compare;
     op_03: {                              /* conv t1 -> t2 */
         int t2 = (int)((w >> 20) & 0xF);
         if (sp > 0 && (t2 == 2 || t2 == 3) && vt(st[sp - 1]) == V_REAL)
@@ -667,6 +751,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_arith: {                           /* mul div rem mod add sub and or xor shl shr */
         Value b = POP(), a = POP(), r;
+        op = op14[w >> 24];
         if (op == 0x08 && vt(a) == V_STR && vt(b) == V_STR) {
             int la = vs(a)->len, lb = vs(b)->len;
             GmStr *s = str_new(la + lb);
@@ -709,17 +794,15 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         ip++;
         NEXT;
     }
-    op_11: {
+    op_11:
+        op = op14[w >> 24];
+    compare: {
         Value b = POP(), a = POP();
-        int eq, c2 = cmp_vals(a, b, &eq);
         bool r;
-        switch (op) {
-        case 0x11: r = !eq && c2 < 0; break;
-        case 0x12: r = eq || c2 < 0; break;
-        case 0x13: r = eq; break;
-        case 0x14: r = !eq; break;
-        case 0x15: r = eq || c2 > 0; break;
-        default:   r = !eq && c2 > 0; break;
+        if (vt(a) == V_REAL && vt(b) == V_REAL) r = cmp_real(op, a.r, b.r);
+        else {
+            int eq, c2 = cmp_vals(a, b, &eq);
+            r = cmp_is(op, eq ? 1 : c2 < 0 ? 0 : 2);
         }
         vdec(a); vdec(b);
         if (ip + 1 < end) {
@@ -761,15 +844,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             double x = st[sp - 1].r;
             if (op2 == 0xFD) op2 = 0x10 + (int)((w2 >> 8) & 0xFF);
             if (op2 >= 0x11 && op2 <= 0x16) {
-                bool eq = fabs(x - k) < 1e-5, lt = x < k, r;   /* cmp_vals */
-                switch (op2) {
-                case 0x11: r = !eq && lt; break;
-                case 0x12: r = eq || lt; break;
-                case 0x13: r = eq; break;
-                case 0x14: r = !eq; break;
-                case 0x15: r = eq || !lt; break;
-                default:   r = !eq && !lt; break;
-                }
+                const bool r = cmp_real(op2, x, k);
                 COUNT_OP();
                 ip++;
                 if (ip < end) {
@@ -858,7 +933,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
         Value v = POP();
         bool t = vtruthy(v);
         vdec(v);
-        if ((op == 0xB8) == t) ip += BOFF; else ip++;
+        if ((op14[w >> 24] == 0xB8) == t) ip += BOFF; else ip++;
         NEXT;
     }
     op_bb: {                              /* pushenv */
@@ -981,7 +1056,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
             break;
         }
         default:
-            fprintf(stderr, "push of type %d in %s\n", T1, c->name);
+            fprintf(stderr, "push of type %d in %s\n", T1, game_code(g, code).name);
             goto done;
         }
         NEXT;
@@ -1014,7 +1089,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     }
     op_ff: ip++; NEXT;                    /* break: debugger trap */
     op_bad:
-        fprintf(stderr, "opcode %02x in %s at %d\n", op, c->name, (int)(ip - ins));
+        fprintf(stderr, "opcode %02x in %s at %d\n", (unsigned)(w >> 24), game_code(g, code).name, (int)(ip - ins));
         goto done;
 #undef NEXT
 #undef T1
@@ -1023,7 +1098,7 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
 #undef COUNT_OP
     goto done;
 overflow:
-    fprintf(stderr, "stack overflow in %s\n", c->name);
+    fprintf(stderr, "stack overflow in %s\n", game_code(g, code).name);
 done:
     while (sp > 0) vdec(st[--sp]);
     while (nenv > 0) free(env[--nenv].list);
