@@ -26,13 +26,16 @@ build/arm/%.o: src/%.c src/gm.h
 arm: $(ARM_OBJ)
 	arm-none-eabi-size -t $(ARM_OBJ)
 
-# number formatting (src/fmt.c) against printf; the console's button mapping
+# number formatting (src/fmt.c) against printf; the console's button mapping;
+# the sounds a game keeps outside its data.win (tools/pack.py)
 test: src/fmt.c tests/fmt_test.c src/keymap.c tests/keymap_test.c src/gm.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o build/fmt_test tests/fmt_test.c src/fmt.c -lm
 	build/fmt_test
 	$(CC) $(CFLAGS) -o build/keymap_test tests/keymap_test.c src/keymap.c
 	build/keymap_test
+	@if python3 -c 'import numpy, PIL' 2>/dev/null; then python3 tests/sounds_test.py; \
+	else echo "sounds: not tested (no numpy or Pillow)"; fi
 
 clean:
 	rm -rf build

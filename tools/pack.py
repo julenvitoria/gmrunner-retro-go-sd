@@ -41,6 +41,11 @@ SNDA (replaces AUDO): one entry per AUDO entry.
               (the same filter): the console mixes at 22050 Hz and plays a
               44.1 kHz sound by taking every other sample, which folds
               everything above 11 kHz back down. Half the bytes, too.
+    After the data.win's own entries come the sounds it keeps in other files:
+    the audio groups' (audiogroup1.dat ...) and the loose ones, streamed music
+    mostly (mus_title.ogg ...), which SOND only names. Their SOND entries are
+    pointed at them (audio index; group 0), so the runner sees one table. A
+    sound whose file is not found gets index -1, silence, and is reported.
 
 References resolved: every instruction that names a variable or a function
 (push/pop of a variable, call) has its operand word's low 24 bits -- in the
@@ -209,8 +214,9 @@ SKIP_EXT = (".exe", ".dll", ".so", ".dylib", ".gmr")
 IMAGE_EXT = (".png", ".gif", ".jpg", ".jpeg", ".bmp")
 
 
-def pack_included(root):
-    """every file under root -> (INCL chunk, images, raw files)"""
+def pack_included(root, skip=()):
+    """every file under root -> (INCL chunk, images, raw files); skip: real
+    paths left out (the sound files, which are in SNDA already)"""
     entries = []
     for d, dirs, files in os.walk(root):
         dirs.sort()
@@ -218,6 +224,8 @@ def pack_included(root):
             if f.lower() in SKIP or f.lower().endswith(SKIP_EXT):
                 continue                          # the game itself, the runtime, an old pack
             path = os.path.join(d, f)
+            if os.path.realpath(path) in skip:
+                continue
             rel = os.path.relpath(path, root).replace(os.sep, "/")
             data = open(path, "rb").read()
             if f.lower().endswith(IMAGE_EXT):
@@ -396,16 +404,115 @@ def ogg_encode(s, rate, level):
         os.remove(path)
 
 
-def pack_sounds(w, ogg_max=10.0, music_rate=0, music_ogg=None, sfx_rate=0):
-    """music_ogg (hz, level): the music re-encoded as mono Ogg at hz, at that
+def nearest(paths, base):
+    """of several files of one name, the one closest to the directory base:
+    the most path in common, then the least deep, then by name"""
+    b = base.replace(os.sep, "/").strip("/").split("/")
+
+    def key(p):
+        q = p.replace(os.sep, "/").strip("/").split("/")[:-1]
+        k = 0
+        while k < min(len(b), len(q)) and b[k] == q[k]:
+            k += 1
+        return -k, len(q), p
+    return min(paths, key=key)
+
+
+def sound_file_names(w):
+    """the files beside the data.win that its sounds are in: a list, for each
+    sound, of (its audio group's file, group) or (its own file, 0), or None
+    when the data.win has it. The group field is one only in an entry with
+    the 0x64 flags and in a file with that many groups; else it is 'preload'"""
+    ngroups = w.u32(w.chunks["AGRP"][0]) if w.chunks.get("AGRP", (0, 0))[1] >= 4 else 0
+    out = []
+    for p in w.list("SOND"):
+        flags, group, audio = w.u32(p + 4), w.i32(p + 28), w.i32(p + 32)
+        if flags & 0x64 == 0x64 and 0 < group < ngroups:
+            out.append((f"audiogroup{group}.dat", group))
+        elif audio < 0:
+            f = w.cstr(w.u32(p + 12)).replace("\\", "/").rsplit("/", 1)[-1]
+            out.append((f or w.cstr(w.u32(p)) + ".ogg", 0))
+        else:
+            out.append(None)
+    return out
+
+
+def find_files(names, roots, base):
+    """{name in lower case: path} of the files with those names (any case)
+    under the directories roots; links are not followed"""
+    want = {n.lower() for n in names}
+    found = {}
+    for root in roots:
+        for d, _, files in os.walk(root):
+            for f in files:
+                path = os.path.join(d, f)
+                if f.lower() in want and not os.path.islink(path):
+                    found.setdefault(f.lower(), set()).add(os.path.realpath(path))
+    return {n: nearest(ps, os.path.realpath(base)) for n, ps in found.items()}
+
+
+def sound_table(w, roots=(), base="."):
+    """every sound the game has -> (blobs, moved, used, missing): the data.win's
+    AUDO entries and after them the ones in other files, looked for under
+    roots; {SOND index: index in blobs, -1 if its file is missing} for the
+    latter; the real paths they came from; the files not found or not read"""
+    blobs = [w.d[p + 4:p + 4 + w.u32(p)] for p in w.list("AUDO")]
+    names = sound_file_names(w)
+    moved, used, missing = {}, set(), []
+    if not any(names):
+        return blobs, moved, used, missing
+    files = find_files({n[0] for n in names if n}, roots, base)
+    groups, at = {}, {}
+    for i, (p, n) in enumerate(zip(w.list("SOND"), names)):
+        if not n:
+            continue
+        name, group = n
+        key = (name.lower(), w.i32(p + 32) if group else 0)
+        if key not in at:
+            at[key] = -1
+            path = files.get(name.lower())
+            blob = b""
+            if path and group:
+                if group not in groups:
+                    groups[group] = read_group(path)
+                if 0 <= key[1] < len(groups[group]):
+                    blob = groups[group][key[1]]
+            elif path:
+                with open(path, "rb") as f:
+                    blob = f.read()
+            if blob[:4] in (b"RIFF", b"OggS"):
+                at[key] = len(blobs)
+                blobs.append(blob)
+                used.add(path)
+            elif name not in missing:
+                missing.append(name)
+        moved[i] = at[key]
+    return blobs, moved, used, missing
+
+
+def read_group(path):
+    """an audiogroupN.dat (a FORM with one AUDO chunk) -> its sounds"""
+    with open(path, "rb") as f:
+        d = f.read()
+    if len(d) < 20 or d[:4] != b"FORM" or d[8:12] != b"AUDO":
+        return []
+    out = []
+    for i in range(min(struct.unpack_from("<I", d, 16)[0], (len(d) - 20) // 4)):
+        p = struct.unpack_from("<I", d, 20 + 4 * i)[0]
+        n = struct.unpack_from("<I", d, p)[0] if p + 4 <= len(d) else 0
+        out.append(d[p + 4:p + 4 + n])
+    return out
+
+
+def pack_sounds(blobs, ogg_max=10.0, music_rate=0, music_ogg=None, sfx_rate=0):
+    """blobs: the sounds as sound_table() gives them. music_ogg (hz, level): the music re-encoded as mono Ogg at hz, at that
     compression level, instead of copied (music_rate, ADPCM, wins over it).
     sfx_rate: effects (WAV, and Ogg up to ogg_max) above it resampled to it"""
     entries = []
     stats = {"sfx_resampled": 0, "wav_in": 0, "adpcm": 0, "ogg": 0, "ogg_in": 0, "ogg_adpcm": 0,
              "ogg_kept": 0, "no_decoder": False, "ogg_reencoded": 0, "ogg_reencoded_in": 0}
-    for p in w.list("AUDO"):
-        n = w.u32(p)
-        a = w.d[p + 4:p + 4 + n]
+    for a in blobs:
+        n = len(a)
         if a[:4] == b"RIFF":
             ch, rate, bits, pcm = wav_info(a)
             s = np.frombuffer(pcm[:len(pcm) - len(pcm) % (2 * ch)], dtype="<i2")
@@ -463,14 +570,17 @@ def pack_sounds(w, ogg_max=10.0, music_rate=0, music_ogg=None, sfx_rate=0):
 
 
 def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log=print,
-               music_ogg=None, sfx_rate=0):
+               music_ogg=None, sfx_rate=0, sound_roots=()):
     """data_win -> the pack at out_path; returns what went into it (a dict,
-    for tools/gmr_prep.py). log takes each line of the report."""
+    for tools/gmr_prep.py). log takes each line of the report. The sounds kept
+    in other files are looked for beside the data.win and under sound_roots."""
     t0 = time.time()
     w = DataWin(data_win)
+    base = os.path.dirname(os.path.abspath(data_win))
+    blobs, moved, used, missing = sound_table(w, [base, *sound_roots], base)
     img, nimg, nquant = pack_images(w)
     t1 = time.time()
-    snd, sstats = pack_sounds(w, ogg_max, music_rate, music_ogg, sfx_rate)
+    snd, sstats = pack_sounds(blobs, ogg_max, music_rate, music_ogg, sfx_rate)
     t2 = time.time()
     # every chunk in its original order; TXTR -> IMG8, AUDO -> SNDA. Pointers
     # in the copied chunks are ABSOLUTE file offsets, so a chunk may only be
@@ -499,9 +609,12 @@ def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log
         for addr, k in at.items():
             opw = struct.unpack_from("<I", out, addr + 4)[0]
             struct.pack_into("<I", out, addr + 4, (opw & 0xFF000000) | k)
+    sond = w.list("SOND")                       # before TXTR too: in place
+    for i, k in moved.items():
+        struct.pack_into("<ii", out, sond[i] + 28, 0, k)
     ni = nr = 0
     if include:
-        incl, ni, nr = pack_included(include)
+        incl, ni, nr = pack_included(include, used)
         out += b"INCL" + struct.pack("<I", len(incl)) + incl
         log(f"included: {ni} images, {nr} other files -> INCL {len(incl) / 1e6:.2f} MB")
     out += b"PACK" + struct.pack("<III", 8, 1, 1)
@@ -514,6 +627,10 @@ def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log
         f"{sstats['adpcm'] / 1e6:.2f} MB; Ogg decoded {sstats['ogg_in'] / 1e6:.2f} MB -> "
         f"ADPCM {sstats['ogg_adpcm'] / 1e6:.2f} MB; Ogg {sstats['ogg'] / 1e6:.2f} MB "
         f"({sstats['ogg_kept']} sounds) copied in {t2 - t1:.0f} s")
+    if used:
+        log(f"from other files: {sum(k >= 0 for k in moved.values())} sounds in {len(used)} files")
+    if missing:
+        log(f"sounds NOT found, silent in the pack: {', '.join(missing)}")
     if sstats["ogg_reencoded"]:
         log(f"music: {sstats['ogg_reencoded']} Ogg {sstats['ogg_reencoded_in'] / 1e6:.2f} MB "
             f"re-encoded mono at {music_ogg[0]} Hz, level {music_ogg[1]:g}")
@@ -525,7 +642,8 @@ def build_pack(data_win, out_path, ogg_max=10.0, music_rate=0, include=None, log
     log(f"{out_path}: {len(out) / 1e6:.2f} MB (data.win {len(w.d) / 1e6:.2f} MB)")
     return {"bytes": len(out), "data_bytes": len(w.d), "bytecode": w.d[w.chunks["GEN8"][0] + 1],
             "images": nimg, "quantized": nquant, "img8_bytes": len(img),
-            "included_images": ni, "included_files": nr, "sounds": sstats}
+            "included_images": ni, "included_files": nr, "sounds": sstats,
+            "sound_files": len(used), "sounds_missing": missing}
 
 
 def main():

@@ -33,10 +33,16 @@ console's settings (tools/pack.py does the work):
     it. The flash cache is what is left of the external flash beside the
     firmware (about 50 MB on a 64 MB console), shared by every game cached;
   - the game's included files (the data file's directory, without the
-    runtime's .exe/.dll/.so) carried in the pack, images converted.
+    runtime's .exe/.dll/.so) carried in the pack, images converted;
+  - the sounds a game keeps outside its data file -- streamed music as loose
+    .ogg files, audio groups as audiogroup1.dat ... -- looked for by name:
+    beside the data file, anywhere in SOURCE (an archive or a directory), and
+    in an "assets" directory next to the data file's own (the PortMaster
+    layout: gamedata/game.droid, assets/*.ogg). Those not found are silent in
+    the game, with a warning that names them.
 
-Archives are read in place and only the game's own directory is extracted,
-to a temporary directory beside the output that is removed afterwards
+Archives are read in place and only the game's own directory is extracted
+(and those sounds' files, wherever they are), to a temporary directory beside the output that is removed afterwards
 (--keep-temp keeps it); nothing from the source is ever run. Paths that
 would leave that directory (absolute, "..") or are links are refused.
 
@@ -50,7 +56,8 @@ and sends the report to stderr. Its fields: ok, source, data_file, name,
 bytecode, out, bytes (pack size), data_bytes, images, quantized,
 included_files, included_images, music ("adpcm@22050", "ogg@22050:0.7",
 "ogg" or "none"),
-music_seconds, music_kept_ogg (sounds left as Ogg), keys_file,
+music_seconds, music_kept_ogg (sounds left as Ogg), sound_files (files the
+sounds outside the data file came from), sounds_missing (list), keys_file,
 keys_written, buttons ({"A": "Z", "TIME+A": "A", ...} when suggested),
 warnings (list), error (when ok is false). Exit status: 0 done, 1 failed,
 2 bad usage. --force overwrites an existing output; without it an existing
@@ -167,6 +174,24 @@ def find_in_archive(arc):
     return name, os.path.dirname(name), others
 
 
+def extract_sounds(pack, arc, data, prefix, tmp):
+    """the sound files the game names that are not in its own directory of the
+    archive (extracted already), the nearest of each name, into tmp too"""
+    names = {n[0].lower() for n in pack.sound_file_names(pack.DataWin(data)) if n}
+    pre = prefix + "/" if prefix else ""
+    if not names or not pre:
+        return
+    found = {}
+    for n, _, d in arc.members:
+        b = os.path.basename(n).lower()
+        if not d and b in names:
+            found.setdefault(b, []).append(n)
+    take = [pack.nearest(ns, prefix) for ns in found.values()
+            if not any(n.startswith(pre) for n in ns)]
+    if take:
+        arc.extract(sorted(take), tmp)
+
+
 def find_in_dir(root):
     found = []
     for d, dirs, files in os.walk(root):
@@ -198,15 +223,16 @@ def default_name(source):
 
 # --------------------------------------------------------------------- music
 
-def choose_music(pack, data, a, log):
+def choose_music(pack, w, blobs, a, log):
     """(the --music-rate to pack with, a label, seconds of music): the music
-    as ADPCM at 22050 Hz unless that takes the pack over the budget"""
-    w = pack.DataWin(data)
+    as ADPCM at 22050 Hz unless that takes the pack over the budget. blobs:
+    pack.sound_table()'s, the data file's own first"""
     secs = ogg_bytes = wav_bytes = wav_in = 0.0
     unknown = False
-    for p in w.list("AUDO"):
-        n = w.u32(p)
-        snd = w.d[p + 4:p + 4 + n]
+    # the game's size with every sound in it, those in other files too
+    total = len(w.d) + sum(len(b) for b in blobs[len(w.list("AUDO")):])
+    for snd in blobs:
+        n = len(snd)
         if snd[:4] == b"RIFF":                    # -> mono 4-bit ADPCM at <= CONSOLE_RATE
             ch, rate, bits, pcm = pack.wav_info(snd)
             wav_in += n
@@ -227,7 +253,7 @@ def choose_music(pack, data, a, log):
     if unknown:
         return 0, None, "ogg", secs               # no decoder here: it stays Ogg anyway
     budget = a.max_mb * 1e6
-    rest = len(w.d) - ogg_bytes - wav_in + wav_bytes
+    rest = total - ogg_bytes - wav_in + wav_bytes
     adpcm = secs * 22050 / 2 * (1 + 4 / 1024)     # 4 bits a sample, a 4-byte header a block
     if rest + adpcm <= budget:
         log(f"music: {secs / 60:.1f} min -> ADPCM at 22050 Hz, pack about {(rest + adpcm) / 1e6:.1f} MB")
@@ -236,7 +262,7 @@ def choose_music(pack, data, a, log):
     for level, kbps in ((0.3, 72), (0.5, 58), (0.7, 47)):
         est = rest + secs * kbps * 1000 / 8
         if est <= budget or level == 0.7:
-            if est >= len(w.d):
+            if est >= total:
                 break                             # no smaller than the Ogg it has
             log(f"music: {secs / 60:.1f} min re-encoded mono Ogg at 22050 Hz, level {level}: "
                 f"pack about {est / 1e6:.1f} MB (as ADPCM {(rest + adpcm) / 1e6:.1f})")
@@ -294,6 +320,7 @@ def prepare(a, log):
         raise PrepError(f"{out} exists (--force to overwrite)")
     os.makedirs(out_dir, exist_ok=True)
 
+    import pack                                       # numpy, Pillow: only now
     tmp = None
     try:
         others = []
@@ -311,9 +338,11 @@ def prepare(a, log):
                 tmp = tempfile.mkdtemp(prefix=".gmr_prep-", dir=out_dir)
                 log(f"extracting {len(names)} files of {os.path.basename(src)} ({pre or 'top level'})")
                 arc.extract(names, tmp)
+                data = os.path.join(tmp, member)
+                if gm_bytecode(file_head(data)) in (14, 15, 16):    # else: said below
+                    extract_sounds(pack, arc, data, prefix, tmp)
             finally:
                 arc.close()
-            data = os.path.join(tmp, member)
             include = os.path.dirname(data)
         else:
             data = src
@@ -330,7 +359,6 @@ def prepare(a, log):
         if a.no_include:
             include = None
 
-        import pack                                   # numpy, Pillow: only now
         if include and os.path.isfile(src) and not src.lower().endswith(ARCHIVE_EXT):
             # a loose data file: everything beside it goes in as the game's included files
             # (texts, fonts, settings the game opens by name) -- say what, in case the
@@ -346,10 +374,17 @@ def prepare(a, log):
                                 f"included files: {n} files, {size / 1e6:.1f} MB, from {include} "
                                 f"(subfolders too). If that folder holds other things, keep the game "
                                 f"in a folder of its own, or pass the game's .zip as downloaded")
-        rate, music_ogg, music, music_s = choose_music(pack, data, a, log)
+        here = os.path.dirname(os.path.abspath(data))
+        roots = [tmp or src] if tmp or os.path.isdir(src) else []
+        if not tmp:
+            roots.append(os.path.join(os.path.dirname(here), "assets"))
+        w = pack.DataWin(data)
+        blobs = pack.sound_table(w, [here, *roots], here)[0]
+        rate, music_ogg, music, music_s = choose_music(pack, w, blobs, a, log)
+        del w, blobs
 
         stats = pack.build_pack(data, out, a.ogg_max, rate, include, log=log, music_ogg=music_ogg,
-                                sfx_rate=CONSOLE_RATE)
+                                sfx_rate=CONSOLE_RATE, sound_roots=roots)
         snd = stats["sounds"]
         if snd.get("no_decoder"):
             warnings.append("the soundfile module is missing: Ogg sounds were kept as Ogg, "
@@ -358,6 +393,10 @@ def prepare(a, log):
         elif snd.get("ogg_kept") and not snd.get("ogg_reencoded"):
             warnings.append(f"{snd['ogg_kept']} sounds kept as Ogg: each "
                             f"plays with a Vorbis decoder in the console's RAM")
+        if stats["sounds_missing"]:
+            warnings.append(f"sounds this game keeps in files of their own were not found, and are "
+                            f"silent in the pack: {', '.join(stats['sounds_missing'])}. Give the "
+                            f"game whole, as downloaded, with those files in it")
         if stats["bytes"] > a.max_mb * 1e6:
             warnings.append(f"the pack is {stats['bytes'] / 1e6:.1f} MB, over --max-mb "
                             f"{a.max_mb:g}: the console caches all of it in its external flash")
@@ -371,7 +410,8 @@ def prepare(a, log):
                 "quantized": stats["quantized"], "included_files": stats["included_files"],
                 "included_images": stats["included_images"],
                 "music": music, "music_seconds": round(music_s, 1),
-                "music_kept_ogg": snd.get("ogg_kept", 0), **keys, "warnings": warnings}
+                "music_kept_ogg": snd.get("ogg_kept", 0),
+                "sound_files": stats["sound_files"], "sounds_missing": stats["sounds_missing"], **keys, "warnings": warnings}
     finally:
         if tmp and not a.keep_temp:
             shutil.rmtree(tmp, ignore_errors=True)
