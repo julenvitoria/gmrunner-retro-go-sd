@@ -49,9 +49,9 @@ comes from its author; no pack is shared here.)
   `.exe`, a folder or the bare `data.win`. It never runs anything from it.
 - It converts graphics and sound to the console's formats and, if the music
   does not fit, re-encodes it (mono, 22 kHz) so the pack stays under 36 MB.
-- Music that comes in files of its own (`.ogg` beside the `data.win` or in
-  another folder of the download) goes in too: give it the game whole. If one
-  is missing it says which.
+- Music that comes in files of its own (`.ogg` beside the `data.win`, in
+  another folder of the download or in the `.apk` that comes with it) goes in
+  too: give it the game whole. If one is missing it says which.
 - It also writes the `.keys`, buttons suggested from the keys the game reads
   (fire or attack always on B). An existing one is left alone (it may be
   yours) unless `--replace-keys`.

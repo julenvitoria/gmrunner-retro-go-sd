@@ -52,9 +52,9 @@ juego se descarga de su autor; aquí no se comparte ningún pack.)
 - Convierte gráficos y sonido al formato de la consola y, si la música no
   cabe, la vuelve a comprimir (mono, 22 kHz) para que el pack no pase de
   36 MB.
-- La música que viene en archivos aparte (`.ogg` junto al `data.win` o en otra
-  carpeta de la descarga) también entra: hay que darle el juego entero. Si
-  falta alguno, dice cuál.
+- La música que viene en archivos aparte (`.ogg` junto al `data.win`, en otra
+  carpeta de la descarga o en el `.apk` que la acompaña) también entra: hay
+  que darle el juego entero. Si falta alguno, dice cuál.
 - Escribe también el `.keys` con los botones que propone a partir de las
   teclas que lee el juego (el disparo o ataque, siempre en B). Si ya hay uno
   no lo toca (puede ser el tuyo), salvo con `--replace-keys`.

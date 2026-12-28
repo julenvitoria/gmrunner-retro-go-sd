@@ -38,8 +38,10 @@ console's settings (tools/pack.py does the work):
     .ogg files, audio groups as audiogroup1.dat ... -- looked for by name:
     beside the data file, anywhere in SOURCE (an archive or a directory), and
     in an "assets" directory next to the data file's own (the PortMaster
-    layout: gamedata/game.droid, assets/*.ogg). Those not found are silent in
-    the game, with a warning that names them.
+    layout: gamedata/game.droid, assets/*.ogg); what is still missing, inside
+    the .apk that comes with the game (PortMaster too: game.apk beside
+    gamedata). Those not found are silent in the game, with a warning that
+    names them.
 
 Archives are read in place and only the game's own directory is extracted
 (and those sounds' files, wherever they are), to a temporary directory beside the output that is removed afterwards
@@ -174,22 +176,69 @@ def find_in_archive(arc):
     return name, os.path.dirname(name), others
 
 
-def extract_sounds(pack, arc, data, prefix, tmp):
-    """the sound files the game names that are not in its own directory of the
-    archive (extracted already), the nearest of each name, into tmp too"""
-    names = {n[0].lower() for n in pack.sound_file_names(pack.DataWin(data)) if n}
-    pre = prefix + "/" if prefix else ""
-    if not names or not pre:
-        return
+def extract_named(pack, arc, names, base, dest):
+    """the archive's files with those names (lower case), the nearest to base
+    of each, into dest; returns the names found"""
     found = {}
     for n, _, d in arc.members:
         b = os.path.basename(n).lower()
         if not d and b in names:
             found.setdefault(b, []).append(n)
-    take = [pack.nearest(ns, prefix) for ns in found.values()
-            if not any(n.startswith(pre) for n in ns)]
-    if take:
-        arc.extract(sorted(take), tmp)
+    if found:
+        arc.extract(sorted(pack.nearest(ns, base) for ns in found.values()), dest)
+    return set(found)
+
+
+def sound_names(pack, data):
+    """the names (lower case) of the files the game's sounds are in, if any"""
+    return {n[0].lower() for n in pack.sound_file_names(pack.DataWin(data)) if n}
+
+
+def sounds_from_apks(pack, apks, names, dest):
+    """those of names that are in the .apk files, each into a directory of
+    its own under dest; an .apk that does not open is passed over"""
+    for i, path in enumerate(sorted(apks)):
+        if not names:
+            break
+        try:
+            arc = Archive(path)
+        except PrepError:
+            continue
+        try:
+            names = names - extract_named(pack, arc, names, "assets",
+                                          os.path.join(dest, f"apk{i}"))
+        finally:
+            arc.close()
+
+
+def extract_sounds(pack, arc, data, prefix, tmp):
+    """the sound files the game names that are not in its own directory of the
+    archive (extracted already): from the rest of it, then from its .apk"""
+    pre = prefix + "/" if prefix else ""
+    own = {os.path.basename(n).lower() for n, _, d in arc.members if not d and n.startswith(pre)}
+    names = sound_names(pack, data) - own
+    if names:
+        names -= extract_named(pack, arc, names, prefix, tmp)
+    apks = [n for n, _, d in arc.members if not d and n.lower().endswith(".apk")]
+    if names and apks:
+        with tempfile.TemporaryDirectory(prefix=".apks-", dir=tmp) as t:
+            arc.extract(apks, t)
+            sounds_from_apks(pack, [os.path.join(t, n) for n in apks], names,
+                             os.path.join(tmp, ".sounds"))
+
+
+def apks_near(src, data):
+    """the .apk files of a game given as a directory or as its data file: under
+    the directory, beside the data file and one directory up"""
+    out = set()
+    if os.path.isdir(src):
+        for d, _, files in os.walk(src):
+            out |= {os.path.join(d, f) for f in files}
+    here = os.path.dirname(os.path.abspath(data))
+    for d in (here, os.path.dirname(here)):
+        out |= {os.path.join(d, f) for f in os.listdir(d)}
+    return {os.path.realpath(p) for p in out
+            if p.lower().endswith(".apk") and os.path.isfile(p) and not os.path.islink(p)}
 
 
 def find_in_dir(root):
@@ -375,9 +424,18 @@ def prepare(a, log):
                                 f"(subfolders too). If that folder holds other things, keep the game "
                                 f"in a folder of its own, or pass the game's .zip as downloaded")
         here = os.path.dirname(os.path.abspath(data))
-        roots = [tmp or src] if tmp or os.path.isdir(src) else []
-        if not tmp:
+        if tmp:
+            roots = [tmp]
+        else:
+            roots = [src] if os.path.isdir(src) else []
             roots.append(os.path.join(os.path.dirname(here), "assets"))
+            lack = sound_names(pack, data)
+            lack -= set(pack.find_files(lack, [here, *roots], here)) if lack else set()
+            apks = apks_near(src, data) if lack else ()
+            if apks:
+                tmp = tempfile.mkdtemp(prefix=".gmr_prep-", dir=out_dir)
+                sounds_from_apks(pack, apks, lack, tmp)
+                roots.append(tmp)
         w = pack.DataWin(data)
         blobs = pack.sound_table(w, [here, *roots], here)[0]
         rate, music_ogg, music, music_s = choose_music(pack, w, blobs, a, log)

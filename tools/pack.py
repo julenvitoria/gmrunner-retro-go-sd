@@ -210,7 +210,7 @@ def pack_images(w):
 
 SKIP = {"data.win", "game.droid", "game.ios", "game.unx"}
 # a build's runtime, not the game's files: the console runs none of it
-SKIP_EXT = (".exe", ".dll", ".so", ".dylib", ".gmr")
+SKIP_EXT = (".exe", ".dll", ".so", ".dylib", ".gmr", ".apk")
 IMAGE_EXT = (".png", ".gif", ".jpg", ".jpeg", ".bmp")
 
 

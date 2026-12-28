@@ -479,7 +479,9 @@ with an AUDO chunk of its own (without those flags that field is the old
 "preload", 1 in many games, not a group). `pack.py`'s `sound_table()` finds
 them by name (any case; the nearest to the data file) beside it, anywhere in
 the archive or directory given, and in an `assets` directory next to the data
-file's (PortMaster's layout), adds them to SNDA and points their SOND entries
+file's (PortMaster's layout), then inside the `.apk` that comes with the
+game (seven of the ten games of `games.md` that lacked music keep it there),
+adds them to SNDA and points their SOND entries
 there, so the core sees one table; they are left out of INCL. Before 0.4.43
 the loose ones were silent and the groups' played another sound, the data
 file's own of that number. What is not found is silent, and a warning names it.
