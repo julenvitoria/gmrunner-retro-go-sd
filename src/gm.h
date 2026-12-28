@@ -777,9 +777,11 @@ bool  tile_depth_hidden(int depth);
 /* audio (audio.c) */
 void  audio_init(void);
 int   audio_play(int sound, bool loop);      /* handle, -1 if not played */
-void  audio_stop(int which);                 /* handle or sound; -1 all */
+void  audio_stop(int which);                 /* handle or sound */
+void  audio_stop_all(void);
 bool  audio_playing(int which);
-void  audio_set_volume(int sound, double vol);
+void  audio_set_volume(int which, double vol, double ms);   /* handle or sound; ms: a fade */
+double audio_get_volume(int which);
 void  audio_pause_all(bool pause);
 void  audio_pause_one(int which, bool pause);   /* handle or sound */
 void  audio_mix(int16_t *out, int frames, int out_rate);  /* stereo */

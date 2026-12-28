@@ -28,7 +28,7 @@
 typedef struct Voice {
     bool used, loop, paused;
     int sound, handle;
-    double gain;
+    double gain, gain_to, gain_step;      /* a fade: to gain_to, a step a second; 0 none */
     /* WAV */
     const int16_t *pcm;
     int frames, channels, rate;
@@ -119,7 +119,7 @@ int audio_play(int sound, bool loop)
     v->used = true;
     v->loop = loop;
     v->sound = sound;
-    v->gain = s->volume > 0 ? s->volume : 1;
+    v->gain = s->volume;                  /* 0 too: a track started unheard, to fade in */
     v->handle = next_handle++;
     return v->handle;
 }
@@ -245,6 +245,11 @@ void audio_mix(int16_t *out, int frames, int out_rate)
         for (int k = 0; k < VOICES && !all_paused; k++) {
             Voice *v = &voices[k];
             if (!v->used || v->paused) continue;
+            if (v->gain_step != 0) {
+                v->gain += v->gain_step * nf / out_rate;
+                if (v->gain_step > 0 ? v->gain >= v->gain_to : v->gain <= v->gain_to)
+                    v->gain = v->gain_to, v->gain_step = 0;
+            }
             for (int f = 0; f < nf; f++) {
                 int l, r;
                 if (!voice_next(v, out_rate, &l, &r)) { voice_free(v); break; }
@@ -258,21 +263,45 @@ void audio_mix(int16_t *out, int frames, int out_rate)
     }
 }
 
-/* `which` is a handle or a sound index, as GML allows; -1 is every voice */
+/* `which` is a handle or a sound index, as GML allows; -1 is neither (a
+   handle never set, a sound that did not play) and stops nothing: every
+   voice stopped there, and Neo-Gensokyo's music with the level's first text */
 void audio_stop(int which)
 {
     for (int k = 0; k < VOICES; k++)
-        if (voices[k].used && (which < 0 || voices[k].handle == which || voices[k].sound == which))
+        if (voices[k].used && (voices[k].handle == which || voices[k].sound == which))
             voice_free(&voices[k]);
 }
 
-/* sound_volume: the sound's own volume, for what plays now and later */
-void audio_set_volume(int sound, double vol)
+void audio_stop_all(void)
 {
-    if (sound < 0 || sound >= R->g->nsounds) return;
-    R->g->sounds[sound].volume = (float)vol;
+    for (int k = 0; k < VOICES; k++) if (voices[k].used) voice_free(&voices[k]);
+}
+
+/* sound_volume, audio_sound_gain: of a sound index, its own volume, for what
+   plays now and later; of a handle, that voice's. What is playing gets there
+   in ms milliseconds */
+void audio_set_volume(int which, double vol, double ms)
+{
+    if (vol < 0) vol = 0;                 /* Pac-Man ROM's siren, far away: 1.2 minus a distance */
+    if (which >= 0 && which < R->g->nsounds) R->g->sounds[which].volume = (float)vol;
+    for (int k = 0; k < VOICES; k++) {
+        Voice *v = &voices[k];
+        if (!v->used || (v->handle != which && v->sound != which)) continue;
+        v->gain_to = vol;
+        v->gain_step = ms > 0 ? (vol - v->gain) * 1000 / ms : 0;
+        if (v->gain_step == 0) v->gain = vol;
+    }
+}
+
+/* the gain a sound or a voice has, or is going to */
+double audio_get_volume(int which)
+{
+    if (which >= 0 && which < R->g->nsounds) return R->g->sounds[which].volume;
     for (int k = 0; k < VOICES; k++)
-        if (voices[k].used && voices[k].sound == sound) voices[k].gain = vol;
+        if (voices[k].used && voices[k].handle == which)
+            return voices[k].gain_step != 0 ? voices[k].gain_to : voices[k].gain;
+    return 1;
 }
 
 bool audio_playing(int which)

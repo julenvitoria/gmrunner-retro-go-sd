@@ -790,8 +790,8 @@ FN(string_lettersdigits)
 }
 FN(sound_loop) { UNUSED; return v_real(audio_play((int)N(0), true)); }
 FN(sound_stop) { UNUSED; audio_stop((int)N(0)); return v_real(0); }
-FN(sound_stop_all) { UNUSED; audio_stop(-1); return v_real(0); }
-FN(sound_volume) { UNUSED; audio_set_volume((int)N(0), N(1)); return v_real(0); }
+FN(sound_stop_all) { UNUSED; audio_stop_all(); return v_real(0); }
+FN(sound_volume) { UNUSED; audio_set_volume((int)N(0), N(1), 0); return v_real(0); }
 FN(io_clear)
 {
     UNUSED;
@@ -894,7 +894,7 @@ FN(gamepad_is_connected) { UNUSED; return v_real(0); }
 FN(audio_play_sound) { UNUSED; return v_real(audio_play((int)N(0), v_truthy(A(2)))); }
 FN(sound_play) { UNUSED; return v_real(audio_play((int)N(0), false)); }
 FN(audio_stop_sound) { UNUSED; audio_stop((int)N(0)); return v_real(0); }
-FN(audio_stop_all) { UNUSED; audio_stop(-1); return v_real(0); }
+FN(audio_stop_all) { UNUSED; audio_stop_all(); return v_real(0); }
 FN(audio_is_playing) { UNUSED; return v_real(audio_playing((int)N(0))); }
 FN(audio_pause_all) { UNUSED; audio_pause_all(true); return v_real(0); }
 FN(audio_resume_all) { UNUSED; audio_pause_all(false); return v_real(0); }
@@ -2167,7 +2167,7 @@ FN(collision_circle)
 }
 
 /* sound: one gain a sound (sound_volume's), no pitch, no groups or emitters */
-FN(audio_sound_gain) { UNUSED; audio_set_volume((int)N(0), N(1)); return v_real(0); }
+FN(audio_sound_gain) { UNUSED; audio_set_volume((int)N(0), N(1), N(2)); return v_real(0); }
 FN(audio_play_sound_on) { UNUSED; return v_real(audio_play((int)N(1), v_truthy(A(2)))); }
 FN(sound_isplaying) { UNUSED; return v_real(audio_playing((int)N(0))); }
 FN(one) { UNUSED; return v_real(1); }
@@ -2898,12 +2898,7 @@ FN(action_linear_step)
 }
 FN(http_post_string) { UNUSED; return v_real(-1); }     /* no network */
 FN(ds_list_read) { UNUSED; return v_real(0); }          /* ds_list_write writes nothing */
-FN(audio_sound_get_gain)
-{
-    UNUSED;
-    int s = (int)N(0);
-    return v_real(s >= 0 && s < R->g->nsounds ? R->g->sounds[s].volume : 1);
-}
+FN(audio_sound_get_gain) { UNUSED; return v_real(audio_get_volume((int)N(0))); }
 FN(draw_roundrect)
 {
     UNUSED;
