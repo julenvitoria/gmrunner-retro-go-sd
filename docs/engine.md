@@ -472,6 +472,25 @@ decode). `--json` prints one object (`ok`, `out`, `bytes`,
 `bytecode`, `music`, `buttons`, `warnings`, `error`, ...) for a game-prep
 script; the exit status is 0, 1 (failed) or 2 (usage).
 
+A game can keep sounds outside its data file, and SOND says so: an entry with
+audio index -1 is a loose file (streamed music, `mus_title.ogg`), one with the
+0x64 flags and a group above 0 is entry N of `audiogroup<group>.dat`, a FORM
+with an AUDO chunk of its own (without those flags that field is the old
+"preload", 1 in many games, not a group). `pack.py`'s `sound_table()` finds
+them by name (any case; the nearest to the data file) beside it, anywhere in
+the archive or directory given, and in an `assets` directory next to the data
+file's (PortMaster's layout), adds them to SNDA and points their SOND entries
+there, so the core sees one table; they are left out of INCL. Before 0.4.43
+the loose ones were silent and the groups' played another sound, the data
+file's own of that number. What is not found is silent, and a warning names it.
+
+With its music in, Neo-Gensokyo showed three faults of the mixer: it starts
+the title's and the level's track together, the second at gain 0, and fades
+one into the other (`audio_sound_gain` with a time). Gain 0 played at 1, a
+fade was a jump, and `audio_stop_sound(-1)`, a handle not set yet, stopped
+every voice. Gains also work on a handle now (Pac-Man ROM's siren, which gets
+nearer), and a negative one is 0.
+
 Beside the pack it writes `<name>.keys`, the console's buttons as the game's
 keys, suggested from what the game reads (`tools/gmkeys.py`: every
 `keyboard_check*` argument, followed through the variables and the

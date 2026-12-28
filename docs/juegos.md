@@ -43,7 +43,16 @@ descarga el juego de la página de su autor y hace el pack con esa copia
 | *Tempus Locus* | 21-30/30 | La primera sala va a 21; la segunda, a su velocidad |
 | *Frantic Dimension* | 48-60/60 | Unos 15 s lentos al crear la fase |
 | *Rolling Bird* | 47/60 | La lógica del juego ya no cabe en un fotograma |
-| *Neo-Gensokyo* | 32-49/60 | 32 con muchas balas en pantalla; los diálogos, 47-49; sin música: sus .ogg, que van junto al data.win, aún no se empaquetan |
+| *Neo-Gensokyo* | 32-49/60 | 32 con muchas balas en pantalla; los diálogos, 47-49 |
+
+**La música que faltaba.** Hasta las herramientas de la 0.4.42, a los packs
+de diez de estos juegos les faltaban los sonidos que el juego guarda fuera de
+su archivo de datos (música en `.ogg` sueltos, grupos de audio): *Biomass:
+Growth*, *Hyper Princess Pitch*, *Jester's Helper*, *Jimmy's Lost Fruits
+Journey* (casi todos sus sonidos), *Kikai*, *Neo-Gensokyo*, *Not Very Pro
+Wrestling*, *Plague*, *Reverse Bros* y *Tempus Locus*. Hay que volver a hacer
+esos packs con las herramientas de la 0.4.43, a partir del juego entero tal
+como se descarga, y usar el núcleo 0.4.43.
 
 **No se pueden jugar:**
 

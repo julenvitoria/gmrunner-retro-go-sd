@@ -43,7 +43,15 @@ given, that is the official download).
 | *Tempus Locus* | 21-30/30 | The first room runs at 21; the second at its speed |
 | *Frantic Dimension* | 48-60/60 | About 15 s slow while the stage is made |
 | *Rolling Bird* | 47/60 | The game's logic alone no longer fits a frame |
-| *Neo-Gensokyo* | 32-49/60 | 32 with many bullets on screen; dialogue 47-49; no music: its .ogg files, which come beside data.win, are not packed yet |
+| *Neo-Gensokyo* | 32-49/60 | 32 with many bullets on screen; dialogue 47-49 |
+
+**Music that was missing.** Up to the tools of 0.4.42 the packs of ten of
+these games lacked the sounds the game keeps outside its data file (loose
+`.ogg` music, audio groups): *Biomass: Growth*, *Hyper Princess Pitch*,
+*Jester's Helper*, *Jimmy's Lost Fruits Journey* (nearly all of its sounds),
+*Kikai*, *Neo-Gensokyo*, *Not Very Pro Wrestling*, *Plague*, *Reverse Bros*
+and *Tempus Locus*. Make those packs again with the tools of 0.4.43, from the
+game whole as downloaded, and use the 0.4.43 core.
 
 **Not playable:**
 
