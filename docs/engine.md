@@ -493,6 +493,13 @@ fade was a jump, and `audio_stop_sound(-1)`, a handle not set yet, stopped
 every voice. Gains also work on a handle now (Pac-Man ROM's siren, which gets
 nearer), and a negative one is 0.
 
+On the console the sound is mixed once a frame, three frames ahead at most, so
+a frame longer than that was silence: a change of room (Kikai's take 170 ms,
+0.1 s of cut each; Plague's, 16 ms). `change_room()` now says that long work
+starts (`gmr_long`), and it and `gmr_poll()`, called all along such a frame,
+keep the ring fed in real time. The next frames mix up to an eighth less until
+that is given back, so no sound is skipped or repeated.
+
 Beside the pack it writes `<name>.keys`, the console's buttons as the game's
 keys, suggested from what the game reads (`tools/gmkeys.py`: every
 `keyboard_check*` argument, followed through the variables and the

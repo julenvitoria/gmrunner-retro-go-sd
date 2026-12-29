@@ -79,7 +79,9 @@ static int16_t mix[2 * AUDIO_BUFFER_LENGTH];
 
 int gmr_mkdir(const char *path) { return odroid_sdcard_mkdir(path); }
 
-void gmr_poll(void) { wdog_refresh(); }
+static void sound_keep(int low, int to);
+void gmr_poll(void) { wdog_refresh(); sound_keep(1, 2); }
+void gmr_long(void) { wdog_refresh(); sound_keep(4, 4); }
 
 static void target_back_buffer(void);
 void gmr_before_draw(void) { target_back_buffer(); }
@@ -298,6 +300,9 @@ static int ring_fill(void) { return (ring_head - ring_tail) & (RING - 1); }
    DMA took all it had made) tops up: a game at speed is as before. */
 static int game_q;                          /* samples */
 static int snd_peak;                        /* the most the DMA took between two frames, decaying */
+static int snd_vol;                         /* the menu's, 0..255 */
+static int snd_ahead;                       /* samples sound_keep() made that no frame has given back */
+static uint32_t frame_sp;                   /* the stack where runtime_frame() is running from, 0 out of it */
 static int game_fill(void) { return game_q - (int)(dma_counter - snd_edges) * frame_n; }
 
 static void audio_restart(void)
@@ -314,6 +319,7 @@ static void audio_restart(void)
     snd_tail = ring_tail;
     game_q = 0;
     snd_peak = 0;
+    snd_ahead = ring_fill();                 /* what the ring keeps from before is given back */
 }
 
 static void audio_release(void)
@@ -343,24 +349,44 @@ static void ring_put(int n, int vol)
     if (op) gmr_snd_outpeak = (uint32_t)op;
 }
 
+/* A frame that lasts more than the queue -- another room: Kikai's take 170
+   ms on the console, and its music was cut 0.1 s at each. It says so
+   before it starts (gmr_long) and calls gmr_poll() all along: with less
+   than low DMA halves in the ring it gets up to `to` more, the voices
+   going on in real time. The frames that follow give it back, an eighth of
+   their sound each: they mix fewer samples, so nothing is skipped or
+   repeated, and at most one frame of delay is left, which does not grow
+   with the next ones. An Ogg
+   track is decoded on the stack, 24 KB with the firmware's own: not from
+   scripts that have already used 8. */
+static void sound_keep(int low, int to)
+{
+    if (!frame_sp || ring_fill() >= low * frame_n) return;
+    if (frame_sp - (uint32_t)(uintptr_t)__builtin_frame_address(0) > 8192) return;
+    while (ring_fill() < to * frame_n && ring_fill() + frame_n < RING) {
+        audio_mix(mix, frame_n, SAMPLE_RATE);
+        ring_put(frame_n, snd_vol);
+        snd_ahead += frame_n;
+    }
+}
+
 static void audio_submit(void)
 {
     int n = frame_n;
-    audio_mix(mix, n, SAMPLE_RATE);          /* always: voices advance with the game */
     gmr_snd_len = (uint32_t)n;
     /* the menu's mute and volume, every 4 frames: two calls through the
        firmware's table, 1% of a frame when made every one */
-    static int vol;
     if ((gmr_frames & 3) == 0 || gmr_frames < 4) {
         gmr_snd_muted = common_emu_sound_loop_is_muted();
-        vol = common_emu_sound_get_volume();  /* 0..255 */
-        gmr_snd_vol = (uint32_t)vol;
+        snd_vol = common_emu_sound_get_volume();  /* 0..255 */
+        gmr_snd_vol = (uint32_t)snd_vol;
     }
     /* muted: played at volume 0, never with play = 0 -- the firmware's
        pcm_fill then writes silence WITHOUT taking from the ring, the ring
        stays full and audio_pace() waited out its 200 ms every few frames:
        every game at ~14 frames a second with the volume at 0, on the
        console, and the sound "restarted" ~4 times a second */
+    int vol = snd_vol;
     pcm_audio_set(gmr_snd_muted ? 0 : vol, 1);
     pcm_audio_enable(1);                     /* in case the menu restarted the DMA */
     int due, held;
@@ -385,7 +411,15 @@ static void audio_submit(void)
     if (held) game_q = 0;
     else if (game_q < -DEBT * n) game_q = -DEBT * n;
     game_q += n;
-    ring_put(n, vol);
+    /* what sound_keep() made and the ring still has over the game's clock is
+       given back; of a game behind, the top-up below keeps the account */
+    int over = ring_fill() - (game_q - n > 0 ? game_q - n : 0);
+    if (snd_ahead > over) snd_ahead = over > 0 ? over : 0;
+    if (!held && behind) snd_ahead = 0;
+    int back = snd_ahead < n / 8 ? snd_ahead : n / 8;
+    snd_ahead -= back;
+    audio_mix(mix, n - back, SAMPLE_RATE);       /* always: voices advance with the game */
+    ring_put(n - back, vol);
     /* only a game behind its speed: one at speed adds no latency (Maldita
        Castilla's sound as it was) */
     if (!held && behind) {                       /* a slow game: the ring topped up */
@@ -980,7 +1014,9 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         gmr_skipped += !draw;
         uint32_t c0 = common_emu_get_dwt_cycles();
         TRACE("runtime_frame");
+        frame_sp = (uint32_t)(uintptr_t)__builtin_frame_address(0);
         runtime_frame();
+        frame_sp = 0;
         TRACE("after frame");
         if (R->quit) { runtime_game_end(); audio_release(); odroid_system_switch_app(0); }
         ss_after_frame();

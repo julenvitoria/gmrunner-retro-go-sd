@@ -588,6 +588,7 @@ void keymap_apply(Keymap *m, unsigned pressed, uint8_t *key, int *lastkey);
    long frame (instance creation, script calls) -- the console feeds its
    watchdog there, as a room's creation can outlast it. */
 int   gmr_mkdir(const char *path);
+void  gmr_long(void);                   /* a long piece of work starts, within a frame: another room */
 void  gmr_poll(void);
 /* the frame's game logic is done and its Draw events come next: the
    console waits here for the LCD buffer it will draw into (the logic has

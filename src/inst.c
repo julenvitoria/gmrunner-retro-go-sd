@@ -1110,6 +1110,7 @@ void room_goto(int room)
 
 static void change_room(void)
 {
+    gmr_long();
     int n = R->ninst;
     for (int k = 0; k < n; k++) event_perform(R->inst[k], R->inst[k], EV_OTHER, 5);
     if (R->room_persistent) room_keep(R->room);
