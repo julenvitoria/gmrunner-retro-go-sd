@@ -81,6 +81,21 @@ static int16_t mix[2 * AUDIO_BUFFER_LENGTH];
 int gmr_mkdir(const char *path) { return odroid_sdcard_mkdir(path); }
 
 static void sound_keep(int low, int to);
+static void fail(const char *what, const char *detail);
+/* The firmware's stack is the last 24 KB of DTCM, the core's DTCM heap right
+   below, and only 32 bytes between them that fault: a frame of vm_run's
+   (1 KB) can step over them and write in the heap, with no word of it. So
+   the interpreter stops 5 KB before, room for a builtin, the decoder of a
+   sound and the interrupts, with the name of the code. */
+#define STACK_BOTTOM (0x20000000u + 128 * 1024 - 24 * 1024 + 32)
+uintptr_t gmr_stack_mark;                  /* the deepest so far: a probe reads what was left */
+void gmr_stack_deep(uintptr_t sp, const char *code)
+{
+    gmr_stack_mark = sp;
+    if (sp >= STACK_BOTTOM + 5 * 1024) return;
+    gmr_stack_mark = 0;
+    fail("the game nests too many events", code);
+}
 static bool snd_long;               /* this frame makes a room: its first drawing and the panel's wait come after */
 void gmr_poll(void) { wdog_refresh(); if (snd_long) sound_keep(3, 4); else sound_keep(1, 2); }
 void gmr_long(void) { wdog_refresh(); snd_long = true; sound_keep(4, 4); }
@@ -570,7 +585,6 @@ static void audio_pace(void)
    follows it (game_rebase). The header says where everything was; a state
    that does not match is refused, not loaded. Free heap blocks are zeroed
    first, and 256-byte chunks of zeros are not written. */
-static void fail(const char *what, const char *detail);
 extern uint32_t __CORE_INIT_ARRAY_END__, __RAM_EMU_START__;
 unsigned int crc32_le(unsigned int crc, const unsigned char *buf, unsigned int len);
 
@@ -1050,6 +1064,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         target_back_buffer();
     }
     set_paths(ACTIVE_FILE->path);
+    gmr_stack_mark = UINTPTR_MAX;
     gmr_heap_fast_first();
     if (runtime_init(&game, work_dir, save_dir)) fail("the game did not start", NULL);
     keys_load(ACTIVE_FILE->path);

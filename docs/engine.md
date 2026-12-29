@@ -272,6 +272,19 @@ What they needed:
   Pitch's menus). A key still held is not released by
   `keyboard_key_release` (on Windows the keyboard's repeat sets it again):
   Chip 'n Dale, made for a gamepad, releases player 1's keys every step;
+- `instance_destroy()` of an instance whose Destroy event is running does
+  nothing, as in GameMaker. The event was called again from inside itself:
+  Plague's hit particles end theirs with it, and it ran up to 64 times one
+  inside another, ~69 KB of C stack where the console has 24. The firmware
+  guards only 32 bytes under the stack, so depending on where the frames fell
+  it was a Memfault (the game opened from the list) or a silent write over the
+  DTCM heap (opened by the probe). `vm_run` now keeps the deepest point
+  (`gmr_stack_mark`, for a probe) and stops with a message naming the code
+  when less than 5 KB is left. With the fix no game tried nests more than 7
+  runs.
+- The collision grid goes with its room. A persistent instance that died
+  before the first query in the next room was looked for in it: a read
+  through NULL (Frantic Dimension, second game).
 - `instance_destroy(id or object[, event])`: the argument was ignored and
   the running instance destroyed (Pentasma lost its interface, Squeek's
   clouds piled up, Neo-Gensokyo's intro skip left only its HUD);

@@ -386,6 +386,7 @@ typedef struct Inst {
     int16_t gc[4];                   /* cell range x0, y0, x1, y1 */
     uint8_t gstate;                  /* 0 not in the grid, 1 in cells, 2 in the big list */
     bool gdirty;
+    bool dying;                      /* its Destroy event is running */
     uint8_t vshape;                  /* names in the object's shape vshape - 1; 0 its own (see vs) */
 } Inst;
 
@@ -590,6 +591,12 @@ void keymap_apply(Keymap *m, unsigned pressed, uint8_t *key, int *lastkey);
 int   gmr_mkdir(const char *path);
 void  gmr_long(void);                   /* a long piece of work starts, within a frame: another room */
 void  gmr_poll(void);
+/* The C stack: every event or script inside another takes ~1.1 KB of it, and
+   the console has 24. vm_run calls gmr_stack_deep when it is deeper than
+   gmr_stack_mark (0: never, the PC): there it moves the mark, or stops the
+   game with a message if little is left. */
+extern uintptr_t gmr_stack_mark;
+void  gmr_stack_deep(uintptr_t sp, const char *code);
 /* the frame's game logic is done and its Draw events come next: the
    console waits here for the LCD buffer it will draw into (the logic has
    run meanwhile) and points the framebuffer at it */

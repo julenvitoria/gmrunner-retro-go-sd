@@ -633,6 +633,10 @@ Value vm_run(int code, Inst *self, Inst *other, int argc, Value *argv)
     int hw = 0;
     Env env[32];
     int nenv = 0;
+    /* a local's address, not __builtin_frame_address: that one takes a
+       register from the whole loop */
+    if (__builtin_expect((uintptr_t)env < gmr_stack_mark, 0))
+        gmr_stack_deep((uintptr_t)env, game_code(g, code).name);
     Value ret = vreal(0);
 
 #ifdef GMR_CONSOLE                        /* the peak is the PC's --stats only */

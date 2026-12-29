@@ -50,6 +50,8 @@ static int parse_key(const char *s)
 int gmr_mkdir(const char *path) { return mkdir(path, 0755); }
 void gmr_poll(void) {}
 void gmr_long(void) {}
+uintptr_t gmr_stack_mark;
+void gmr_stack_deep(uintptr_t sp, const char *code) { (void)sp; (void)code; }
 void gmr_before_draw(void) {}
 
 int main(int argc, char **argv)
@@ -60,7 +62,7 @@ int main(int argc, char **argv)
     long frames = 600, every = 60, draw_every = 1;
     long rebase_at[8]; int nrebase = 0;
     int verbose = 0;
-    Press press[256];
+    Press press[1024];
     int npress = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atol(argv[++i]);
@@ -70,7 +72,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--watch") && i + 1 < argc) watch = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save = argv[++i];
-        else if (!strcmp(argv[i], "--press") && i + 1 < argc && npress < 256) {
+        else if (!strcmp(argv[i], "--press") && i + 1 < argc && npress < 1024) {
             char buf[64];
             snprintf(buf, sizeof buf, "%s", argv[++i]);
             char *a = strtok(buf, ":"), *b = strtok(NULL, ":"), *c = strtok(NULL, ":");

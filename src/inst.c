@@ -548,7 +548,11 @@ static void inst_kill(Inst *i)
 
 void inst_destroy(Inst *i, bool run_event)
 {
-    if (!i || i->dead) return;
+    if (!i || i->dead || i->dying) return;
+    /* instance_destroy() in its own Destroy event is nothing more: Plague's
+       hit particles do it, and the event ran 64 times one inside another --
+       69 KB of stack where the console has 24 */
+    i->dying = true;
     if (run_event) event_perform(i, i, EV_DESTROY, 0);
     inst_kill(i);
 }
@@ -708,6 +712,10 @@ static int cell_of(double v, int n)
 
 static void grid_remove(Inst *i)
 {
+    /* the grid went with the room before: a persistent instance that dies
+       before the first query of the new one is in no cell (Frantic Dimension's
+       second game, read through a NULL grid) */
+    if (!G.built) { i->gstate = 0; return; }
     if (i->gstate == 1)
         for (int y = i->gc[1]; y <= i->gc[3]; y++)
             for (int x = i->gc[0]; x <= i->gc[2]; x++) cell_del(&G.c[y * G.w + x], i);
