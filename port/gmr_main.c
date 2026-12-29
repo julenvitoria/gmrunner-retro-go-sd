@@ -48,6 +48,7 @@
 volatile uint32_t gmr_stage, gmr_frames, gmr_heap_used, gmr_heap_peak;
 /* and the sound: the menu volume, muted, the half-buffer, the loudest
    sample of the last mix and of what was written */
+volatile uint32_t gmr_snd_respeeds, gmr_snd_restarts, gmr_snd_offedges;  /* speed changes with no silence, with it; edges counted while the DMA was off */
 volatile uint32_t gmr_snd_vol, gmr_snd_muted, gmr_snd_len, gmr_snd_mixpeak, gmr_snd_outpeak;
 volatile uint32_t gmr_snd_under;            /* samples the DMA found the ring without (silence) */
 volatile uint32_t gmr_snd_fill;             /* samples queued when the last frame's were added */
@@ -80,8 +81,9 @@ static int16_t mix[2 * AUDIO_BUFFER_LENGTH];
 int gmr_mkdir(const char *path) { return odroid_sdcard_mkdir(path); }
 
 static void sound_keep(int low, int to);
-void gmr_poll(void) { wdog_refresh(); sound_keep(1, 2); }
-void gmr_long(void) { wdog_refresh(); sound_keep(4, 4); }
+static bool snd_long;               /* this frame makes a room: its first drawing and the panel's wait come after */
+void gmr_poll(void) { wdog_refresh(); if (snd_long) sound_keep(3, 4); else sound_keep(1, 2); }
+void gmr_long(void) { wdog_refresh(); snd_long = true; sound_keep(4, 4); }
 
 static void target_back_buffer(void);
 void gmr_before_draw(void) { target_back_buffer(); }
@@ -310,12 +312,15 @@ static void audio_restart(void)
     frame_n = SAMPLE_RATE / speed;
     if (frame_n > AUDIO_BUFFER_LENGTH) frame_n = AUDIO_BUFFER_LENGTH;
     common_emu_state.frame_time_10us = (int16_t)(100000 / speed);
+    gmr_snd_restarts++;
+    uint32_t e = dma_counter;
     audio_stop_playing();
     audio_clear_buffers();
     audio_start_playing((uint16_t)frame_n);  /* drops the ring's owner: take it back */
     pcm_attach(ring, RING, &ring_head, &ring_tail);
     pcm_audio_enable(1);
     snd_edges = dma_counter;
+    gmr_snd_offedges += snd_edges - e;
     snd_tail = ring_tail;
     game_q = 0;
     snd_peak = 0;
@@ -347,6 +352,67 @@ static void ring_put(int n, int vol)
     ring_head = h;
     if (mp) gmr_snd_mixpeak = (uint32_t)mp;
     if (op) gmr_snd_outpeak = (uint32_t)op;
+}
+
+/* Another room, another speed: the DMA's halves change length, and the
+   firmware starts the DMA with its buffer cleared -- two halves of silence,
+   and the two it had not played were lost (Plague, 59 frames a second in
+   its levels and 60 on their titles, at every start of a level). Here it
+   changes right after an edge, when both halves are still to be played: the
+   ring still has their samples, just behind the tail, so the tail goes back
+   and the new buffer is filled from there. Without a sound to go on with
+   (the ring ran out) it is audio_restart(). */
+static void audio_respeed(void)
+{
+    int o = frame_n, n = SAMPLE_RATE / speed;
+    if (n > AUDIO_BUFFER_LENGTH) n = AUDIO_BUFFER_LENGTH;
+    if (n == o) {
+        common_emu_state.frame_time_10us = (int16_t)(100000 / speed);
+        return;
+    }
+    while (ring_fill() < 2 * o) {                /* an edge or two are still to come */
+        audio_mix(mix, o, SAMPLE_RATE);
+        ring_put(o, snd_vol);
+    }
+    uint32_t e = dma_counter, t0 = HAL_GetTick();
+    while (dma_counter == e && HAL_GetTick() - t0 < 100) wdog_refresh();
+    int due = (int)(dma_counter - snd_edges) * o;
+    int took = (ring_tail - snd_tail) & (RING - 1);     /* a load may take the ring round */
+    int fill = ring_fill();
+    if (dma_counter == e || ((due - took) & (RING - 1)) || fill + 2 * o + 4 * n >= RING) {
+        audio_restart();
+        return;
+    }
+    while (fill + 2 * o < 3 * n) {               /* the new buffer's, and a half to go on with */
+        audio_mix(mix, n, SAMPLE_RATE);
+        ring_put(n, snd_vol);
+        fill += n;
+    }
+    e = dma_counter;
+    int16_t *a = audio_get_active_buffer();      /* the buffer's start or its half: which, the new length tells */
+    audio_stop_playing();
+    ring_tail = (uint16_t)((ring_tail - 2 * o) & (RING - 1));
+    frame_n = n;
+    common_emu_state.frame_time_10us = (int16_t)(100000 / speed);
+    audio_start_playing((uint16_t)n);
+    gmr_snd_respeeds++;
+    int16_t *b = audio_get_active_buffer();
+    if (b != a && b != a - o) b -= n;            /* whatever half each call told */
+    int vol = gmr_snd_muted ? 0 : snd_vol;
+    for (int k = 0; k < 2 * n; k++) {
+        b[k] = (int16_t)((ring[ring_tail] * vol) >> 8);
+        ring_tail = (uint16_t)((ring_tail + 1) & (RING - 1));
+    }
+    pcm_attach(ring, RING, &ring_head, &ring_tail);
+    pcm_audio_enable(1);
+    game_q += 2 * (o - n) - due;                 /* what the ring has more or less */
+    if (game_q > QUEUE * n) game_q = QUEUE * n;
+    snd_peak = 0;
+    snd_ahead = ring_fill() - (game_q > 0 ? game_q : 0);
+    if (snd_ahead < 0) snd_ahead = 0;
+    snd_edges = dma_counter;
+    gmr_snd_offedges += snd_edges - e;
+    snd_tail = ring_tail;
 }
 
 /* A frame that lasts more than the queue -- another room: Kikai's take 170
@@ -412,8 +478,12 @@ static void audio_submit(void)
     else if (game_q < -DEBT * n) game_q = -DEBT * n;
     game_q += n;
     /* what sound_keep() made and the ring still has over the game's clock is
-       given back; of a game behind, the top-up below keeps the account */
-    int over = ring_fill() - (game_q - n > 0 ? game_q - n : 0);
+       given back, but never the usual queue: a game that came out of a load
+       with no time to spare (Plague's levels, 59 a second on a 60 Hz panel)
+       does not make it again, and any frame a little late was heard. Of a
+       game behind, the top-up below keeps the account */
+    int usual = (QUEUE - 1) * n;
+    int over = ring_fill() - (game_q - n > usual ? game_q - n : usual);
     if (snd_ahead > over) snd_ahead = over > 0 ? over : 0;
     if (!held && behind) snd_ahead = 0;
     int back = snd_ahead < n / 8 ? snd_ahead : n / 8;
@@ -1016,6 +1086,8 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
         TRACE("runtime_frame");
         frame_sp = (uint32_t)(uintptr_t)__builtin_frame_address(0);
         runtime_frame();
+        if (snd_long) gmr_poll();
+        snd_long = false;
         frame_sp = 0;
         TRACE("after frame");
         if (R->quit) { runtime_game_end(); audio_release(); odroid_system_switch_app(0); }
@@ -1039,7 +1111,7 @@ void app_main(uint8_t load, uint8_t start_paused, int8_t save_slot)
 
         if (room_speed() != speed) {
             speed = room_speed();
-            audio_restart();
+            audio_respeed();
         }
         audio_submit();
         {

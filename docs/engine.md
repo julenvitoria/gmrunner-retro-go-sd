@@ -495,10 +495,17 @@ nearer), and a negative one is 0.
 
 On the console the sound is mixed once a frame, three frames ahead at most, so
 a frame longer than that was silence: a change of room (Kikai's take 170 ms,
-0.1 s of cut each; Plague's, 16 ms). `change_room()` now says that long work
+0.1 s of cut each). `change_room()` now says that long work
 starts (`gmr_long`), and it and `gmr_poll()`, called all along such a frame,
 keep the ring fed in real time. The next frames mix up to an eighth less until
-that is given back, so no sound is skipped or repeated.
+that is given back, down to the usual queue and no further, so no sound is
+skipped or repeated.
+
+A room with another speed changes the length of the DMA's halves, and the
+firmware starts the DMA again with its buffer cleared: Plague's levels run at
+59 and their titles at 60, and each start of a level lost up to four frames
+of sound. `audio_respeed()` changes it right after an edge and fills the new
+buffer from the ring, whose tail goes back over what was still to be played.
 
 Beside the pack it writes `<name>.keys`, the console's buttons as the game's
 keys, suggested from what the game reads (`tools/gmkeys.py`: every
