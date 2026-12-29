@@ -81,6 +81,10 @@ NAMES = {8: "BACKSPACE", 9: "TAB", 13: "ENTER", 16: "SHIFT", 17: "CONTROL", 18: 
          27: "ESCAPE", 32: "SPACE", 33: "PAGEUP", 34: "PAGEDOWN", 35: "END", 36: "HOME",
          37: "LEFT", 38: "UP", 39: "RIGHT", 40: "DOWN", 45: "INSERT", 46: "DELETE"}
 # what a name says, in the order the buttons are given out
+# what a game's keys do where its code gives them no name, by GEN8's name:
+# key -> (button, what). Kikai's Z shoots left and X right, and on the console
+# B is the left one of the two
+KNOWN = {"Kikai": {ord("Z"): ("B", "shoot left"), ord("X"): ("A", "shoot right")}}
 ROLES = [("jump", r"jump"), ("attack", r"attack|fire|shoot|action|whip|swing|hit|punch|sword"),
          ("button 1", r"button_?1|btn_?1|action_?1|key_?a\b"),
          ("button 2", r"button_?2|btn_?2|action_?2|key_?b\b"),
@@ -338,6 +342,9 @@ def scan(w):
         if len(typed) >= need:
             for k in typed:
                 keys[k]["typing"] = True
+    for k, known in KNOWN.get(w.game_name, {}).items():
+        if k in keys:
+            keys[k]["known"] = known
     return keys
 
 
@@ -456,6 +463,9 @@ def suggest(keys, title=""):
         ai = next((n for n, l in enumerate(lines) if l[2] == "attack"), None)
         if ai is not None:
             lines[1], lines[ai] = (lines[1][0],) + lines[ai][1:], (lines[ai][0],) + lines[1][1:]
+    known = {b: k for k, e in keys.items() for b, _ in [e.get("known", ("", ""))] if b}
+    if {ks[0] for _, ks, _ in lines[:2]} == set(known.values()) and len(known) == 2:
+        lines[:2] = [(b, [known[b]], keys[known[b]]["known"][1]) for b in ("A", "B")]
     for b, ks, what in lines[:2] + menu + lines[2:]:
         comment = f"  # {what}" if what else ""
         out.append(f"{b} = {', '.join(key_name(k) for k in ks)}{comment}")
